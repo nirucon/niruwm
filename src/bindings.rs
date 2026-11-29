@@ -1066,7 +1066,7 @@ pub fn describe_action(spec: &str) -> (&'static str, String) {
         ),
         Action::StudioToggle => s(
             session,
-            "Studio mode on or off (no screen saver, lock or popups; compositor off; performance)",
+            "Studio mode on or off (no screen saver, lock or popups; compositor off; performance; PipeWire buffer)",
         ),
         Action::SetLayout(id) => (layouts, format!("Layout: {}", layout_words(id))),
         Action::SetScrollColumns(c) => (

@@ -83,17 +83,28 @@ manager started again after a crash keeps the session's switch.
 idle inhibition (`_NIRU_IDLE_INHIBIT` on the root window, which NIRUIDLE 0.20
 honours; the screen saver, the idle lock and display-off wait), DND through
 `niructl dnd`'s provider, stopping this display's picom (its command line is
-kept), and `powerprofile set performance`. What it changed is kept in
+kept), `powerprofile set performance` (`power_profile` on AC power or
+without a system battery, `power_profile_battery` on battery, `keep` by
+default), and PipeWire's `clock.force-quantum` (`pipewire_quantum`, 256
+by default) and `clock.force-rate` (`pipewire_rate`, 0 keeps) through
+`pw-metadata -n settings 0`. It never touches the CPU governor or USB power
+(reaper-suite's system tuning); `on` and `status` add a note when
+reaper-suite's governor service (`cpu-performance.service`,
+`reaper-performance.service`, runit `reaper-governor`) keeps the governor,
+and for each USB audio interface whose `power/control` is `auto`. What it changed is kept in
 `_NIRUWM_STUDIO_SAVED`, the switch in `_NIRUWM_STUDIO`; both live on the root
 window, so a window manager restarted after a crash keeps the mode and the X
 server's end takes it away: the idle lock can never stay off after a logout.
 `niructl studio off` puts back only what it changed and only where nothing
 else changed it since: DND it turned on goes off, picom starts again with the
 same command line unless one runs already, the previous power profile returns (with `[battery] auto_profile`, the profile of the power source instead)
-unless you picked another one meanwhile. The keep-awake switch
+unless you picked another one meanwhile, and the forced PipeWire values go
+back to what they were (normally 0, PipeWire's own choice) unless they were
+changed meanwhile; `--session-end` restores them too, since PipeWire can
+outlive the X session. The keep-awake switch
 (`niructl idle`) is separate and never touched. The session runs
 `niructl studio off --session-end` at logout. With `[studio] auto_enable =
-true` the first window of a `daw_classes` class (REAPER by default) turns the
+true` (the default) the first window of a `daw_classes` class (REAPER by default) turns the
 mode on and closing the last one turns it off, unless you turned it on by
 hand. `~/.config/picom.conf` is never edited.
 

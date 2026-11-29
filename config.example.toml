@@ -560,7 +560,9 @@ hide_on_focus_loss = false
 # `niructl studio on|off|toggle|status` (or a [[keys]] entry with action =
 # "studio_toggle", or Studio mode in the launcher) is one switch for
 # recording: the screen saver, idle lock and display-off wait, Do Not Disturb
-# is on, the compositor (picom) is stopped and the power profile is set.
+# is on, the compositor (picom) is stopped, the power profile is set and
+# PipeWire's buffer (quantum) is forced. By default a DAW window turns it on
+# and closing the last one turns it off.
 # Turning it off puts back exactly what it changed. It lasts for this session
 # only: logging out ends it, and the idle lock is never left off. Every key
 # is optional; these are the defaults:
@@ -569,8 +571,13 @@ hide_on_focus_loss = false
 # idle = true                    # pause screen saver, lock and display-off
 # dnd = true                     # Do Not Disturb (no popups, no sounds)
 # compositor = true              # stop picom while on, start it again after
-# power_profile = "performance"  # "" or "keep" leaves the profile alone
-# auto_enable = false            # turn on when a DAW window appears
+# power_profile = "performance"  # on AC power; "" or "keep" leaves it alone
+# power_profile_battery = "keep" # on battery; "keep" leaves it alone
+# pipewire_quantum = 256         # PipeWire buffer in frames (16 to 8192,
+#                                # a power of two); 0 leaves PipeWire alone
+# pipewire_rate = 0              # force a rate (44100, 48000, 88200, 96000,
+#                                # 176400, 192000); 0 leaves it alone
+# auto_enable = true             # turn on when a DAW window appears
 # daw_classes = ["REAPER", "Bitwig Studio", "Ardour", "Carla", "Qtractor",
 #                "Renoise", "LMMS", "Zrythm"]  # DAW windows (WM_CLASS)
 # daw_opaque = true              # DAW windows opaque, without shadow

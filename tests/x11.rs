@@ -2999,6 +2999,19 @@ fn studio_stubs(dir: &std::path::Path) -> std::path::PathBuf {
             dir = dir.display()
         ),
     );
+    // PipeWire's settings metadata, one "key value" line each in a file.
+    write(
+        "pw-metadata",
+        &format!(
+            "#!/bin/sh\nPATH=/usr/bin:/bin\nS={dir}/pw\necho \"pw-metadata $*\" >> {dir}/calls\n\
+             touch \"$S\"\n[ \"$1\" = -n ] && [ \"$2\" = settings ] || exit 1\n\
+             if [ $# -eq 2 ]; then echo 'Found \"settings\" metadata 32'; \
+             while read -r k v; do echo \"update: id:0 key:'$k' value:'$v' type:''\"; done < \"$S\"; exit 0; fi\n\
+             [ \"$3\" = 0 ] && [ $# -eq 5 ] || exit 1\n\
+             grep -v \"^$4 \" \"$S\" > \"$S.tmp\"; echo \"$4 $5\" >> \"$S.tmp\"; mv \"$S.tmp\" \"$S\"\n",
+            dir = dir.display()
+        ),
+    );
     // This test program itself, called picom: `sleep` can be a coreutils
     // multi-call binary that refuses another name.
     std::fs::copy(std::env::current_exe().unwrap(), bin.join("picom")).unwrap();
@@ -3058,6 +3071,9 @@ fn studio_ctl(dir: &std::path::Path, bin: &std::path::Path, args: &[&str]) -> St
         // No battery unless the test makes one: the result must not depend
         // on the machine that runs it ([battery] auto_profile).
         .env("NIRUCTL_POWER_SUPPLY", dir.join("power_supply"))
+        // Never this machine's USB devices or services in the notes.
+        .env("NIRUWM_SYSFS_ROOT", dir.join("sys"))
+        .env("NIRUWM_SYSTEM_ROOT", dir.join("root"))
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
@@ -3075,6 +3091,8 @@ fn studio_wm(dir: &std::path::Path, bin: &std::path::Path, restarted: bool) -> P
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("XDG_RUNTIME_DIR", dir)
         .env("NIRUCTL_POWER_SUPPLY", dir.join("power_supply"))
+        .env("NIRUWM_SYSFS_ROOT", dir.join("sys"))
+        .env("NIRUWM_SYSTEM_ROOT", dir.join("root"))
         .env("HOME", dir)
         .env("PATH", bin)
         .stdout(Stdio::null());
@@ -3102,7 +3120,7 @@ fn studio_mode_pauses_and_restores_exactly_and_survives_a_restart() {
     std::fs::write(
         dir.join("niruwm/config.toml"),
         "[bar]\nenabled = false\n[wallpaper]\nenabled = false\n\
-         [studio]\nauto_enable = true\ndaw_classes = [\"REAPER\"]\n",
+         [studio]\ndaw_classes = [\"REAPER\"]\n",
     )
     .unwrap();
     let mut first = studio_wm(&dir, &bin, false);
@@ -3116,9 +3134,18 @@ fn studio_mode_pauses_and_restores_exactly_and_survives_a_restart() {
         "studio off\n"
     );
 
-    // Before: DND off, balanced, picom running with its own arguments.
+    // Before: DND off, balanced, PipeWire choosing its own buffer, picom
+    // running with its own arguments.
     set("dnd", "off");
     set("power", "balanced");
+    set("pw", "clock.rate 48000\nclock.force-quantum 0");
+    let quantum = || {
+        read("pw")
+            .lines()
+            .find_map(|l| l.strip_prefix("clock.force-quantum "))
+            .unwrap_or_default()
+            .to_string()
+    };
     let picom = Process(
         Command::new(bin.join("picom"))
             .args(PICOM_ARGS)
@@ -3135,6 +3162,11 @@ fn studio_mode_pauses_and_restores_exactly_and_survives_a_restart() {
     assert_eq!(text(&c, root, "_NIRU_IDLE_INHIBIT"), "studio");
     assert_eq!(read("dnd"), "on", "{out}");
     assert_eq!(read("power"), "performance", "{out} {}", read("calls"));
+    assert_eq!(quantum(), "256", "{out}");
+    assert!(
+        out.contains("PipeWire buffer: 256 frames (was PipeWire's own)"),
+        "{out}"
+    );
     wait(|| test_picoms().is_empty());
     drop(picom);
 
@@ -3159,6 +3191,7 @@ fn studio_mode_pauses_and_restores_exactly_and_survives_a_restart() {
     assert_eq!(text(&c, root, "_NIRUWM_STUDIO_SAVED"), "");
     assert_eq!(read("dnd"), "off");
     assert_eq!(read("power"), "balanced");
+    assert_eq!(quantum(), "0", "{out}");
     wait(|| test_picoms().len() == 1);
     assert_eq!(
         test_picoms()[0].1,
@@ -3205,6 +3238,18 @@ fn studio_mode_pauses_and_restores_exactly_and_survives_a_restart() {
             std::fs::write(supply.join(name).join(k), format!("{v}\n")).unwrap();
         }
     }
+    set("power", "balanced");
+    // On battery studio mode leaves the profile alone by default.
+    let out = studio_ctl(&dir, &bin, &["studio", "on"]);
+    assert_eq!(read("power"), "balanced", "{out}");
+    assert!(out.contains("left alone on battery"), "{out}");
+    studio_ctl(&dir, &bin, &["studio", "off"]);
+    std::fs::write(
+        dir.join("niruwm/config.toml"),
+        "[bar]\nenabled = false\n[wallpaper]\nenabled = false\n\
+         [studio]\ndaw_classes = [\"REAPER\"]\npower_profile_battery = \"performance\"\n",
+    )
+    .unwrap();
     set("power", "balanced");
     studio_ctl(&dir, &bin, &["studio", "on"]);
     assert_eq!(read("power"), "performance");
@@ -3281,10 +3326,13 @@ fn studio_mode_pauses_and_restores_exactly_and_survives_a_restart() {
     c.flush().unwrap();
     thread::sleep(Duration::from_millis(10_000));
     assert_eq!(text(&c, root, "_NIRUWM_STUDIO"), "on");
-    // The session end restores DND and power without starting picom.
+    assert_eq!(quantum(), "256");
+    // The session end restores DND, power and the PipeWire buffer (PipeWire
+    // can outlive the X session) without starting picom.
     studio_ctl(&dir, &bin, &["studio", "off", "--session-end"]);
     assert_eq!(text(&c, root, "_NIRUWM_STUDIO"), "off");
     assert_eq!(read("power"), "power-saver");
+    assert_eq!(quantum(), "0");
 
     message(&c, root, root, "_NIRUWM_COMMAND", [5, 0, 0, 0, 0]);
     wait(|| second.0.try_wait().unwrap().is_some());

@@ -5,7 +5,14 @@
 //!   session-scoped root property `_NIRU_IDLE_INHIBIT`),
 //! - Do Not Disturb is on (no popups, no notification sounds),
 //! - the compositor (picom) of this display is stopped,
-//! - the power profile is the configured one (`performance`).
+//! - the power profile is the configured one (`performance` on AC power;
+//!   on battery `power_profile_battery`, which keeps it by default),
+//! - the PipeWire graph quantum (buffer) is forced (`clock.force-quantum`,
+//!   256 by default) and, if configured, the sample rate (`clock.force-rate`).
+//!
+//! NIRUWM never touches the CPU governor or USB power: reaper-suite owns
+//! those (a governor service, and a udev rule that keeps USB audio
+//! interfaces awake). `on` and `status` only say when they are missing.
 //!
 //! Turning it off puts back exactly what it changed, item by item, and leaves
 //! alone anything the user changed in the meantime.
@@ -48,6 +55,11 @@ pub struct Saved {
     pub picom: Option<Vec<String>>,
     /// `(previous, selected)` power profiles, when studio mode changed it.
     pub power: Option<(String, String)>,
+    /// `(previous, forced)` PipeWire `clock.force-quantum`, when studio mode
+    /// changed it ("0" is PipeWire's own choice).
+    pub quantum: Option<(String, String)>,
+    /// `(previous, forced)` PipeWire `clock.force-rate`.
+    pub rate: Option<(String, String)>,
     /// Short notes about items that were skipped, for `status`.
     pub notes: Vec<String>,
 }
@@ -91,6 +103,20 @@ impl Saved {
                 clean(now)
             ));
         }
+        if let Some((before, now)) = &self.quantum {
+            out.push_str(&format!(
+                "quantum_prev={}\nquantum_set={}\n",
+                clean(before),
+                clean(now)
+            ));
+        }
+        if let Some((before, now)) = &self.rate {
+            out.push_str(&format!(
+                "rate_prev={}\nrate_set={}\n",
+                clean(before),
+                clean(now)
+            ));
+        }
         for note in &self.notes {
             out.push_str(&format!("note={}\n", clean(note)));
         }
@@ -102,6 +128,7 @@ impl Saved {
         let mut version = false;
         let mut prev = None;
         let mut set = None;
+        let mut pairs: [(Option<String>, Option<String>); 2] = Default::default();
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -121,6 +148,10 @@ impl Saved {
                 }
                 "power_prev" => prev = Some(value.to_string()),
                 "power_set" => set = Some(value.to_string()),
+                "quantum_prev" => pairs[0].0 = Some(value.to_string()),
+                "quantum_set" => pairs[0].1 = Some(value.to_string()),
+                "rate_prev" => pairs[1].0 = Some(value.to_string()),
+                "rate_set" => pairs[1].1 = Some(value.to_string()),
                 "note" => saved.notes.push(value.to_string()),
                 _ => {}
             }
@@ -130,8 +161,118 @@ impl Saved {
                 saved.power = Some((prev, set));
             }
         }
+        let [quantum, rate] = pairs;
+        let pair = |p: (Option<String>, Option<String>)| match p {
+            (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => Some((a, b)),
+            _ => None,
+        };
+        saved.quantum = pair(quantum);
+        saved.rate = pair(rate);
         version.then_some(saved)
     }
+}
+
+/// PipeWire's `settings` metadata keys that studio mode forces.
+pub const FORCE_QUANTUM: &str = "clock.force-quantum";
+pub const FORCE_RATE: &str = "clock.force-rate";
+
+/// `key, value` pairs from `pw-metadata -n settings` output, whose lines look
+/// like `update: id:0 key:'clock.force-quantum' value:'0' type:''`.
+pub fn parse_pw_metadata(text: &str) -> Vec<(String, String)> {
+    let quoted = |line: &str, field: &str| -> Option<String> {
+        let start = line.find(field)? + field.len();
+        let rest = &line[start..];
+        let end = rest.find('\'')?;
+        Some(rest[..end].to_string())
+    };
+    text.lines()
+        .filter(|l| l.contains("id:0 "))
+        .filter_map(|l| Some((quoted(l, "key:'")?, quoted(l, "value:'")?)))
+        .collect()
+}
+
+fn pw_value(pairs: &[(String, String)], key: &str) -> String {
+    pairs
+        .iter()
+        .rev()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "0".into())
+}
+
+/// The reaper-suite services that keep the CPU governor at performance
+/// (permanently, or while REAPER runs), under `root` (`/`).
+const GOVERNOR_SERVICES: &[&str] = &[
+    "etc/systemd/system/cpu-performance.service",
+    "etc/systemd/system/reaper-performance.service",
+    "etc/sv/reaper-governor",
+    "var/service/reaper-governor",
+];
+
+/// Notes about what studio mode leaves to reaper-suite: the CPU governor
+/// service, and USB audio interfaces that may still autosuspend. `sysfs` is
+/// `/sys` and `root` is `/` outside tests.
+pub fn hardware_notes(sysfs: &Path, root: &Path) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(found) = GOVERNOR_SERVICES.iter().find(|p| root.join(p).exists()) {
+        let name = Path::new(found)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        notes.push(format!("CPU governor: kept by reaper-suite ({name})"));
+    }
+    let devices = sysfs.join("bus/usb/devices");
+    let mut names: Vec<String> = std::fs::read_dir(&devices)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    let mut seen = Vec::new();
+    for name in names {
+        let Some((device, _)) = name.split_once(':') else {
+            continue;
+        };
+        let class = std::fs::read_to_string(devices.join(&name).join("bInterfaceClass"))
+            .unwrap_or_default();
+        if class.trim() != "01" || seen.iter().any(|d| d == device) {
+            continue;
+        }
+        seen.push(device.to_string());
+        let dir = devices.join(device);
+        let control = std::fs::read_to_string(dir.join("power/control")).unwrap_or_default();
+        if control.trim() != "auto" {
+            continue;
+        }
+        let product = std::fs::read_to_string(dir.join("product"))
+            .map(|p| clean(&p))
+            .ok()
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| device.to_string());
+        notes.push(format!(
+            "USB audio: {product} may autosuspend; reaper-suite --tune keeps USB audio interfaces awake"
+        ));
+    }
+    notes
+}
+
+/// `hardware_notes` for this machine (`NIRUWM_SYSFS_ROOT` and
+/// `NIRUWM_SYSTEM_ROOT` point them elsewhere in tests).
+fn system_notes() -> Vec<String> {
+    let root = |var: &str, default: &str| {
+        std::env::var_os(var)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(default))
+    };
+    hardware_notes(
+        &root("NIRUWM_SYSFS_ROOT", "/sys"),
+        &root("NIRUWM_SYSTEM_ROOT", "/"),
+    )
 }
 
 /// `:0`, `:0.0` and `unix:0` are the same display for this purpose.
@@ -344,6 +485,110 @@ pub trait Effects {
     fn restore_profile(&mut self, before: &str) -> String {
         before.to_string()
     }
+    /// "ac", "battery" or "unknown" (no system battery; counts as AC).
+    fn power_source(&mut self) -> String {
+        "unknown".into()
+    }
+    /// PipeWire's `settings` metadata (`pw-metadata -n settings`).
+    fn pw_settings(&mut self) -> std::result::Result<Vec<(String, String)>, String> {
+        Err("pw-metadata is not available".into())
+    }
+    /// Set one key of PipeWire's `settings` metadata.
+    fn pw_set(&mut self, _key: &str, _value: &str) -> Result<()> {
+        Err("pw-metadata is not available".into())
+    }
+}
+
+/// What the forced PipeWire values are called in the lines.
+fn pw_label(key: &str) -> &'static str {
+    if key == FORCE_RATE {
+        "PipeWire rate"
+    } else {
+        "PipeWire buffer"
+    }
+}
+
+fn pw_describe(key: &str, value: &str) -> String {
+    match (key, value) {
+        (_, "0") => "PipeWire's own".into(),
+        (FORCE_RATE, v) => format!("{v} Hz"),
+        (_, v) => format!("{v} frames"),
+    }
+}
+
+/// Force the configured PipeWire quantum and rate, recording what was there.
+pub fn pw_force(cfg: &StudioConfig, fx: &mut dyn Effects, saved: &mut Saved) {
+    let wanted: Vec<(&str, u32)> = [
+        (FORCE_QUANTUM, cfg.pipewire_quantum),
+        (FORCE_RATE, cfg.pipewire_rate),
+    ]
+    .into_iter()
+    .filter(|(_, v)| *v != 0)
+    .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let pairs = match fx.pw_settings() {
+        Ok(pairs) => pairs,
+        Err(e) => {
+            saved.notes.push(format!("PipeWire: {e}"));
+            return;
+        }
+    };
+    for (key, value) in wanted {
+        let label = pw_label(key);
+        let value = value.to_string();
+        let before = pw_value(&pairs, key);
+        if before == value {
+            saved.notes.push(format!(
+                "{label} was already forced to {}",
+                pw_describe(key, &value)
+            ));
+            continue;
+        }
+        match fx.pw_set(key, &value) {
+            Ok(()) => {
+                let pair = Some((before, value));
+                if key == FORCE_RATE {
+                    saved.rate = pair;
+                } else {
+                    saved.quantum = pair;
+                }
+            }
+            Err(e) => saved.notes.push(format!("{label}: {e}")),
+        }
+    }
+}
+
+/// Put back one forced PipeWire value, unless it changed meanwhile.
+pub fn pw_restore(fx: &mut dyn Effects, key: &str, before: &str, set: &str) -> String {
+    let label = pw_label(key);
+    match fx.pw_settings() {
+        Ok(pairs) => {
+            let now = pw_value(&pairs, key);
+            if now != set {
+                format!(
+                    "{label}: changed to {} meanwhile; left as it is",
+                    pw_describe(key, &now)
+                )
+            } else {
+                match fx.pw_set(key, before) {
+                    Ok(()) => format!("{label}: {} again", pw_describe(key, before)),
+                    Err(e) => format!("{label}: {e}"),
+                }
+            }
+        }
+        Err(e) => format!("{label}: {e}"),
+    }
+}
+
+/// The profile studio mode selects for a power source, and a note when it
+/// leaves the profile alone on battery although one is set for AC.
+pub fn power_target<'a>(cfg: &'a StudioConfig, source: &str) -> (Option<&'a str>, Option<String>) {
+    let target = cfg.power_profile_for(source);
+    let note = (target.is_none() && source == "battery" && cfg.power_profile().is_some())
+        .then(|| "power profile: left alone on battery ([studio] power_profile_battery)".into());
+    (target, note)
 }
 
 /// Serialise studio commands of this display (a key pressed twice, a DAW
@@ -441,7 +686,9 @@ pub fn on(
         }
         s.save(&saved)?;
     }
-    if let Some(target) = cfg.power_profile() {
+    let (target, note) = power_target(cfg, &fx.power_source());
+    saved.notes.extend(note);
+    if let Some(target) = target {
         match fx.power() {
             Ok((active, _)) if active == target => {
                 saved
@@ -461,6 +708,10 @@ pub fn on(
         }
         s.save(&saved)?;
     }
+    if cfg.pipewire_quantum != 0 || cfg.pipewire_rate != 0 {
+        pw_force(cfg, fx, &mut saved);
+        s.save(&saved)?;
+    }
     if cfg.compositor {
         let running = session_picoms(&s.display);
         if let Some((_, argv)) = running.first() {
@@ -478,6 +729,7 @@ pub fn on(
     s.set(SWITCH, "on")?;
     lines.push("studio on".into());
     lines.extend(describe(&saved));
+    lines.extend(system_notes().into_iter().map(|n| format!("note: {n}")));
     Ok(lines)
 }
 
@@ -515,6 +767,14 @@ pub fn off(s: &Session, fx: &mut dyn Effects, opt: &Options) -> Result<Vec<Strin
                 Err(e) => lines.push(format!("compositor: {e}")),
             }
         }
+    }
+    // PipeWire can outlive the X session (a systemd user service), so the
+    // session end puts the forced values back too.
+    if let Some((before, set)) = &saved.rate {
+        lines.push(pw_restore(fx, FORCE_RATE, before, set));
+    }
+    if let Some((before, set)) = &saved.quantum {
+        lines.push(pw_restore(fx, FORCE_QUANTUM, before, set));
     }
     if let Some((before, set)) = &saved.power {
         let back = fx.restore_profile(before);
@@ -564,6 +824,20 @@ pub fn describe(saved: &Saved) -> Vec<String> {
     if let Some((before, now)) = &saved.power {
         lines.push(format!("power profile: {now} (was {before})"));
     }
+    if let Some((before, now)) = &saved.quantum {
+        lines.push(format!(
+            "PipeWire buffer: {} (was {})",
+            pw_describe(FORCE_QUANTUM, now),
+            pw_describe(FORCE_QUANTUM, before)
+        ));
+    }
+    if let Some((before, now)) = &saved.rate {
+        lines.push(format!(
+            "PipeWire rate: {} (was {})",
+            pw_describe(FORCE_RATE, now),
+            pw_describe(FORCE_RATE, before)
+        ));
+    }
     if let Some(argv) = &saved.picom {
         lines.push(format!("compositor: stopped ({})", argv.join(" ")));
     }
@@ -588,6 +862,7 @@ pub fn status(s: &Session) -> Result<Vec<String>> {
             if let Some(saved) = s.saved()? {
                 lines.extend(describe(&saved));
             }
+            lines.extend(system_notes().into_iter().map(|n| format!("note: {n}")));
             Ok(lines)
         }
     }
@@ -656,6 +931,8 @@ mod tests {
                 "/home/n/my picom=1.conf".into(),
             ]),
             power: Some(("balanced".into(), "performance".into())),
+            quantum: Some(("0".into(), "256".into())),
+            rate: Some(("44100".into(), "48000".into())),
             notes: vec!["a note".into()],
         };
         assert_eq!(Saved::parse(&saved.format()), Some(saved));
@@ -680,7 +957,13 @@ mod tests {
         let d = StudioConfig::default();
         assert!(d.idle && d.dnd && d.compositor);
         assert_eq!(d.power_profile(), Some("performance"));
-        assert!(!d.auto_enable, "a DAW window never turns it on by default");
+        assert!(d.auto_enable, "a DAW window turns it on by default");
+        assert_eq!(d.pipewire_quantum, 256);
+        assert_eq!(d.pipewire_rate, 0, "the rate is kept by default");
+        assert_eq!(d.power_profile_for("ac"), Some("performance"));
+        assert_eq!(d.power_profile_for("unknown"), Some("performance"));
+        assert_eq!(d.power_profile_for("battery"), None, "battery keeps");
+        assert!(d.validate().is_ok());
         assert!(d.is_daw("reaper\0REAPER\0"));
         assert!(!d.is_daw("kitty\0kitty\0"));
         // Other DAWs and plugin hosts, whole names only: never a browser or
@@ -708,5 +991,235 @@ mod tests {
             ..d
         };
         assert!(!none.is_daw("reaper\0REAPER\0"));
+    }
+    /// PipeWire's settings metadata in memory.
+    #[derive(Default)]
+    struct FakePw {
+        values: Vec<(String, String)>,
+        sets: Vec<(String, String)>,
+        missing: bool,
+    }
+
+    impl Effects for FakePw {
+        fn dnd_is_on(&mut self) -> Option<bool> {
+            None
+        }
+        fn dnd_apply(&mut self, _on: bool) -> Result<()> {
+            Ok(())
+        }
+        fn power(&mut self) -> std::result::Result<(String, Vec<String>), String> {
+            Err("none".into())
+        }
+        fn set_power(&mut self, _profile: &str) -> Result<()> {
+            Ok(())
+        }
+        fn pw_settings(&mut self) -> std::result::Result<Vec<(String, String)>, String> {
+            if self.missing {
+                return Err("pw-metadata (PipeWire) is not installed".into());
+            }
+            Ok(self.values.clone())
+        }
+        fn pw_set(&mut self, key: &str, value: &str) -> Result<()> {
+            self.sets.push((key.into(), value.into()));
+            self.values.retain(|(k, _)| k != key);
+            self.values.push((key.into(), value.into()));
+            Ok(())
+        }
+    }
+
+    fn get(fx: &FakePw, key: &str) -> String {
+        pw_value(&fx.values, key)
+    }
+
+    #[test]
+    fn pw_metadata_output_is_read() {
+        let text = "Found \"settings\" metadata 32\n\
+            update: id:0 key:'clock.rate' value:'48000' type:''\n\
+            update: id:0 key:'clock.force-quantum' value:'0' type:''\n\
+            update: id:0 key:'clock.force-rate' value:'' type:''\n";
+        let pairs = parse_pw_metadata(text);
+        assert_eq!(pairs.len(), 3);
+        assert_eq!(pw_value(&pairs, FORCE_QUANTUM), "0");
+        assert_eq!(pw_value(&pairs, "clock.rate"), "48000");
+        assert_eq!(pw_value(&pairs, FORCE_RATE), "0", "empty means not forced");
+        assert_eq!(pw_value(&[], FORCE_QUANTUM), "0");
+    }
+
+    #[test]
+    fn the_quantum_is_forced_and_put_back_exactly() {
+        let cfg = StudioConfig {
+            pipewire_rate: 48000,
+            ..StudioConfig::default()
+        };
+        let mut fx = FakePw {
+            values: vec![
+                (FORCE_QUANTUM.into(), "0".into()),
+                (FORCE_RATE.into(), "44100".into()),
+            ],
+            ..FakePw::default()
+        };
+        let mut saved = Saved::default();
+        pw_force(&cfg, &mut fx, &mut saved);
+        assert_eq!(saved.quantum, Some(("0".into(), "256".into())));
+        assert_eq!(saved.rate, Some(("44100".into(), "48000".into())));
+        assert_eq!(get(&fx, FORCE_QUANTUM), "256");
+        let saved = Saved::parse(&saved.format()).unwrap();
+        let (b, n) = saved.quantum.clone().unwrap();
+        assert_eq!(
+            pw_restore(&mut fx, FORCE_QUANTUM, &b, &n),
+            "PipeWire buffer: PipeWire's own again"
+        );
+        let (b, n) = saved.rate.clone().unwrap();
+        assert_eq!(
+            pw_restore(&mut fx, FORCE_RATE, &b, &n),
+            "PipeWire rate: 44100 Hz again"
+        );
+        assert_eq!(get(&fx, FORCE_QUANTUM), "0");
+        assert_eq!(get(&fx, FORCE_RATE), "44100");
+    }
+
+    #[test]
+    fn a_quantum_changed_meanwhile_is_left_alone() {
+        let cfg = StudioConfig::default();
+        let mut fx = FakePw::default();
+        let mut saved = Saved::default();
+        pw_force(&cfg, &mut fx, &mut saved);
+        assert_eq!(saved.quantum, Some(("0".into(), "256".into())));
+        assert!(saved.rate.is_none(), "the rate is kept by default");
+        fx.values = vec![(FORCE_QUANTUM.into(), "128".into())];
+        fx.sets.clear();
+        let (b, n) = saved.quantum.unwrap();
+        assert_eq!(
+            pw_restore(&mut fx, FORCE_QUANTUM, &b, &n),
+            "PipeWire buffer: changed to 128 frames meanwhile; left as it is"
+        );
+        assert!(fx.sets.is_empty());
+        // Already forced to the same value: nothing to undo later.
+        let mut saved = Saved::default();
+        fx.values = vec![(FORCE_QUANTUM.into(), "256".into())];
+        pw_force(&cfg, &mut fx, &mut saved);
+        assert!(saved.quantum.is_none());
+        assert!(saved.notes[0].contains("already forced to 256 frames"));
+        // Keep: nothing is asked at all; no PipeWire: a note, never an error.
+        let keep = StudioConfig {
+            pipewire_quantum: 0,
+            ..StudioConfig::default()
+        };
+        let mut none = FakePw {
+            missing: true,
+            ..FakePw::default()
+        };
+        let mut saved = Saved::default();
+        pw_force(&keep, &mut none, &mut saved);
+        assert!(saved.notes.is_empty() && none.sets.is_empty());
+        pw_force(&cfg, &mut none, &mut saved);
+        assert_eq!(
+            saved.notes,
+            vec!["PipeWire: pw-metadata (PipeWire) is not installed"]
+        );
+        assert!(pw_restore(&mut none, FORCE_QUANTUM, "0", "256").contains("not installed"));
+    }
+
+    #[test]
+    fn the_power_profile_follows_the_source() {
+        let d = StudioConfig::default();
+        assert_eq!(power_target(&d, "ac"), (Some("performance"), None));
+        assert_eq!(power_target(&d, "unknown"), (Some("performance"), None));
+        let (target, note) = power_target(&d, "battery");
+        assert_eq!(target, None);
+        assert!(note.unwrap().contains("power_profile_battery"));
+        let both = StudioConfig {
+            power_profile_battery: "balanced".into(),
+            ..d.clone()
+        };
+        assert_eq!(power_target(&both, "battery"), (Some("balanced"), None));
+        let keep = StudioConfig {
+            power_profile: "keep".into(),
+            ..d
+        };
+        assert_eq!(
+            power_target(&keep, "battery"),
+            (None, None),
+            "no note when AC keeps too"
+        );
+    }
+
+    #[test]
+    fn bad_pipewire_values_are_refused() {
+        for (q, r, ok) in [
+            (256, 0, true),
+            (0, 0, true),
+            (16, 192000, true),
+            (8192, 44100, true),
+            (300, 0, false),
+            (8, 0, false),
+            (16384, 0, false),
+            (256, 44000, false),
+        ] {
+            let cfg = StudioConfig {
+                pipewire_quantum: q,
+                pipewire_rate: r,
+                ..StudioConfig::default()
+            };
+            assert_eq!(cfg.validate().is_ok(), ok, "{q} {r}");
+        }
+        let text = "[studio]\npipewire_quantum = 300\n";
+        let err = crate::config::Config::from_text(text)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("pipewire_quantum"), "{err}");
+        let text = "[studio]\npipewire_rate = 12345\n";
+        assert!(crate::config::Config::from_text(text).is_err());
+        let text = "[studio]\npipewire_quantum = 128\npipewire_rate = 96000\npower_profile_battery = \"balanced\"\n";
+        let c = crate::config::Config::from_text(text).unwrap();
+        assert_eq!(c.studio.pipewire_quantum, 128);
+        assert!(c.studio.auto_enable);
+    }
+
+    #[test]
+    fn notes_name_the_governor_service_and_sleepy_usb_audio() {
+        let dir = std::env::temp_dir().join(format!("niruwm-studio-hw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (sys, root) = (dir.join("sys"), dir.join("root"));
+        assert!(hardware_notes(&sys, &root).is_empty(), "nothing there");
+        let usb = sys.join("bus/usb/devices");
+        let write = |path: PathBuf, text: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        // A device with two audio interfaces set to autosuspend (named once),
+        // one kept awake, a keyboard (class 03) and an audio device without
+        // a product name.
+        write(usb.join("3-6:1.0/bInterfaceClass"), "01\n");
+        write(usb.join("3-6:1.1/bInterfaceClass"), "01\n");
+        write(usb.join("3-6/power/control"), "auto\n");
+        write(usb.join("3-6/product"), "RODE NT-USB\n");
+        write(usb.join("3-7:1.0/bInterfaceClass"), "01\n");
+        write(usb.join("3-7/power/control"), "on\n");
+        write(usb.join("3-8:1.0/bInterfaceClass"), "03\n");
+        write(usb.join("3-8/power/control"), "auto\n");
+        write(usb.join("3-9:1.2/bInterfaceClass"), "01\n");
+        write(usb.join("3-9/power/control"), "auto\n");
+        write(root.join("etc/sv/reaper-governor/run"), "#!/bin/sh\n");
+        let notes = hardware_notes(&sys, &root);
+        assert_eq!(
+            notes,
+            vec![
+                "CPU governor: kept by reaper-suite (reaper-governor)".to_string(),
+                "USB audio: RODE NT-USB may autosuspend; reaper-suite --tune keeps USB audio interfaces awake".into(),
+                "USB audio: 3-9 may autosuspend; reaper-suite --tune keeps USB audio interfaces awake".into(),
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn old_records_without_pipewire_parse() {
+        let old = "version=1\nauto=1\nidle=1\ndnd=0\npower_prev=balanced\npower_set=performance\n";
+        let saved = Saved::parse(old).unwrap();
+        assert!(saved.quantum.is_none() && saved.rate.is_none());
+        assert_eq!(saved.power, Some(("balanced".into(), "performance".into())));
+        let half = Saved::parse("version=1\nquantum_prev=0\n").unwrap();
+        assert!(half.quantum.is_none(), "a pair needs both halves");
     }
 }

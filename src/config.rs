@@ -417,8 +417,11 @@ impl SwallowConfig {
 
 /// `[studio]`: studio (DAW) mode, `niructl studio on|off|toggle|status`.
 /// While it is on it pauses the screen saver and idle lock for this session
-/// only, turns on Do Not Disturb, stops the compositor and selects a power
-/// profile; turning it off puts back what it changed. Every key is optional.
+/// only, turns on Do Not Disturb, stops the compositor, selects a power
+/// profile (one for AC power, one for battery) and forces the PipeWire
+/// buffer (quantum) and, if asked, the sample rate; turning it off puts back
+/// what it changed. By default a DAW window turns it on and closing the last
+/// one turns it off. Every key is optional.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct StudioConfig {
@@ -428,8 +431,19 @@ pub struct StudioConfig {
     pub dnd: bool,
     /// Stop picom while it is on and start it again afterwards.
     pub compositor: bool,
-    /// The power profile while it is on; "" or "keep" leaves it alone.
+    /// The power profile while it is on, on AC power or on a machine without
+    /// a system battery; "" or "keep" leaves it alone.
     pub power_profile: String,
+    /// The power profile while it is on and the laptop runs on battery;
+    /// "" or "keep" (the default) leaves it alone.
+    pub power_profile_battery: String,
+    /// The PipeWire graph quantum (buffer size in frames) forced while it is
+    /// on (`clock.force-quantum`); 0 leaves PipeWire alone. A power of two
+    /// from 16 to 8192.
+    pub pipewire_quantum: u32,
+    /// The PipeWire sample rate forced while it is on (`clock.force-rate`);
+    /// 0 (the default) leaves it alone.
+    pub pipewire_rate: u32,
     /// Turn studio mode on when a DAW window (`daw_classes`) appears, and
     /// off again when the last one closes if it was turned on that way.
     pub auto_enable: bool,
@@ -443,6 +457,9 @@ pub struct StudioConfig {
     /// off; `false` leaves them to the compositor's settings.
     pub daw_opaque: bool,
 }
+
+/// The sample rates `[studio] pipewire_rate` accepts (0 keeps the rate).
+pub const STUDIO_RATES: &[u32] = &[44100, 48000, 88200, 96000, 176400, 192000];
 
 /// Window classes that are DAWs (or plugin hosts) when `[studio]
 /// daw_classes` is not set: each matches either part of WM_CLASS, in any
@@ -467,7 +484,10 @@ impl Default for StudioConfig {
             dnd: true,
             compositor: true,
             power_profile: "performance".into(),
-            auto_enable: false,
+            power_profile_battery: "keep".into(),
+            pipewire_quantum: 256,
+            pipewire_rate: 0,
+            auto_enable: true,
             daw_classes: DAW_CLASSES.iter().map(|c| (*c).into()).collect(),
             daw_opaque: true,
         }
@@ -475,10 +495,39 @@ impl Default for StudioConfig {
 }
 
 impl StudioConfig {
-    /// The profile to select, or `None` to leave the power profile alone.
+    /// The profile to select on AC power, or `None` to leave it alone.
     pub fn power_profile(&self) -> Option<&str> {
         let p = self.power_profile.trim();
         (!p.is_empty() && p != "keep").then_some(p)
+    }
+
+    /// The profile to select for a power source ("ac", "battery" or
+    /// "unknown", which counts as AC), or `None` to leave it alone.
+    #[allow(dead_code)] // niructl reads it; the WM shares this file
+    pub fn power_profile_for(&self, source: &str) -> Option<&str> {
+        if source == "battery" {
+            let p = self.power_profile_battery.trim();
+            (!p.is_empty() && p != "keep").then_some(p)
+        } else {
+            self.power_profile()
+        }
+    }
+
+    /// The `[studio]` values the WM and niructl cannot use.
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        let q = self.pipewire_quantum;
+        if q != 0 && (!q.is_power_of_two() || !(16..=8192).contains(&q)) {
+            return Err(format!(
+                "studio.pipewire_quantum must be 0 (keep) or a power of two from 16 to 8192, not {q}"
+            ));
+        }
+        if self.pipewire_rate != 0 && !STUDIO_RATES.contains(&self.pipewire_rate) {
+            return Err(format!(
+                "studio.pipewire_rate must be 0 (keep) or one of 44100, 48000, 88200, 96000, 176400, 192000, not {}",
+                self.pipewire_rate
+            ));
+        }
+        Ok(())
     }
 
     /// Whether a `WM_CLASS` value ("instance\0class\0") is a DAW window.
@@ -1718,6 +1767,7 @@ impl Config {
             return Err("brightness.step must be between 1 and 50".into());
         }
         self.scratchpad.validate()?;
+        self.studio.validate()?;
         for r in &self.rules {
             if r.class.is_empty() {
                 return Err("rules entries need a class".into());

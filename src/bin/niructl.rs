@@ -8000,6 +8000,32 @@ impl studio::Effects for StudioEffects {
     fn restore_profile(&mut self, before: &str) -> String {
         studio_restore_profile(before)
     }
+    fn power_source(&mut self) -> String {
+        power_source()
+    }
+    fn pw_settings(&mut self) -> std::result::Result<Vec<(String, String)>, String> {
+        let pw = program("pw-metadata").ok_or("pw-metadata (PipeWire) is not installed")?;
+        let out = command(&pw, &["-n".into(), "settings".into()]).map_err(|e| e.to_string())?;
+        let pairs = studio::parse_pw_metadata(&String::from_utf8_lossy(&out.stdout));
+        if pairs.is_empty() {
+            return Err("PipeWire did not answer (is it running?)".into());
+        }
+        Ok(pairs)
+    }
+    fn pw_set(&mut self, key: &str, value: &str) -> Result<()> {
+        let pw = program("pw-metadata").ok_or("pw-metadata (PipeWire) is not installed")?;
+        command(
+            &pw,
+            &[
+                "-n".into(),
+                "settings".into(),
+                "0".into(),
+                key.into(),
+                value.into(),
+            ],
+        )?;
+        Ok(())
+    }
     fn set_power(&mut self, profile: &str) -> Result<()> {
         powerprofilesctl(&["set", profile])?;
         for _ in 0..12 {
