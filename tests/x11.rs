@@ -1507,15 +1507,19 @@ fn docks_stay_above_normal_clients_after_fullscreen() {
     // A fullscreen client may cover the panel.
     let full = atom(&c, "_NET_WM_STATE_FULLSCREEN");
     message(&c, root, client, "_NET_WM_STATE", [1, full, 0, 0, 0]);
+    // A lone tile already has the whole screen here (no bar, smart gaps):
+    // the geometry alone does not say the request was handled. Until 0.38
+    // this passed only because the pointer crossing into the tile raised it
+    // over the panel once more, which is what must not happen to a tile.
+    wait(|| values(&c, client, "_NET_WM_STATE").contains(&full));
     wait(|| {
         let g = c.get_geometry(client).unwrap().reply().unwrap();
         g.y == 0 && g.width == c.setup().roots[s].width_in_pixels
     });
-    let (dock_at, client_at) = stacking();
-    assert!(
-        client_at > dock_at,
-        "fullscreen client was not above the dock"
-    );
+    wait(|| {
+        let (dock_at, client_at) = stacking();
+        client_at > dock_at
+    });
 
     // Leaving fullscreen must put the panel back above ordinary clients.
     message(&c, root, client, "_NET_WM_STATE", [0, full, 0, 0, 0]);
@@ -4884,6 +4888,456 @@ fn a_click_on_the_empty_desktop_closes_a_focused_tray_popup() {
     );
 
     for w in [popup, leader] {
+        c.destroy_window(w).unwrap();
+    }
+    c.flush().unwrap();
+    quit_wm(&c, root, &mut wm);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// One top-level window built the way REAPER (SWELL on GDK) builds its
+/// windows on Linux, as read from a real REAPER 7 with xprop: WM_CLASS
+/// "REAPER", type NORMAL, a client leader, WM_TAKE_FOCUS, and for every FX,
+/// plugin, mixer or dialog window WM_TRANSIENT_FOR the main window and
+/// SKIP_TASKBAR. An FX window says nothing about its position in
+/// WM_NORMAL_HINTS (or PPosition 0,0) but is created where REAPER remembers
+/// it. A plugin editor is a child window inside (here at 0,28 under REAPER's
+/// own strip). Returns the window and its embedded child.
+#[allow(clippy::too_many_arguments)]
+fn daw_window(
+    c: &RustConnection,
+    root: Window,
+    class: &[u8],
+    parent: Window,
+    (x, y, w, h): (i16, i16, u16, u16),
+    pposition: bool,
+    editor: bool,
+    kind: &str,
+) -> (Window, Window) {
+    daw_window_with(
+        c,
+        root,
+        class,
+        parent,
+        (x, y, w, h),
+        pposition,
+        editor,
+        kind,
+        &[],
+    )
+}
+
+/// `daw_window` with more `_NET_WM_STATE` atoms (REAPER's modal message
+/// boxes carry `_NET_WM_STATE_MODAL` and `_NET_WM_STATE_ABOVE`).
+#[allow(clippy::too_many_arguments)]
+fn daw_window_with(
+    c: &RustConnection,
+    root: Window,
+    class: &[u8],
+    parent: Window,
+    (x, y, w, h): (i16, i16, u16, u16),
+    pposition: bool,
+    editor: bool,
+    kind: &str,
+    states: &[&str],
+) -> (Window, Window) {
+    let win = c.generate_id().unwrap();
+    c.create_window(
+        0,
+        win,
+        root,
+        x,
+        y,
+        w,
+        h,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new().background_pixel(0x202020),
+    )
+    .unwrap();
+    c.change_property8(
+        PropMode::REPLACE,
+        win,
+        AtomEnum::WM_CLASS,
+        AtomEnum::STRING,
+        class,
+    )
+    .unwrap();
+    c.change_property32(
+        PropMode::REPLACE,
+        win,
+        atom(c, "_NET_WM_WINDOW_TYPE"),
+        AtomEnum::ATOM,
+        &[atom(c, kind)],
+    )
+    .unwrap();
+    c.change_property32(
+        PropMode::REPLACE,
+        win,
+        atom(c, "WM_PROTOCOLS"),
+        AtomEnum::ATOM,
+        &[atom(c, "WM_DELETE_WINDOW"), atom(c, "WM_TAKE_FOCUS")],
+    )
+    .unwrap();
+    // WM_NORMAL_HINTS: PPosition (4) when asked for, PSize (8).
+    let flags = if pposition { 4 | 8 } else { 8 };
+    let mut hints = [0u32; 18];
+    hints[0] = flags;
+    hints[3] = u32::from(w);
+    hints[4] = u32::from(h);
+    c.change_property32(
+        PropMode::REPLACE,
+        win,
+        AtomEnum::WM_NORMAL_HINTS,
+        AtomEnum::WM_SIZE_HINTS,
+        &hints,
+    )
+    .unwrap();
+    if parent != 0 {
+        c.change_property32(
+            PropMode::REPLACE,
+            win,
+            AtomEnum::WM_TRANSIENT_FOR,
+            AtomEnum::WINDOW,
+            &[parent],
+        )
+        .unwrap();
+        let mut state = vec![atom(c, "_NET_WM_STATE_SKIP_TASKBAR")];
+        state.extend(states.iter().map(|name| atom(c, name)));
+        c.change_property32(
+            PropMode::REPLACE,
+            win,
+            atom(c, "_NET_WM_STATE"),
+            AtomEnum::ATOM,
+            &state,
+        )
+        .unwrap();
+    }
+    let child = c.generate_id().unwrap();
+    if editor {
+        c.create_window(
+            0,
+            child,
+            win,
+            0,
+            28,
+            w,
+            h.saturating_sub(28).max(1),
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new()
+                .background_pixel(0x406080)
+                .event_mask(EventMask::KEY_PRESS | EventMask::ENTER_WINDOW),
+        )
+        .unwrap();
+        c.map_window(child).unwrap();
+    }
+    c.map_window(win).unwrap();
+    c.flush().unwrap();
+    (win, if editor { child } else { 0 })
+}
+
+fn input_focus(c: &RustConnection) -> Window {
+    c.get_input_focus().unwrap().reply().unwrap().focus
+}
+
+#[test]
+#[ignore = "requires isolated X server"]
+fn reaper_and_its_plugin_windows_float_in_place_stay_opaque_and_keep_the_keyboard() {
+    let dir = std::env::temp_dir().join(format!("niruwm-daw-{}", std::process::id()));
+    let mut wm = scratch_wm(&dir, "");
+    let (c, s) = x11rb::connect(None).unwrap();
+    let root = c.setup().roots[s].root;
+    wait_ready(&c, root, &wm);
+    let opaque = vec![u32::MAX];
+    // Focus follows the mouse: the pointer rests where the main window's
+    // tile will be, away from every dialog and plugin window.
+    warp(&c, root, 1270, 790);
+
+    // Ordinary programs first: a terminal and its dialog.
+    let term = create(&c, root, b"xterm\0XTerm\0");
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![term]);
+    let term_dialog = create_dialog(&c, root, b"xterm\0XTerm\0", term, false);
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![term_dialog]);
+    // A dialog that says where it goes keeps that place, even at 0,0.
+    let (placed, _) = daw_window(
+        &c,
+        root,
+        b"xterm\0XTerm\0",
+        term,
+        (0, 0, 220, 100),
+        true,
+        false,
+        "_NET_WM_WINDOW_TYPE_DIALOG",
+    );
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![placed]);
+
+    // REAPER: the main window, then three FX windows where REAPER put them.
+    let (main, _) = daw_window(
+        &c,
+        root,
+        b"REAPER\0REAPER\0",
+        0,
+        (0, 0, 900, 600),
+        true,
+        false,
+        "_NET_WM_WINDOW_TYPE_NORMAL",
+    );
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![main]);
+    let mut fx = Vec::new();
+    for (i, pos) in [(232i16, 88i16), (264, 120), (296, 152)]
+        .into_iter()
+        .enumerate()
+    {
+        let (w, child) = daw_window(
+            &c,
+            root,
+            b"REAPER\0REAPER\0",
+            main,
+            (pos.0, pos.1, 420, 300),
+            i == 0,
+            true,
+            "_NET_WM_WINDOW_TYPE_NORMAL",
+        );
+        // Opening a plugin window gives it the focus.
+        wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![w]);
+        fx.push((w, child, pos));
+    }
+    thread::sleep(Duration::from_millis(150));
+
+    // The main window tiles (beside the terminal); the FX windows float
+    // exactly where REAPER put them, above the main window, newest on top.
+    let mg = geometry(&c, main);
+    assert_ne!(
+        (mg.2, mg.3),
+        (900, 600),
+        "the main window did not tile: {mg:?}"
+    );
+    for (w, _, pos) in &fx {
+        let g = geometry(&c, *w);
+        assert_eq!(
+            (g.0, g.1, g.2, g.3),
+            (pos.0, pos.1, 420, 300),
+            "FX window moved"
+        );
+        assert!(above(&c, root, *w, main));
+    }
+    assert!(above(&c, root, fx[2].0, fx[1].0) && above(&c, root, fx[1].0, fx[0].0));
+
+    // Opaque and marked, every REAPER window; nothing else.
+    for w in [main, fx[0].0, fx[1].0, fx[2].0] {
+        assert_eq!(values(&c, w, "_NET_WM_WINDOW_OPACITY"), opaque);
+        assert_eq!(values(&c, w, "_NIRUWM_DAW"), vec![1]);
+    }
+    for w in [term, term_dialog, placed] {
+        assert!(values(&c, w, "_NET_WM_WINDOW_OPACITY").is_empty());
+        assert!(values(&c, w, "_NIRUWM_DAW").is_empty());
+    }
+    // The ordinary windows are where they were before this change.
+    assert_eq!(geometry(&c, term_dialog).0, 40);
+    assert_eq!(geometry(&c, term_dialog).1, 40);
+    assert_eq!((geometry(&c, placed).0, geometry(&c, placed).1), (0, 0));
+
+    // Keyboard: the plugin editor takes the keys into its own child window
+    // (a text field). The pointer moving from the editor onto REAPER's strip
+    // above it, in the same top-level window, must leave them there.
+    let (top, editor, pos) = fx[2];
+    warp(&c, root, pos.0 + 200, pos.1 + 150);
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![top]);
+    c.set_input_focus(InputFocus::PARENT, editor, x11rb::CURRENT_TIME)
+        .unwrap();
+    c.flush().unwrap();
+    wait(|| input_focus(&c) == editor);
+    for _ in 0..3 {
+        warp(&c, root, pos.0 + 200, pos.1 + 10);
+        thread::sleep(Duration::from_millis(60));
+        warp(&c, root, pos.0 + 200, pos.1 + 150);
+        thread::sleep(Duration::from_millis(60));
+    }
+    thread::sleep(Duration::from_millis(150));
+    assert_eq!(
+        input_focus(&c),
+        editor,
+        "the window manager took the keys from the plugin"
+    );
+
+    // The pointer brings the first FX window to the front (its uncovered
+    // corner); crossing REAPER's main window and opening a dialog must not
+    // shuffle the plugin windows back into the order they were opened in.
+    let (first, _, p0) = fx[0];
+    warp(&c, root, p0.0 + 10, p0.1 + 10);
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![first]);
+    wait(|| above(&c, root, first, fx[2].0));
+    let spot = (mg.0 + mg.2 as i16 - 20, mg.1 + mg.3 as i16 - 20);
+    warp(&c, root, spot.0, spot.1);
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![main]);
+    thread::sleep(Duration::from_millis(100));
+    assert!(
+        above(&c, root, first, fx[2].0) && above(&c, root, first, fx[1].0),
+        "focusing the main window restacked the plugin windows"
+    );
+    for (w, ..) in &fx {
+        assert!(above(&c, root, *w, main));
+    }
+
+    // A message box that leaves its place to the window manager (0,0, no
+    // position hint: "Error opening devices") opens centred over the main
+    // window, focused; closing it gives the focus back to the main window.
+    let (message_box, _) = daw_window(
+        &c,
+        root,
+        b"REAPER\0REAPER\0",
+        main,
+        (0, 0, 300, 120),
+        false,
+        false,
+        "_NET_WM_WINDOW_TYPE_NORMAL",
+    );
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![message_box]);
+    let bg = geometry(&c, message_box);
+    let mg = geometry(&c, main);
+    let centre =
+        |g: (i16, i16, u16, u16)| (g.0 as i32 + g.2 as i32 / 2, g.1 as i32 + g.3 as i32 / 2);
+    let (bx, by) = centre(bg);
+    let (mx, my) = centre(mg);
+    assert!(
+        (bx - mx).abs() <= 4 && (by - my).abs() <= 4,
+        "box {bg:?} over {mg:?}"
+    );
+    assert!(above(&c, root, message_box, first));
+    assert!(
+        above(&c, root, first, fx[2].0),
+        "a new dialog restacked the plugin windows"
+    );
+
+    // A modal message box beside it ("ReaScript Error": MODAL and ABOVE),
+    // overlapping it. REAPER hands the keyboard straight back to the modal
+    // one; focusing the other one under the pointer raised it over the modal
+    // one, and the two took the focus from each other in a loop. The modal
+    // box blocks the other windows of its parent: the pointer over any of
+    // them focuses the modal box and raises nothing over it.
+    let (modal, _) = daw_window_with(
+        &c,
+        root,
+        b"REAPER\0REAPER\0",
+        main,
+        (bg.0 + 150, bg.1 + 60, 340, 220),
+        true,
+        false,
+        "_NET_WM_WINDOW_TYPE_NORMAL",
+        &["_NET_WM_STATE_MODAL", "_NET_WM_STATE_ABOVE"],
+    );
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![modal]);
+    for _ in 0..4 {
+        // Over the uncovered part of the other box, over both, over the
+        // main window only.
+        for (x, y) in [(bg.0 + 30, bg.1 + 30), (bg.0 + 200, bg.1 + 90), spot] {
+            warp(&c, root, x, y);
+            thread::sleep(Duration::from_millis(40));
+            assert_eq!(
+                values(&c, root, "_NET_ACTIVE_WINDOW"),
+                vec![modal],
+                "the focus left the modal message box"
+            );
+            assert!(
+                above(&c, root, modal, message_box),
+                "raised over the modal box"
+            );
+        }
+    }
+    assert!(above(&c, root, modal, message_box));
+    c.destroy_window(modal).unwrap();
+    c.flush().unwrap();
+    c.destroy_window(message_box).unwrap();
+    c.flush().unwrap();
+    warp(&c, root, spot.0, spot.1);
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![main]);
+
+    // They follow REAPER to another workspace and back.
+    message(&c, root, main, "_NET_WM_DESKTOP", [1, 0, 0, 0, 0]);
+    wait(|| !viewable(&c, main));
+    for (w, ..) in &fx {
+        wait(|| values(&c, *w, "_NET_WM_DESKTOP") == vec![1] && !viewable(&c, *w));
+    }
+    assert!(viewable(&c, term), "the terminal went along");
+    message(&c, root, root, "_NET_CURRENT_DESKTOP", [1, 0, 0, 0, 0]);
+    wait(|| viewable(&c, main));
+    for (w, ..) in &fx {
+        wait(|| viewable(&c, *w));
+        assert!(above(&c, root, *w, main));
+    }
+    message(&c, root, main, "_NET_WM_DESKTOP", [0, 0, 0, 0, 0]);
+    message(&c, root, root, "_NET_CURRENT_DESKTOP", [0, 0, 0, 0, 0]);
+    wait(|| viewable(&c, main) && viewable(&c, term));
+
+    // Fullscreen REAPER keeps its plugin windows above it.
+    let full = atom(&c, "_NET_WM_STATE_FULLSCREEN");
+    message(&c, root, main, "_NET_WM_STATE", [1, full, 0, 0, 0]);
+    let screen = c.setup().roots[s].width_in_pixels;
+    wait(|| geometry(&c, main).2 == screen);
+    thread::sleep(Duration::from_millis(100));
+    for (w, ..) in &fx {
+        assert!(
+            viewable(&c, *w) && above(&c, root, *w, main),
+            "a plugin window went under"
+        );
+    }
+    message(&c, root, main, "_NET_WM_STATE", [0, full, 0, 0, 0]);
+    wait(|| geometry(&c, main).2 != screen);
+
+    for w in [fx[0].0, fx[1].0, fx[2].0, main, placed, term_dialog, term] {
+        c.destroy_window(w).unwrap();
+    }
+    c.flush().unwrap();
+    quit_wm(&c, root, &mut wm);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires isolated X server"]
+fn plugin_windows_of_a_fullscreen_daw_stay_shown_in_the_scroll_layout() {
+    let dir = std::env::temp_dir().join(format!("niruwm-daw-scroll-{}", std::process::id()));
+    let mut wm = scratch_wm(&dir, "[monitors]\nlayouts = [\"scroll\"]\n");
+    let (c, s) = x11rb::connect(None).unwrap();
+    let root = c.setup().roots[s].root;
+    wait_ready(&c, root, &wm);
+    let other = create(&c, root, b"xterm\0XTerm\0");
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![other]);
+    let (main, _) = daw_window(
+        &c,
+        root,
+        b"REAPER\0REAPER\0",
+        0,
+        (0, 0, 900, 600),
+        true,
+        false,
+        "_NET_WM_WINDOW_TYPE_NORMAL",
+    );
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![main]);
+    let (plugin, _) = daw_window(
+        &c,
+        root,
+        b"REAPER\0REAPER\0",
+        main,
+        (300, 200, 400, 300),
+        false,
+        true,
+        "_NET_WM_WINDOW_TYPE_NORMAL",
+    );
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![plugin]);
+    let full = atom(&c, "_NET_WM_STATE_FULLSCREEN");
+    message(&c, root, main, "_NET_WM_STATE", [1, full, 0, 0, 0]);
+    let screen = c.setup().roots[s].width_in_pixels;
+    wait(|| geometry(&c, main).2 == screen);
+    // Another window's tile is hidden behind the fullscreen window as
+    // before; the plugin window of the fullscreen one stays.
+    wait(|| !viewable(&c, other));
+    thread::sleep(Duration::from_millis(100));
+    assert!(viewable(&c, plugin), "the plugin window was hidden");
+    assert!(above(&c, root, plugin, main));
+    for w in [plugin, main, other] {
         c.destroy_window(w).unwrap();
     }
     c.flush().unwrap();

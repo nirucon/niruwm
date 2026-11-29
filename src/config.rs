@@ -435,7 +435,30 @@ pub struct StudioConfig {
     pub auto_enable: bool,
     /// Window classes (either part of WM_CLASS, any case) that are DAWs.
     pub daw_classes: Vec<String>,
+    /// DAW windows and every window that belongs to them (plugin and FX
+    /// windows, mixer, dialogs: their transients) are drawn fully opaque,
+    /// and are marked `_NIRUWM_DAW` so NIRUX's picom.conf leaves out their
+    /// shadow and fading. Stacked translucent plugin windows that redraw all
+    /// the time flickered under picom. Applies whether studio mode is on or
+    /// off; `false` leaves them to the compositor's settings.
+    pub daw_opaque: bool,
 }
+
+/// Window classes that are DAWs (or plugin hosts) when `[studio]
+/// daw_classes` is not set: each matches either part of WM_CLASS, in any
+/// case. Only programs whose own windows are DAW windows: a match makes the
+/// window opaque and without shadow, and with `auto_enable` turns studio
+/// mode on.
+pub const DAW_CLASSES: &[&str] = &[
+    "REAPER",
+    "Bitwig Studio",
+    "Ardour",
+    "Carla",
+    "Qtractor",
+    "Renoise",
+    "LMMS",
+    "Zrythm",
+];
 
 impl Default for StudioConfig {
     fn default() -> Self {
@@ -445,7 +468,8 @@ impl Default for StudioConfig {
             compositor: true,
             power_profile: "performance".into(),
             auto_enable: false,
-            daw_classes: vec!["REAPER".into()],
+            daw_classes: DAW_CLASSES.iter().map(|c| (*c).into()).collect(),
+            daw_opaque: true,
         }
     }
 }

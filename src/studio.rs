@@ -683,6 +683,21 @@ mod tests {
         assert!(!d.auto_enable, "a DAW window never turns it on by default");
         assert!(d.is_daw("reaper\0REAPER\0"));
         assert!(!d.is_daw("kitty\0kitty\0"));
+        // Other DAWs and plugin hosts, whole names only: never a browser or
+        // a terminal that happens to contain one of the words.
+        assert!(d.is_daw("bitwig-studio\0Bitwig Studio\0"));
+        assert!(d.is_daw("ardour_ardour\0Ardour\0"));
+        assert!(d.is_daw("carla\0Carla\0"));
+        assert!(!d.is_daw("helium\0Helium\0"));
+        assert!(!d.is_daw("carla-notes\0Notes\0"));
+        assert!(d.daw_opaque, "DAW windows are opaque by default");
+        let set: StudioConfig =
+            toml::from_str("daw_classes = [\"REAPER\"]\ndaw_opaque = false\n").unwrap();
+        assert!(!set.daw_opaque && set.is_daw("REAPER\0REAPER\0"));
+        assert!(
+            !set.is_daw("ardour\0Ardour\0"),
+            "a list replaces the defaults"
+        );
         let keep = StudioConfig {
             power_profile: "keep".into(),
             ..d.clone()

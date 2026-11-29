@@ -100,6 +100,28 @@ impl Wm {
         }
     }
 
+    /// Whether WM_NORMAL_HINTS says the program (or the user) chose the
+    /// window's position (PPosition or USPosition).
+    fn position_hinted(&self, w: Window) -> bool {
+        self.c
+            .get_property(
+                false,
+                w,
+                AtomEnum::WM_NORMAL_HINTS,
+                AtomEnum::WM_SIZE_HINTS,
+                0,
+                18,
+            )
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .and_then(|reply| {
+                x11rb::properties::WmSizeHints::from_reply(&reply)
+                    .ok()
+                    .flatten()
+            })
+            .is_some_and(|hints| hints.position.is_some())
+    }
+
     fn has_protocol(&self, w: Window, protocol: &str) -> bool {
         self.values(w, "WM_PROTOCOLS")
             .contains(&self.atom(protocol))
@@ -486,6 +508,11 @@ impl Wm {
             if was_withdrawn {
                 self.rejoin(w)?;
             }
+            if self.clients.iter().any(|c| c.win == w && c.floating) {
+                // Shown again: on top of the other floating windows.
+                self.c
+                    .configure_window(w, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
+            }
             self.c.map_window(w)?;
             self.c.flush()?;
             return self.arrange();
@@ -820,6 +847,13 @@ impl Wm {
             .values(w, "_NET_WM_STATE")
             .contains(&self.atom("_NET_WM_STATE_FULLSCREEN"));
         let keep_mapped = self.keep_mapped_property(w);
+        // A DAW's own windows, and every window that belongs to one (REAPER's
+        // FX and plugin windows, mixer and dialogs are transients of its main
+        // window, all of class "REAPER"; a bridged plugin window of another
+        // class may be one too).
+        let daw = self.cfg.studio.daw_opaque
+            && (self.cfg.studio.is_daw(&class)
+                || transient.is_some_and(|p| self.clients.iter().any(|c| c.win == p && c.daw)));
         let client = Client {
             win: w,
             monitor,
@@ -850,13 +884,21 @@ impl Wm {
             swallowed_by: None,
             keep_mapped,
             pip: None,
+            daw,
         };
         let mut client = client;
         if let Some((_, _, _, _, true, geom)) = swallowed {
             // A floating terminal hands over its rectangle.
             client.geom = geom;
         }
-        if let Some(opacity) = rule.as_ref().and_then(|r| r.opacity) {
+        // A rule's opacity wins. A DAW window is otherwise fully opaque: an
+        // opacity of its own is what picom uses instead of `inactive-opacity`
+        // (unless `inactive-opacity-override` is set), so the plugin windows
+        // over REAPER are never drawn translucent and blended on every frame
+        // they redraw. Set before the window maps, so picom never shows it
+        // translucent for a frame.
+        let opacity = rule.as_ref().and_then(|r| r.opacity).or(daw.then_some(100));
+        if let Some(opacity) = opacity {
             let value = (u64::from(opacity.clamp(1, 100)) * u64::from(u32::MAX) / 100) as u32;
             self.prop(
                 w,
@@ -864,6 +906,10 @@ impl Wm {
                 AtomEnum::CARDINAL.into(),
                 &[value],
             )?;
+        }
+        if daw {
+            // picom.conf of NIRUX: `shadow-exclude = [ "_NIRUWM_DAW = 1" ]`.
+            self.prop(w, "_NIRUWM_DAW", AtomEnum::CARDINAL.into(), &[1])?;
         }
         let scroll = self
             .monitors
@@ -1016,6 +1062,36 @@ impl Wm {
                 };
             }
         }
+        // A dialog that left its place to the window manager (at 0,0 and no
+        // PPosition or USPosition in WM_NORMAL_HINTS: REAPER's message boxes,
+        // such as "Error opening devices") opens centred over the window it
+        // belongs to, or on its screen. Every window that says where it goes,
+        // or that is anywhere but 0,0 (REAPER puts each FX window where the
+        // user left it), keeps its own place.
+        if floating
+            && !is_scratchpad
+            && swallowed.is_none()
+            && restored.is_none()
+            && owner.is_none()
+            && !self.adopting
+            && (transient.is_some() || is_dialog)
+            && g.x == 0
+            && g.y == 0
+            && g.width > 1
+            && g.height > 1
+            && !self.position_hinted(w)
+        {
+            let screen = self.monitor_area(monitor, self.work_area());
+            let over = transient
+                .and_then(|p| self.clients.iter().find(|c| c.win == p))
+                .filter(|p| p.monitor == monitor && !self.hidden.contains(&p.win))
+                .map(|p| p.geom)
+                .unwrap_or(screen);
+            if let Some(c) = self.clients.iter_mut().find(|c| c.win == w) {
+                c.geom.x = over.x + (over.w as i16 - c.geom.w as i16) / 2;
+                c.geom.y = over.y + (over.h as i16 - c.geom.h as i16) / 2;
+            }
+        }
         // A floating window adopted outside every screen was parked there
         // (`_NIRUWM_KEEP_MAPPED`) by a manager that crashed: bring it back
         // to the middle of its screen rather than keep it unreachable.
@@ -1062,6 +1138,14 @@ impl Wm {
                 self.hidden.insert(w);
             }
         } else {
+            // A floating window comes up on top of the other floating
+            // windows: `arrange()` keeps their order as it is on the screen,
+            // and a window its program created long ago (a dialog shown
+            // again) would otherwise come up under the others.
+            if self.clients.iter().any(|c| c.win == w && c.floating) {
+                self.c
+                    .configure_window(w, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
+            }
             self.c.map_window(w)?;
         }
         // A restored window must not move focus while its siblings are still
@@ -1476,16 +1560,108 @@ impl Wm {
         Ok(())
     }
 
-    /// The mapped transients of `w` (dialogs, their dialogs), in the order
-    /// they were opened, which is the order they stack in.
+    /// The mapped transients of `w` (dialogs, their dialogs), bottom first
+    /// in the order they stack in now (see `in_stacking_order`).
     pub(crate) fn visible_descendants(&self, w: Window) -> Vec<Window> {
-        self.clients
+        let found: Vec<Window> = self
+            .clients
             .iter()
             .filter(|c| c.win != w && c.owner_link().is_some())
             .filter(|c| !self.hidden.contains(&c.win) && !self.withdrawn.contains(&c.win))
             .filter(|c| self.descends_from(c.win, w))
             .map(|c| c.win)
+            .collect();
+        if found.len() < 2 {
+            return found;
+        }
+        self.in_stacking_order(&found)
+    }
+
+    /// `windows` bottom first as they stack on the screen now, with every
+    /// window above the windows it belongs to (`owners_first`).
+    ///
+    /// Restacking floating windows in the order they were opened undid every
+    /// raise: with several plugin windows open over REAPER, the one brought
+    /// to the front went back under the others at the next map or unmap of
+    /// any window, and the pointer crossing REAPER's main window shuffled all
+    /// of them. Windows the server does not list (gone already) go on top.
+    pub(crate) fn in_stacking_order(&self, windows: &[Window]) -> Vec<Window> {
+        let children = self
+            .c
+            .query_tree(self.root)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .map(|reply| reply.children)
+            .unwrap_or_default();
+        let at: HashMap<Window, usize> = children
+            .into_iter()
+            .enumerate()
+            .map(|(i, w)| (w, i))
+            .collect();
+        let mut sorted = windows.to_vec();
+        sorted.sort_by_key(|w| at.get(w).copied().unwrap_or(usize::MAX));
+        owners_first(&sorted, |w, ancestor| self.descends_from(w, ancestor))
+    }
+
+    /// Every window that is a transient of `w`, directly or through others
+    /// (WM_TRANSIENT_FOR only). They go where `w` goes: REAPER's FX and
+    /// plugin windows, mixer and dialogs follow its main window to another
+    /// workspace or screen.
+    pub(crate) fn transients_of(&self, w: Window) -> Vec<Window> {
+        let parent_of = |x: Window| {
+            self.clients
+                .iter()
+                .find(|c| c.win == x)
+                .and_then(|c| c.parent)
+        };
+        self.clients
+            .iter()
+            .filter(|c| c.win != w)
+            .filter(|c| {
+                let mut current = c.win;
+                for _ in 0..8 {
+                    match parent_of(current) {
+                        Some(p) if p == w => return true,
+                        Some(p) => current = p,
+                        None => return false,
+                    }
+                }
+                false
+            })
+            .map(|c| c.win)
             .collect()
+    }
+
+    /// Whether the X input focus is `w` or a window inside it.
+    pub(crate) fn keyboard_within(&self, w: Window) -> bool {
+        let Some(mut current) = self
+            .c
+            .get_input_focus()
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .map(|reply| reply.focus)
+        else {
+            return false;
+        };
+        for _ in 0..32 {
+            if current == w {
+                return true;
+            }
+            if current == self.root || current == x11rb::NONE || current == 1 {
+                // None, PointerRoot or the root: not inside any window.
+                return false;
+            }
+            match self
+                .c
+                .query_tree(current)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+            {
+                Some(tree) => current = tree.parent,
+                None => return false,
+            }
+        }
+        false
     }
 
     /// Whether `w` is a transient of `ancestor`, directly or through others.
@@ -1513,10 +1689,40 @@ impl Wm {
     /// once anyway, and answering each other is how a focus loop starts.
     pub(crate) fn modal_for(&self, w: Window) -> Option<Window> {
         let modal = self.atom("_NET_WM_STATE_MODAL");
-        self.visible_descendants(w)
+        let is_modal = |d: &Window| self.values(*d, "_NET_WM_STATE").contains(&modal);
+        if let Some(d) = self.visible_descendants(w).into_iter().rev().find(is_modal) {
+            return Some(d);
+        }
+        // A modal dialog also blocks the other windows of its parent: REAPER
+        // keeps its FX windows and an earlier message box ("Error opening
+        // devices") open beside a modal one ("ReaScript Error") and gives
+        // the keyboard straight back to the modal one. With the pointer over
+        // both, focusing the other one raised it over the modal one, which
+        // took the pointer and the focus back: a focus loop. A window that
+        // is modal itself keeps the focus.
+        if is_modal(&w) {
+            return None;
+        }
+        let mut top = w;
+        for _ in 0..8 {
+            match self
+                .clients
+                .iter()
+                .find(|c| c.win == top)
+                .and_then(|c| c.owner_link())
+            {
+                Some(p) if self.clients.iter().any(|c| c.win == p) => top = p,
+                _ => break,
+            }
+        }
+        if top == w {
+            return None;
+        }
+        self.visible_descendants(top)
             .into_iter()
             .rev()
-            .find(|d| self.values(*d, "_NET_WM_STATE").contains(&modal))
+            .filter(|d| *d != w && !self.descends_from(w, *d))
+            .find(is_modal)
     }
 
     pub(crate) fn focus_client(&mut self, w: Option<Window>) -> Result<()> {
@@ -1863,7 +2069,17 @@ impl Wm {
                     true
                 } else if layout == Layout::Scroll {
                     if fullscreen_active {
+                        // The fullscreen window, and the dialogs and tool
+                        // windows that belong to it (REAPER fullscreen with
+                        // its FX windows over it).
                         c.fullscreen
+                            || (c.floating
+                                && self.clients.iter().any(|f| {
+                                    f.fullscreen
+                                        && f.monitor == mi
+                                        && f.tag == active
+                                        && self.descends_from(c.win, f.win)
+                                }))
                     } else if c.floating || c.fullscreen {
                         true
                     } else {
@@ -2020,14 +2236,32 @@ impl Wm {
         // (so a dialog stays over its parent), as one group: raising them one
         // by one briefly covered a dialog with its parent.
         // Picture-in-picture windows go above the other floating windows.
-        let mut floating: Vec<(bool, Window)> = self
+        //
+        // They keep the order they have on the screen (`in_stacking_order`),
+        // a dialog always above the window it belongs to: the window the
+        // user brought to the front stays there.
+        let floating: Vec<Window> = self
             .clients
             .iter()
             .filter(|c| c.floating && visible.contains(&c.win))
             .filter(|c| {
                 self.scratch_shown.is_none() || self.scratch_owner(c.win) != self.scratch_shown
             })
-            .map(|c| (c.pip.is_some(), c.win))
+            .map(|c| c.win)
+            .collect();
+        let floating = if floating.len() > 1 {
+            self.in_stacking_order(&floating)
+        } else {
+            floating
+        };
+        let mut floating: Vec<(bool, Window)> = floating
+            .into_iter()
+            .map(|w| {
+                (
+                    self.clients.iter().any(|c| c.win == w && c.pip.is_some()),
+                    w,
+                )
+            })
             .collect();
         floating.sort_by_key(|(pip, _)| *pip);
         let floating: Vec<Window> = floating.into_iter().map(|(_, w)| w).collect();
@@ -2443,12 +2677,21 @@ impl Wm {
             .map(|m| m.name.clone())
             .unwrap_or_default();
         self.unscratch(w)?;
-        if let Some(c) = self.clients.iter_mut().find(|c| c.win == w) {
-            c.monitor = monitor;
-            c.monitor_name = monitor_name;
-            c.tag = workspace as u32;
+        let mut family = vec![w];
+        family.extend(self.transients_of(w));
+        for &member in &family {
+            if let Some(c) = self.clients.iter_mut().find(|c| c.win == member) {
+                c.monitor = monitor;
+                c.monitor_name = monitor_name.clone();
+                c.tag = workspace as u32;
+            }
+            self.prop(
+                member,
+                "_NET_WM_DESKTOP",
+                AtomEnum::CARDINAL.into(),
+                &[global],
+            )?;
         }
-        self.prop(w, "_NET_WM_DESKTOP", AtomEnum::CARDINAL.into(), &[global])?;
         self.arrange()
     }
 
@@ -2498,12 +2741,29 @@ impl Wm {
         if let Some(w) = self.focus {
             // Moving a scratchpad to a workspace makes it a normal window there.
             self.unscratch(w)?;
-            if let Some(c) = self.clients.iter_mut().find(|c| c.win == w) {
-                c.tag = tag;
-            }
+            // Its dialogs and tool windows go with it.
+            let mut family = vec![w];
+            family.extend(self.transients_of(w));
             // Publish the global desktop number, not the monitor-local tag.
             let global = crate::monitor::offset(&self.monitors, self.focused_monitor) + tag;
-            self.prop(w, "_NET_WM_DESKTOP", AtomEnum::CARDINAL.into(), &[global])?;
+            let monitor = self.clients.iter().find(|c| c.win == w).map(|c| c.monitor);
+            for &member in &family {
+                if let Some(c) = self
+                    .clients
+                    .iter_mut()
+                    .find(|c| c.win == member && Some(c.monitor) == monitor)
+                {
+                    c.tag = tag;
+                } else {
+                    continue;
+                }
+                self.prop(
+                    member,
+                    "_NET_WM_DESKTOP",
+                    AtomEnum::CARDINAL.into(),
+                    &[global],
+                )?;
+            }
             if follow {
                 self.view_tag(tag)?;
             }
@@ -2696,10 +2956,35 @@ impl Wm {
         };
         let target = (self.focused_monitor as i32 + delta).rem_euclid(count as i32) as usize;
         let monitor_name = self.monitor_name(target);
-        if let Some(c) = self.clients.iter_mut().find(|c| c.win == w) {
-            c.monitor = target;
-            c.monitor_name = monitor_name;
-            c.tag = self.monitors[target].active as u32;
+        let tag = self.monitors[target].active as u32;
+        let mut family = vec![w];
+        family.extend(self.transients_of(w));
+        let source = self.clients.iter().find(|c| c.win == w).map(|c| c.monitor);
+        // A floating window keeps its place relative to the screen.
+        let shift = source
+            .and_then(|s| self.monitors.get(s))
+            .map(|from| {
+                let to = self.monitors[target].rect;
+                (
+                    to.x.saturating_sub(from.rect.x),
+                    to.y.saturating_sub(from.rect.y),
+                )
+            })
+            .unwrap_or((0, 0));
+        for &member in &family {
+            if let Some(c) = self
+                .clients
+                .iter_mut()
+                .find(|c| c.win == member && Some(c.monitor) == source)
+            {
+                c.monitor = target;
+                c.monitor_name = monitor_name.clone();
+                c.tag = tag;
+                if c.floating && !c.fullscreen {
+                    c.geom.x = c.geom.x.saturating_add(shift.0);
+                    c.geom.y = c.geom.y.saturating_add(shift.1);
+                }
+            }
         }
         self.focused_monitor = target;
         self.follow_scratch();
@@ -2748,6 +3033,23 @@ impl Wm {
         }
         self.arrange()
     }
+}
+
+/// `stack` (bottom first) with each window moved just below the lowest of
+/// its own descendants when one is below it, so every dialog stays above the
+/// window it belongs to and the rest keeps its order.
+pub(crate) fn owners_first(
+    stack: &[Window],
+    descends: impl Fn(Window, Window) -> bool,
+) -> Vec<Window> {
+    let mut out: Vec<Window> = Vec::with_capacity(stack.len());
+    for &w in stack {
+        match out.iter().position(|&placed| descends(placed, w)) {
+            Some(i) => out.insert(i, w),
+            None => out.push(w),
+        }
+    }
+    out
 }
 
 /// Whether two rectangles share at least one pixel.
@@ -2859,6 +3161,7 @@ mod tests {
             swallowed_by: None,
             keep_mapped: false,
             pip: None,
+            daw: false,
         }
     }
 
@@ -2890,6 +3193,35 @@ mod tests {
         let parked = r(x as i16, 0, 1920, 1080);
         assert!(!screens.iter().any(|s| overlaps(parked, *s)));
         assert_eq!(parked_x(std::iter::empty()), 100);
+    }
+
+    #[test]
+    fn owners_stay_below_their_dialogs_and_the_rest_keeps_its_order() {
+        // 1 owns 2, 2 owns 3; 4 and 5 are unrelated.
+        let parent = |w: Window| match w {
+            2 => Some(1),
+            3 => Some(2),
+            _ => None,
+        };
+        let descends = |w: Window, a: Window| {
+            let mut cur = w;
+            while let Some(p) = parent(cur) {
+                if p == a {
+                    return true;
+                }
+                cur = p;
+            }
+            false
+        };
+        assert_eq!(
+            owners_first(&[4, 1, 2, 5, 3], descends),
+            vec![4, 1, 2, 5, 3]
+        );
+        // A raised parent goes just below its lowest dialog.
+        assert_eq!(owners_first(&[2, 3, 4, 1], descends), vec![1, 2, 3, 4]);
+        assert_eq!(owners_first(&[3, 2, 1], descends), vec![1, 2, 3]);
+        // Unrelated windows raised over each other keep that order.
+        assert_eq!(owners_first(&[5, 4], descends), vec![5, 4]);
     }
 
     #[test]

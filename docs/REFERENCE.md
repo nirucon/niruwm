@@ -655,6 +655,23 @@ toggle does not rewrite that file. A conservative starting point is
 Floating windows can opt into centered placement with a `[[rules]]` entry:
 `class = "localsend"`, `floating = true`, `center = true`.
 
+DAW windows (`[studio] daw_classes`, REAPER by default among others) and
+their transients get `_NET_WM_WINDOW_OPACITY` 0xffffffff (unless a rule sets
+an opacity) and `_NIRUWM_DAW` (CARDINAL 1) before they map. picom uses a
+window's own opacity instead of `inactive-opacity` unless
+`inactive-opacity-override = true`; NIRUX's picom.conf has
+`shadow-exclude = [ "_NIRUWM_DAW = 1" ];` and the same `fade-exclude`.
+`daw_opaque = false` turns this off for windows mapped after a reload.
+
+Floating windows stack in the order they have on the screen, each dialog
+above the window it belongs to; one that maps (or maps again) goes on top.
+A transient or dialog at 0,0 without PPosition or USPosition is centred over
+its parent (or its screen); every other position is the program's. Moving a
+window to another workspace or screen takes its transients along. The
+pointer entering the window that already has the focus does nothing while
+the keyboard is in it or in a window inside it (a plugin editor's child), and
+entering a window whose parent has a modal dialog focuses that dialog.
+
 Themes: Niru Noir, Nord, Satie, Carl Larsson, Forest Vigil, Blood of Urdr,
 Root and Stone, Blue Horizon, The Norns, Winter Nights and custom TOML files. On a theme
 change or reload, `nirux-theme-hook` from `~/.local/bin` or `PATH` runs when

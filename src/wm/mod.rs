@@ -110,6 +110,10 @@ pub(crate) struct Client {
     /// puts it back. While set the window floats in a corner on every
     /// workspace of its screen.
     pip: Option<pip::Pip>,
+    /// A DAW window (`[studio] daw_classes`) or a window that belongs to one
+    /// (its transients: plugin and FX windows, mixer, dialogs), with
+    /// `daw_opaque` on: drawn opaque, without shadow (`_NIRUWM_DAW`).
+    daw: bool,
 }
 
 impl Client {

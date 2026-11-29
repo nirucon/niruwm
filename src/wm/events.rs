@@ -321,6 +321,19 @@ impl Wm {
                         }
                         if tag == self.active_tag() {
                             let target = self.modal_for(e.event).unwrap_or(e.event);
+                            // Already focused, and the keyboard is in it or
+                            // in a window inside it: nothing to do. A plugin
+                            // editor embedded in a REAPER window takes the
+                            // keyboard into its own child window (a text
+                            // field); the pointer moving from that child
+                            // onto the frame around it, or a menu letting go
+                            // of the pointer, crosses into the top-level
+                            // again, and focusing it once more took the keys
+                            // away from the plugin and restacked every window
+                            // above it.
+                            if self.focus == Some(target) && self.keyboard_within(target) {
+                                return Ok(true);
+                            }
                             self.set_focus(target)?;
                         }
                     }

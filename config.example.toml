@@ -571,7 +571,18 @@ hide_on_focus_loss = false
 # compositor = true              # stop picom while on, start it again after
 # power_profile = "performance"  # "" or "keep" leaves the profile alone
 # auto_enable = false            # turn on when a DAW window appears
-# daw_classes = ["REAPER"]       # what counts as a DAW window (WM_CLASS)
+# daw_classes = ["REAPER", "Bitwig Studio", "Ardour", "Carla", "Qtractor",
+#                "Renoise", "LMMS", "Zrythm"]  # DAW windows (WM_CLASS)
+# daw_opaque = true              # DAW windows opaque, without shadow
+#
+# DAW windows, studio mode on or off: a window of a `daw_classes` class and
+# every window that belongs to it (REAPER's FX and plugin windows, mixer,
+# MIDI editor and dialogs) is drawn fully opaque, and is marked
+# `_NIRUWM_DAW` so NIRUX's picom.conf leaves out its shadow and fading
+# (`shadow-exclude = [ "_NIRUWM_DAW = 1" ];`). Plugin windows that redraw all
+# the time, drawn translucent over a busy DAW, flickered. The list replaces
+# the built-in one; `daw_classes = []` turns all of this off, and a
+# [[rules]] opacity for the class wins.
 
 # ── Window rules ────────────────────────────────────────────────────────────
 # `workspace` in a rule counts from 0 (workspace = 7 is workspace 8), unlike

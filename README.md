@@ -78,6 +78,10 @@ the same commands, the same history file and the same gestures.
 - Studio mode for recording (`niructl studio`): no screen saver, lock or
   popups, picom off and the performance profile while it is on, everything
   put back as it was afterwards; optionally on while REAPER is open.
+- DAW windows done right: REAPER's FX and plugin windows, mixer and dialogs
+  float where REAPER puts them, above REAPER, follow it to other workspaces
+  and screens, stay over it in fullscreen, keep the keyboard for a plugin's
+  own text fields, and are drawn opaque and without shadow under picom.
 - Presenting (`niructl present on [--pid PID]|off|status`): Do Not Disturb
   on and private bar modules hidden (`[bar] presenting_hide`) while you share
   your screen, put back afterwards, also when the presenting program crashes.
@@ -276,7 +280,7 @@ previous settings in effect.
 | `[bar]` | NIRUBAR modules and appearance (see the [NIRUBAR docs](https://github.com/nirucon/nirubar)) |
 | `[scratchpad]`, `[[scratchpad.slot]]` | Default scratchpad command and size, `hide_on_focus_loss`, numbered slots |
 | `[swallow]` | Window swallowing: `enabled` (default `true`), `terminals`, `exclude` |
-| `[studio]` | Studio mode: `idle`, `dnd`, `compositor` (default `true`), `power_profile` (`performance`), `auto_enable` (`false`), `daw_classes` (`["REAPER"]`) |
+| `[studio]` | Studio mode: `idle`, `dnd`, `compositor` (default `true`), `power_profile` (`performance`), `auto_enable` (`false`), `daw_classes` (REAPER, Bitwig Studio, Ardour, Carla, Qtractor, Renoise, LMMS, Zrythm), `daw_opaque` (`true`: DAW and plugin windows opaque and without shadow) |
 | `[[rules]]` | Window rules: `class`, `workspace` (counted from 0), `floating`, `center`, `sticky`, opacity |
 | `[[keys]]` | Key bindings; an entry with the same keys replaces a default, `action = "unbind"` removes one; an optional `description` is shown in the cheat sheet |
 
@@ -343,6 +347,42 @@ turns it on by itself (`auto_enable`, default off).
 power_profile = "performance"   # "keep" leaves it alone
 auto_enable = false             # true: REAPER opening turns it on
 ```
+
+#### REAPER and other DAWs
+
+REAPER on Linux (SWELL on GDK) opens every FX and plugin window, the mixer,
+the MIDI editor and its dialogs as top-level windows of class `REAPER`, each
+one transient for the main window; a plugin's editor is a child window
+inside. NIRUWM handles them like this, whether studio mode is on or not:
+
+- The main window tiles like any window (or floats or fills the screen, as
+  you choose: Super+Shift+Space floats it, Super+Shift+E is fullscreen,
+  Super+M the monocle layout, or a `[[rules]]` entry).
+- FX, plugin and tool windows and dialogs always float above it, at the
+  place REAPER gives them: REAPER remembers where each FX window was, and
+  NIRUWM never moves them. Only a message box that leaves its place to the
+  window manager (at 0,0 without a position hint) is centred over REAPER.
+- A new plugin window takes the focus; closing it gives the focus back to
+  REAPER's main window. With a modal dialog open, the pointer over REAPER or
+  one of its other windows focuses the modal dialog, so the two never take
+  the focus from each other.
+- The window you bring to the front stays in front: floating windows keep
+  their order, and a window that is shown again comes up on top.
+- They go with the main window to another workspace or screen, and stay
+  above it when it is fullscreen (also in the Scroll layout).
+- A plugin editor that takes the keyboard into its own child window (a text
+  field) keeps it while the pointer moves within the plugin window.
+- They are drawn fully opaque (`_NET_WM_WINDOW_OPACITY`, which picom uses
+  instead of `inactive-opacity`) and marked `_NIRUWM_DAW = 1`, which NIRUX's
+  picom.conf uses to leave out their shadow and fading:
+  `shadow-exclude = [ "_NIRUWM_DAW = 1" ];`. Several translucent plugin
+  windows that redraw 30 to 60 times a second over a busy DAW flickered.
+
+`daw_classes` (REAPER, Bitwig Studio, Ardour, Carla, Qtractor, Renoise, LMMS
+and Zrythm unless set) chooses the programs, and every window that belongs
+to one counts. `daw_opaque = false` leaves them to picom's settings. Studio
+mode with `compositor = true` stops picom altogether while you record; set
+`auto_enable = true` to have REAPER opening turn studio mode on.
 
 ### Presenting
 
