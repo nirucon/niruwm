@@ -12876,7 +12876,9 @@ screensaver_timeout = 15
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "1\n").unwrap();
         assert!(idle_until().is_none(), "expired inhibition stayed active");
-        std::fs::remove_dir_all(dir).unwrap();
+        // Detached stand-ins for the desktop actions may still be writing their
+        // call log here; cleanup is best effort and not part of the assertion.
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
