@@ -35,8 +35,12 @@ use std::{
 use x11rb::{
     connection::{Connection, RequestConnection as _},
     protocol::{
-        dpms::ConnectionExt as _, screensaver::ConnectionExt as _, xinput,
-        xinput::ConnectionExt as _, xproto::*, Event,
+        dpms::{ConnectionExt as _, DPMSMode},
+        screensaver::ConnectionExt as _,
+        xinput,
+        xinput::ConnectionExt as _,
+        xproto::*,
+        Event,
     },
     rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
@@ -298,11 +302,13 @@ fn lock_ready_window(c: &RustConnection, root: Window, atom: Atom) -> Option<Win
     Some(window)
 }
 
-fn xset_dpms(force: &str) {
-    let _ = Command::new("xset")
-        .args(["dpms", "force", force])
-        .stderr(Stdio::null())
-        .status();
+/// The display on or off, through the DPMS extension itself (what `xset
+/// dpms force` does, without starting a process each time): DPMS is enabled
+/// first, since a disabled DPMS ignores a forced level.
+fn set_display(conn: &RustConnection, on: bool) {
+    let _ = conn.dpms_enable();
+    let _ = conn.dpms_force_level(if on { DPMSMode::ON } else { DPMSMode::OFF });
+    let _ = conn.flush();
 }
 
 fn inhibit_path() -> std::path::PathBuf {
@@ -391,11 +397,26 @@ fn keep_x_timers_off(conn: &RustConnection) {
     let _ = conn.flush();
 }
 
-fn xset_saver(force: &str, dpms: &str) {
-    let _ = Command::new("xset")
-        .args(["s", force, dpms])
-        .stderr(Stdio::null())
-        .status();
+/// `xset s default +dpms`: the server's own screen saver settings and DPMS
+/// enabled again, after a file inhibition (`niructl idle on`) switched them off.
+fn restore_saver(conn: &RustConnection) {
+    let _ = conn.set_screen_saver(-1, -1, Blanking::DEFAULT, Exposures::DEFAULT);
+    let _ = conn.dpms_enable();
+    let _ = conn.flush();
+}
+
+/// How long to sleep before the next look: until the next step of the
+/// ladder is due (so it starts on time instead of up to a tick late), at
+/// most one tick, and never less than a quarter second.
+fn next_wake(idle: u64, steps: &[Option<u64>]) -> Duration {
+    steps
+        .iter()
+        .flatten()
+        .filter(|at| **at > idle)
+        .map(|at| Duration::from_secs(at - idle))
+        .min()
+        .map_or(POLL, |d| d.min(POLL))
+        .max(Duration::from_millis(250))
 }
 
 /// How long the input thread sleeps after an event before it drains the
@@ -786,7 +807,7 @@ fn main() {
                 proximity::Action::Wake => {
                     eprintln!("niruidle: phone back: screen on for the password prompt");
                     if display_off {
-                        xset_dpms("on");
+                        set_display(&conn, true);
                         display_off = false;
                     }
                     let _ = conn.force_screen_saver(ScreenSaver::RESET);
@@ -836,7 +857,7 @@ fn main() {
                 let locked_now =
                     locker_child.is_some() || lock_ready_window(&conn, root, lock_ready).is_some();
                 if display_off && (by_file || by_session || !locked_now) {
-                    xset_dpms("on");
+                    set_display(&conn, true);
                     display_off = false;
                 }
                 inhibited = true;
@@ -852,7 +873,7 @@ fn main() {
         if inhibited {
             eprintln!("niruidle: idle inhibition off");
             if file_inhibited {
-                xset_saver("default", "+dpms");
+                restore_saver(&conn);
             }
             inhibited = false;
             file_inhibited = false;
@@ -901,7 +922,7 @@ fn main() {
             stop_saver(&mut saver_child);
             blanked = false;
             if display_off {
-                xset_dpms("on");
+                set_display(&conn, true);
                 display_off = false;
             }
         }
@@ -918,7 +939,7 @@ fn main() {
                 }
                 None => {
                     eprintln!("niruidle: idle {idle}s: blank");
-                    xset_dpms("off");
+                    set_display(&conn, false);
                     blanked = true;
                     display_off = true;
                 }
@@ -941,16 +962,39 @@ fn main() {
         //    would be a surprise.
         if !display_off && settings.dpms_after > 0 && locked && idle >= dpms_at {
             eprintln!("niruidle: idle {idle}s: display off");
-            xset_dpms("off");
+            set_display(&conn, false);
             display_off = true;
         }
 
-        thread::sleep(POLL);
+        let saver_due =
+            (saver_child.is_none() && !blanked && !locked && screen_at > 0).then_some(screen_at);
+        let lock_due =
+            (!locked && locker.is_some() && settings.screen > 0).then(|| lock_seconds(&settings));
+        let off_due = (locked && !display_off && settings.dpms_after > 0).then_some(dpms_at);
+        thread::sleep(next_wake(idle, &[saver_due, lock_due, off_due]));
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_loop_wakes_when_the_next_step_is_due() {
+        use super::{next_wake, POLL};
+        use std::time::Duration;
+        // Two seconds before the screensaver: wake then, not a tick later.
+        assert_eq!(
+            next_wake(58, &[Some(60), Some(120), None]),
+            Duration::from_secs(2)
+        );
+        // Steps far away or already passed: one ordinary tick.
+        assert_eq!(next_wake(10, &[Some(600), None]), POLL);
+        assert_eq!(next_wake(700, &[Some(600), None]), POLL);
+        assert_eq!(next_wake(0, &[None, None, None]), POLL);
+        // Never a busy loop.
+        assert_eq!(next_wake(59, &[Some(59)]), POLL);
+        assert!(next_wake(59, &[Some(60)]) >= Duration::from_millis(250));
+    }
+
     use super::*;
 
     #[test]
