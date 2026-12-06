@@ -1052,17 +1052,24 @@ impl Wm {
         if self.focused_monitor >= count {
             self.focused_monitor = count - 1;
         }
+        // A resume, a DPMS wake or a dock can send several screen-change
+        // events while nothing a bar or wallpaper depends on changed. Only a
+        // real change (a screen, its geometry or its workspaces) restarts the
+        // bars and repaints the wallpapers; the windows are re-homed either way.
+        let changed = screen_layout(&previous) != screen_layout(&monitors);
         self.monitors = monitors;
         self.multi_monitor = multi;
-        // Re-set every screen for its new size and position. Saved per-screen
-        // pictures are kept; nothing is reset because a cable moved.
-        self.wallpaper
-            .set_outputs(randr::outputs(&self.c, self.root));
-        if let Err(e) = self.wallpaper.apply_all() {
-            eprintln!("niruwm: wallpaper: {e}");
+        if changed || (self.bars.is_empty() && self.bar_active()) {
+            // Re-set every screen for its new size and position. Saved per-screen
+            // pictures are kept; nothing is reset because a cable moved.
+            self.wallpaper
+                .set_outputs(randr::outputs(&self.c, self.root));
+            if let Err(e) = self.wallpaper.apply_all() {
+                eprintln!("niruwm: wallpaper: {e}");
+            }
+            self.publish_wallpaper()?;
+            self.restart_bars_if_owning();
         }
-        self.publish_wallpaper()?;
-        self.restart_bars_if_owning();
         // Focus followed the pointer at login; after a hotplug a window is
         // more useful than an empty screen.
         let active = self
@@ -1989,5 +1996,59 @@ mod helper_pool_tests {
             pool.spawn("nightlight", &sleeper()),
             "finished slots are reused"
         );
+    }
+}
+
+/// What bars and wallpapers depend on: each screen's name, geometry and
+/// workspaces, in order.
+fn screen_layout(
+    monitors: &[crate::monitor::Monitor],
+) -> Vec<(&str, crate::layout::Rect, &[String])> {
+    monitors
+        .iter()
+        .map(|m| (m.name.as_str(), m.rect, m.workspaces.as_slice()))
+        .collect()
+}
+
+#[cfg(test)]
+mod screen_layout_tests {
+    use super::screen_layout;
+    use crate::layout::Rect;
+    use crate::monitor::Monitor;
+
+    fn screen(name: &str, x: i16, w: u16) -> Monitor {
+        Monitor::new(
+            name.into(),
+            Rect {
+                x,
+                y: 0,
+                w,
+                h: 1080,
+            },
+            9,
+            0.55,
+        )
+    }
+
+    #[test]
+    fn same_screens_compare_equal_whatever_they_show() {
+        let a = vec![screen("eDP-1", 0, 1920), screen("HDMI-1", 1920, 2560)];
+        let mut b = a.clone();
+        // What a screen shows is not what its bar depends on.
+        b[0].active = 3;
+        assert_eq!(screen_layout(&a), screen_layout(&b));
+    }
+
+    #[test]
+    fn a_new_geometry_order_or_workspace_set_is_a_change() {
+        let a = vec![screen("eDP-1", 0, 1920), screen("HDMI-1", 1920, 2560)];
+        let resized = vec![screen("eDP-1", 0, 1920), screen("HDMI-1", 1920, 1920)];
+        let swapped = vec![screen("HDMI-1", 1920, 2560), screen("eDP-1", 0, 1920)];
+        let unplugged = vec![screen("eDP-1", 0, 1920)];
+        let mut renamed = a.clone();
+        renamed[1].workspaces[0] = "web".into();
+        for other in [&resized, &swapped, &unplugged, &renamed] {
+            assert_ne!(screen_layout(&a), screen_layout(other));
+        }
     }
 }

@@ -54,7 +54,7 @@ pub struct Monitor {
 }
 
 impl Monitor {
-    fn new(name: String, rect: Rect, count: usize, default_master_ratio: f32) -> Self {
+    pub(crate) fn new(name: String, rect: Rect, count: usize, default_master_ratio: f32) -> Self {
         let workspaces: Vec<String> = (1..=count).map(|n| n.to_string()).collect();
         Self {
             name,
