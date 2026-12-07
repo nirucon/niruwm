@@ -381,6 +381,11 @@ here. NIRUWM gives it two requests (`_NIRUWM_COMMAND` 25 and 26, announced by
 With no placement pending, nothing changes: a window opens as it always did,
 and the expiry check rides on the existing one-second tick.
 
+`niruwm-session` starts `nirulink serve` with the other session helpers when
+NIRULINK is installed, stops it at logout and replaces it after a restart in
+place when its program changed. The service listens only on the Tailscale
+addresses and only once a machine is paired (`nirulink trust HOST`).
+
 ## Theme wallpapers
 
 `niructl wallpaper status` shows the configured theme, resolved theme image and

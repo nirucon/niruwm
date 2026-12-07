@@ -289,7 +289,7 @@ fi
 fi # end of first-start-only setup
 
 # ── Helper processes, all tracked for clean logout ──────────────────────────
-STATUS_PID=""; DUNST_PID=""; NOTIFY_PID=""; CLIPBOARD_PID=""; GESTURES_PID=""; STARTUP_SOUND_PID=""; PICOM_PID=""; IDLE_PID=""; LOCK_PID=""; BAT_PID=""; AUTO_PID=""; SLEEP_LOCK_PID=""; NIGHTLIGHT_PID=""; POLKIT_PID=""; AUTOSTART_PID=""; DISPLAY_WATCH_PID=""; PLACE_PID=""; NIRUSHARE_PID=""; NIRUDICTATE_PID=""; POWER_PID=""; PIPEWIRE_PID=""; WIREPLUMBER_PID=""; PULSE_PID=""
+STATUS_PID=""; DUNST_PID=""; NOTIFY_PID=""; CLIPBOARD_PID=""; GESTURES_PID=""; STARTUP_SOUND_PID=""; PICOM_PID=""; IDLE_PID=""; LOCK_PID=""; BAT_PID=""; AUTO_PID=""; SLEEP_LOCK_PID=""; NIGHTLIGHT_PID=""; POLKIT_PID=""; AUTOSTART_PID=""; DISPLAY_WATCH_PID=""; PLACE_PID=""; NIRUSHARE_PID=""; NIRULINK_PID=""; NIRUDICTATE_PID=""; POWER_PID=""; PIPEWIRE_PID=""; WIREPLUMBER_PID=""; PULSE_PID=""
 cleanup() {
   # A deliberate session exit gets the shutdown cue. Logout, shutdown and
   # reboot through niructl play it before asking logind (which signals every
@@ -326,7 +326,7 @@ cleanup() {
       cue_wait=$((cue_wait + 1))
     done
   fi
-  for pid in $STATUS_PID $DUNST_PID $NOTIFY_PID $CLIPBOARD_PID $GESTURES_PID $STARTUP_SOUND_PID $PICOM_PID $IDLE_PID $LOCK_PID $BAT_PID $AUTO_PID $SLEEP_LOCK_PID $NIGHTLIGHT_PID $POLKIT_PID $AUTOSTART_PID $DISPLAY_WATCH_PID $PLACE_PID $NIRUSHARE_PID $NIRUDICTATE_PID $POWER_PID $PIPEWIRE_PID $WIREPLUMBER_PID $PULSE_PID; do
+  for pid in $STATUS_PID $DUNST_PID $NOTIFY_PID $CLIPBOARD_PID $GESTURES_PID $STARTUP_SOUND_PID $PICOM_PID $IDLE_PID $LOCK_PID $BAT_PID $AUTO_PID $SLEEP_LOCK_PID $NIGHTLIGHT_PID $POLKIT_PID $AUTOSTART_PID $DISPLAY_WATCH_PID $PLACE_PID $NIRUSHARE_PID $NIRULINK_PID $NIRUDICTATE_PID $POWER_PID $PIPEWIRE_PID $WIREPLUMBER_PID $PULSE_PID; do
     [ -n "$pid" ] || continue
     kill "$pid" 2>/dev/null || :
   done
@@ -652,6 +652,12 @@ if command -v nirushare >/dev/null 2>&1 &&
   mkdir -p "$LOG_DIR" 2>/dev/null || :
   nirushare serve >>"$LOG_DIR/nirushare.log" 2>&1 & NIRUSHARE_PID=$!
 fi
+# NIRULINK (session handoff, `nirux handoff HOST`) runs one service per X
+# session. It listens on the Tailscale addresses only, and only once a peer
+# has been paired with `nirulink trust HOST`; idle it never wakes up.
+if command -v nirulink >/dev/null 2>&1; then
+  nirulink serve >>"$WM_LOG" 2>&1 & NIRULINK_PID=$!
+fi
 # NIRUDICTATE (a NIRUX extra) listens for its dictation shortcut itself. Start
 # it only when it is installed; `nirudictate autostart` honours its own
 # autostart setting and exits at once when an instance already runs. It is
@@ -665,11 +671,11 @@ fi # end of first-start-only helpers
 # ── Helpers across a restart in place ───────────────────────────────────────
 # Every PID this script tracks, so logout still stops what an earlier copy of
 # the script started.
-TRACKED="STATUS_PID DUNST_PID NOTIFY_PID CLIPBOARD_PID GESTURES_PID STARTUP_SOUND_PID PICOM_PID IDLE_PID LOCK_PID BAT_PID AUTO_PID SLEEP_LOCK_PID NIGHTLIGHT_PID POLKIT_PID AUTOSTART_PID DISPLAY_WATCH_PID PLACE_PID NIRUSHARE_PID NIRUDICTATE_PID POWER_PID PIPEWIRE_PID WIREPLUMBER_PID PULSE_PID"
+TRACKED="STATUS_PID DUNST_PID NOTIFY_PID CLIPBOARD_PID GESTURES_PID STARTUP_SOUND_PID PICOM_PID IDLE_PID LOCK_PID BAT_PID AUTO_PID SLEEP_LOCK_PID NIGHTLIGHT_PID POLKIT_PID AUTOSTART_PID DISPLAY_WATCH_PID PLACE_PID NIRUSHARE_PID NIRULINK_PID NIRUDICTATE_PID POWER_PID PIPEWIRE_PID WIREPLUMBER_PID PULSE_PID"
 # The helpers that come from the NIRUX generation and are replaced when their
 # program changed: PID variable and program name. nirulock is never in this
 # list: a lock screen is not touched by a restart.
-REPLACEABLE="NOTIFY_PID:nirunotify CLIPBOARD_PID:niruclipboard GESTURES_PID:nirugestured IDLE_PID:niruidle NIGHTLIGHT_PID:niructl DISPLAY_WATCH_PID:niructl PLACE_PID:niructl POWER_PID:niructl NIRUSHARE_PID:nirushare"
+REPLACEABLE="NOTIFY_PID:nirunotify CLIPBOARD_PID:niruclipboard GESTURES_PID:nirugestured IDLE_PID:niruidle NIGHTLIGHT_PID:niructl DISPLAY_WATCH_PID:niructl PLACE_PID:niructl POWER_PID:niructl NIRUSHARE_PID:nirushare NIRULINK_PID:nirulink"
 # A checksum of the program a helper was started from, so a changed program
 # is found even when it was replaced at the same path.
 program_sum() {
@@ -771,6 +777,7 @@ start_helper() {
     DISPLAY_WATCH_PID) niructl display watch --quiet >>"$WM_LOG" 2>&1 & DISPLAY_WATCH_PID=$! ;;
     PLACE_PID) niructl place watch --quiet >>"$WM_LOG" 2>&1 & PLACE_PID=$! ;;
     NIRUSHARE_PID) nirushare serve >>"$LOG_DIR/nirushare.log" 2>&1 & NIRUSHARE_PID=$! ;;
+    NIRULINK_PID) nirulink serve >>"$WM_LOG" 2>&1 & NIRULINK_PID=$! ;;
     POWER_PID) niructl powerprofile watch >>"$WM_LOG" 2>&1 & POWER_PID=$! ;;
   esac
 }
