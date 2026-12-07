@@ -127,6 +127,7 @@ impl Wm {
             match event {
                 Event::MapRequest(e) => self.manage(e.window)?,
                 Event::DestroyNotify(e) => {
+                    self.lock_marker_destroyed(e.window);
                     // Helpers create and destroy small unmanaged windows all
                     // the time. Only a window the manager knew about changes
                     // the layout; re-arranging for the others restacked
@@ -255,6 +256,12 @@ impl Wm {
                     }
                 }
                 Event::ConfigureRequest(e) => self.configure_request(e)?,
+                Event::PropertyNotify(e)
+                    if e.window == self.root
+                        && e.atom == self.atom(nirux_ipc::prop::LOCK_READY.name) =>
+                {
+                    self.lock_marker = Some(self.read_lock_marker());
+                }
                 // A window asks for attention, or stops asking.
                 Event::PropertyNotify(e) if e.atom == u32::from(AtomEnum::WM_HINTS) => {
                     self.note_attention(e.window)?;
@@ -840,5 +847,46 @@ mod layout_crossing_tests {
             "the mouse moved"
         );
         assert!(!layout_crossing(None, 960, 540), "nothing laid out yet");
+    }
+}
+
+impl Wm {
+    /// The window `_NIRU_LOCK_READY` names on the root, if any.
+    fn read_lock_marker(&self) -> Option<Window> {
+        let atom = self.atom(nirux_ipc::prop::LOCK_READY.name);
+        self.c
+            .get_property(false, self.root, atom, AtomEnum::ANY, 0, 1)
+            .ok()?
+            .reply()
+            .ok()?
+            .value32()
+            .and_then(|mut v| v.next())
+            .filter(|w| *w != x11rb::NONE)
+    }
+
+    /// A killed NIRULOCK leaves `_NIRU_LOCK_READY` behind, naming a window
+    /// that no longer exists (the X server destroys the window with the
+    /// connection, but not the root property). The lock window is a child
+    /// of the root, so its DestroyNotify reaches the manager: delete the
+    /// stale marker then, so no reader can take a reused window id for a
+    /// ready lock.
+    pub(crate) fn lock_marker_destroyed(&mut self, window: Window) {
+        let marker = match self.lock_marker {
+            Some(m) => m,
+            None => {
+                let m = self.read_lock_marker();
+                self.lock_marker = Some(m);
+                m
+            }
+        };
+        if marker != Some(window) || self.read_lock_marker() != Some(window) {
+            return;
+        }
+        let atom = self.atom(nirux_ipc::prop::LOCK_READY.name);
+        if self.c.delete_property(self.root, atom).is_ok() {
+            let _ = self.c.flush();
+            eprintln!("niruwm: lock window {window:#x} is gone; cleared _NIRU_LOCK_READY");
+        }
+        self.lock_marker = Some(None);
     }
 }

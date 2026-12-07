@@ -4,8 +4,8 @@ Earlier versions are described in their release notes and commit messages.
 
 ## Unreleased (p45-sleep)
 
-Version 0.41.0. Only `niructl` changes; it works with the same NIRUBAR,
-NIRULOCK, NIRUNOTIFY and NIRULAUNCHER as 0.40.0 and can ship on its own.
+Version 0.41.0. Works with the same NIRUBAR, NIRULOCK, NIRUNOTIFY and
+NIRULAUNCHER as 0.40.0 and can ship on its own.
 
 - **Lock before sleep is guarded again at once after an elogind wake.**
   elogind sends `PrepareForSleep(false)` before it ends the sleep and turns
@@ -15,6 +15,12 @@ NIRULOCK, NIRUNOTIFY and NIRULAUNCHER as 0.40.0 and can ship on its own.
   (seen on a Void guest: about 5 s after most wakes). It now asks again
   every 100 ms on the same connection, quietly, for up to 10 s; the
   inhibitor is back within about 0.1 s. systemd-logind was not affected.
+- **A killed locker's readiness marker is removed.** NIRULOCK names its
+  lock window in the root property `_NIRU_LOCK_READY`; when it was killed
+  the window went away but the property stayed. Readers already check that
+  the window is mapped, but a later window could reuse the id. The window
+  manager now deletes the marker when the window it names is destroyed
+  (within milliseconds; `tests/x11.rs`).
 - Tests: `tests/sleep-lock.sh` covers elogind's refusal after the wake;
   `tests/vm-sleep/vm-sleep.sh` puts real Debian 13 (systemd-logind) and Void
   (elogind) guests in QEMU/KVM to sleep (S3 and hibernation) with
