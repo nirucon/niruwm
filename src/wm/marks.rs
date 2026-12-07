@@ -69,7 +69,9 @@ impl Wm {
         };
         match op {
             MarkOp::Set => {
-                let Some(w) = self.focus.filter(|w| self.clients.iter().any(|c| c.win == *w))
+                let Some(w) = self
+                    .focus
+                    .filter(|w| self.clients.iter().any(|c| c.win == *w))
                 else {
                     self.do_problem = Some("no window has the focus".into());
                     return Ok(());
@@ -113,8 +115,16 @@ impl Wm {
         if a == b {
             return Ok(());
         }
-        let ia = self.clients.iter().position(|c| c.win == a).ok_or("no such window")?;
-        let ib = self.clients.iter().position(|c| c.win == b).ok_or("no such window")?;
+        let ia = self
+            .clients
+            .iter()
+            .position(|c| c.win == a)
+            .ok_or("no such window")?;
+        let ib = self
+            .clients
+            .iter()
+            .position(|c| c.win == b)
+            .ok_or("no such window")?;
         for i in [ia, ib] {
             let c = &self.clients[i];
             if c.scratch.is_some() || c.pip.is_some() || self.scratch_owner(c.win).is_some() {

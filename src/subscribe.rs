@@ -299,10 +299,7 @@ impl Stream {
             let title = self.title(w);
             self.titles.insert(w, title.clone());
             if announce {
-                let global = self
-                    .cards(w, self.a.desktop)
-                    .first()
-                    .copied();
+                let global = self.cards(w, self.a.desktop).first().copied();
                 let screen = global.and_then(|g| {
                     self.screens
                         .iter()
@@ -569,7 +566,10 @@ mod tests {
         let mut relaid = after.clone();
         relaid[1].layout = "tile".into();
         let events = screen_events(&after, Some(13), &relaid, Some(13), &names);
-        assert_eq!(events, vec![json!({"event": "layout", "monitor": "HDMI-1", "layout": "tile"})]);
+        assert_eq!(
+            events,
+            vec![json!({"event": "layout", "monitor": "HDMI-1", "layout": "tile"})]
+        );
         // A screen went away.
         let events = screen_events(&after, Some(13), &after[..1], Some(4), &names);
         assert_eq!(events[0]["event"], "monitor");

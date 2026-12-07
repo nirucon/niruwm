@@ -23,7 +23,10 @@ impl Wm {
         let raw: Vec<RawBinding> = self.cfg.effective_keys();
         // What each key types without modifiers: chords and the mark prompt
         // read keys with the keyboard grabbed.
-        self.keymap = rows.iter().map(|r| r.first().copied().unwrap_or(0)).collect();
+        self.keymap = rows
+            .iter()
+            .map(|r| r.first().copied().unwrap_or(0))
+            .collect();
         self.mode_exit_codes = [0xff1b_u32, 0xff0d]
             .iter()
             .filter_map(|sym| by_sym.get(sym).map(|(code, _)| *code))
@@ -52,7 +55,10 @@ impl Wm {
             }
             let mode = r.mode_name().to_string();
             if !mode.is_empty() && steps.len() > 1 {
-                eprintln!("niruwm: binding {:?}: a key in a mode is one key, not a chord", r.keys);
+                eprintln!(
+                    "niruwm: binding {:?}: a key in a mode is one key, not a chord",
+                    r.keys
+                );
                 continue;
             }
             // Every key of the sequence must be on this keyboard layout.
@@ -83,7 +89,10 @@ impl Wm {
                 action,
                 code,
                 mode,
-                rest: resolved[1..].iter().map(|&(m, s, c, _)| (m, s, c)).collect(),
+                rest: resolved[1..]
+                    .iter()
+                    .map(|&(m, s, c, _)| (m, s, c))
+                    .collect(),
             });
             names.push(r.keys);
             levels.push(level);
@@ -163,8 +172,14 @@ impl Wm {
             grabbed.push((code, mods));
             for extra in [0u16, 2, 16, 18] {
                 let mask = ModMask::from(u16::try_from(mods | u32::from(extra)).unwrap_or(0));
-                self.c
-                    .grab_key(false, self.root, mask, code, GrabMode::ASYNC, GrabMode::ASYNC)?;
+                self.c.grab_key(
+                    false,
+                    self.root,
+                    mask,
+                    code,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                )?;
             }
         }
         Ok(())

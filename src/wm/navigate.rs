@@ -38,10 +38,34 @@ pub(crate) fn nearest<T: Copy>(from: Rect, dir: Dir, candidates: &[(T, Rect)]) -
         let vertical_overlap = fb.min(cb) - ft.max(ct);
         let horizontal_overlap = fr.min(cr) - fl.max(cl);
         let (ahead_by, beyond, gap, overlap, across) = match dir {
-            Dir::Right => (cx - fx, cl >= fr, cl - fr, vertical_overlap, (cy - fy).abs()),
-            Dir::Left => (fx - cx, cr <= fl, fl - cr, vertical_overlap, (cy - fy).abs()),
-            Dir::Down => (cy - fy, ct >= fb, ct - fb, horizontal_overlap, (cx - fx).abs()),
-            Dir::Up => (fy - cy, cb <= ft, ft - cb, horizontal_overlap, (cx - fx).abs()),
+            Dir::Right => (
+                cx - fx,
+                cl >= fr,
+                cl - fr,
+                vertical_overlap,
+                (cy - fy).abs(),
+            ),
+            Dir::Left => (
+                fx - cx,
+                cr <= fl,
+                fl - cr,
+                vertical_overlap,
+                (cy - fy).abs(),
+            ),
+            Dir::Down => (
+                cy - fy,
+                ct >= fb,
+                ct - fb,
+                horizontal_overlap,
+                (cx - fx).abs(),
+            ),
+            Dir::Up => (
+                fy - cy,
+                cb <= ft,
+                ft - cb,
+                horizontal_overlap,
+                (cx - fx).abs(),
+            ),
         };
         if ahead_by <= 0 || !(overlap > 0 || beyond) {
             continue;
@@ -202,8 +226,10 @@ impl Wm {
                 // Over a monocle only the window on top is a tile to reach.
                 if layout == Layout::Monocle {
                     let top = self.last_focus.get(&(monitor, self.active_tag())).copied();
-                    let tiles: Vec<(Window, Rect)> =
-                        pick(false).into_iter().filter(|(x, _)| Some(*x) == top).collect();
+                    let tiles: Vec<(Window, Rect)> = pick(false)
+                        .into_iter()
+                        .filter(|(x, _)| Some(*x) == top)
+                        .collect();
                     nearest(rect, dir, &tiles)
                 } else {
                     nearest(rect, dir, &pick(false))
@@ -394,7 +420,10 @@ impl Wm {
         // smaller one for a window in the stack.
         let order = self.stack_order(monitor);
         let nmaster = self.monitors.get(monitor).map(|m| m.nmaster()).unwrap_or(1);
-        let in_master = order.iter().position(|x| *x == w).is_some_and(|i| i < nmaster);
+        let in_master = order
+            .iter()
+            .position(|x| *x == w)
+            .is_some_and(|i| i < nmaster);
         let wider = dir == Dir::Right;
         let delta = if wider == in_master { 0.05 } else { -0.05 };
         self.change_master_ratio(delta)
@@ -566,7 +595,10 @@ mod tests {
         assert_eq!(nearest(left, Dir::Right, &screens), Some(1));
         assert_eq!(nearest(left, Dir::Down, &screens), Some(2));
         assert_eq!(nearest(left, Dir::Left, &screens), None);
-        assert_eq!(nearest(right, Dir::Left, &[(0usize, left), (2, below)]), Some(0));
+        assert_eq!(
+            nearest(right, Dir::Left, &[(0usize, left), (2, below)]),
+            Some(0)
+        );
     }
 
     #[test]

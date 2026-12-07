@@ -3125,6 +3125,65 @@ mod tests {
     }
 
     #[test]
+    fn a_key_in_a_mode_replaces_only_that_modes_key() {
+        let mode_key = |keys: &str, action: &str, mode: Option<&str>| crate::bindings::RawBinding {
+            keys: keys.into(),
+            action: action.into(),
+            description: None,
+            mode: mode.map(str::to_string),
+        };
+        let c = Config {
+            keys: vec![
+                mode_key("h", "resize up", Some("resize")),
+                mode_key("super+x t", "terminal", None),
+                mode_key("q", "close", Some("windows")),
+            ],
+            ..Config::default()
+        };
+        assert!(c.validate().is_ok());
+        let table = c.effective_keys();
+        let h: Vec<_> = table.iter().filter(|b| b.keys == "h").collect();
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].action, "resize up");
+        // The resize mode's other keys and the normal keys are untouched.
+        assert!(table
+            .iter()
+            .any(|b| b.keys == "l" && b.mode_name() == "resize"));
+        assert!(table
+            .iter()
+            .any(|b| b.keys == "super+j" && b.mode_name().is_empty()));
+        assert!(table
+            .iter()
+            .any(|b| b.keys == "q" && b.mode_name() == "windows"));
+        // A bad mode name or a chord inside a mode is refused.
+        for bad in [
+            mode_key("h", "close", Some("Big Mode")),
+            mode_key("super+x t", "close", Some("resize")),
+            mode_key("super+x zz", "close", None),
+        ] {
+            let c = Config {
+                keys: vec![bad],
+                ..Config::default()
+            };
+            assert!(c.validate().is_err());
+        }
+        // `mode = "default"` is the normal keys.
+        let c = Config {
+            keys: vec![mode_key("super+Tab", "close", Some("default"))],
+            ..Config::default()
+        };
+        let table = c.effective_keys();
+        assert_eq!(table.iter().filter(|b| b.keys == "super+Tab").count(), 1);
+    }
+
+    #[test]
+    fn back_and_forth_is_off_unless_the_file_says_so() {
+        assert!(!Config::default().monitors.back_and_forth);
+        let c: Config = toml::from_str("[monitors]\nback_and_forth = true\n").unwrap();
+        assert!(c.monitors.back_and_forth);
+    }
+
+    #[test]
     fn adding_an_action_does_not_remove_its_other_shortcuts() {
         let c = Config {
             keys: vec![crate::bindings::RawBinding {

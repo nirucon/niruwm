@@ -833,10 +833,9 @@ pub fn parse_action(spec: &str) -> Result<Action, String> {
             let letter = if rest.is_empty() {
                 None
             } else {
-                Some(
-                    mark_letter(rest)
-                        .ok_or_else(|| format!("{verb}: a mark is one letter or digit, got {rest:?}"))?,
-                )
+                Some(mark_letter(rest).ok_or_else(|| {
+                    format!("{verb}: a mark is one letter or digit, got {rest:?}")
+                })?)
             };
             Action::Mark(op, letter)
         }
@@ -974,13 +973,21 @@ pub const DO_ACTIONS: &[(&str, &str, &str)] = &[
         "Mark the focused window with a letter or digit (none: the next key)",
     ),
     ("mark_goto", "[X]", "Go to the window with mark X"),
-    ("mark_swap", "[X]", "Swap the focused window with the one marked X"),
+    (
+        "mark_swap",
+        "[X]",
+        "Swap the focused window with the one marked X",
+    ),
     (
         "mark_clear",
         "[X]",
         "Remove mark X, or the focused window's mark",
     ),
-    ("mode", "default|NAME", "Leave the binding mode, or enter mode NAME"),
+    (
+        "mode",
+        "default|NAME",
+        "Leave the binding mode, or enter mode NAME",
+    ),
     ("swap_next", "", "Move the window down the stack"),
     ("swap_prev", "", "Move the window up the stack"),
     ("rotate_next", "", "Rotate the stack down, the focus stays"),
@@ -1649,11 +1656,133 @@ mod tests {
         for raw in Action::defaults() {
             let (mods, key) = parse_keys(&raw.keys).unwrap();
             assert!(
-                seen.insert((mods, key.clone())),
+                seen.insert((raw.mode_name().to_string(), mods, key.clone())),
                 "duplicate binding: {}",
                 raw.keys
             );
         }
+    }
+
+    #[test]
+    fn the_0_41_keys_take_only_combinations_that_were_free() {
+        // Every key NIRUWM 0.40 bound keeps its action: the new actions
+        // are on keys nothing used (and the resize mode's own keys).
+        let added = [
+            "super+alt+Left",
+            "super+alt+Right",
+            "super+alt+Up",
+            "super+alt+Down",
+            "super+alt+shift+Left",
+            "super+alt+shift+Right",
+            "super+alt+shift+Up",
+            "super+alt+shift+Down",
+            "super+BackSpace",
+            "super+alt+m",
+            "super+alt+g",
+            "super+alt+r",
+        ];
+        let defaults = Action::defaults();
+        let normal: Vec<&RawBinding> = defaults.iter().filter(|b| b.mode.is_none()).collect();
+        for key in added {
+            let target = parse_keys(key).unwrap();
+            let users: Vec<&&RawBinding> = normal
+                .iter()
+                .filter(|b| parse_keys(&b.keys).unwrap() == target)
+                .collect();
+            assert_eq!(users.len(), 1, "{key} must be bound once");
+        }
+        // The keys of the stack order are unchanged.
+        let find = |k: &str| {
+            normal
+                .iter()
+                .find(|b| b.keys == k)
+                .map(|b| b.action.as_str())
+        };
+        assert_eq!(find("super+Left"), Some("focus_prev"));
+        assert_eq!(find("super+Right"), Some("focus_next"));
+        assert_eq!(find("super+shift+Left"), Some("rotate_prev"));
+        assert_eq!(find("super+ctrl+Left"), Some("move_float left"));
+        assert_eq!(find("super+ctrl+shift+Left"), Some("resize_float -20 0"));
+        assert_eq!(find("super+Tab"), Some("tag_next"));
+        // Everything the resize mode binds is in that mode only.
+        let resize: Vec<&RawBinding> = defaults
+            .iter()
+            .filter(|b| b.mode.as_deref() == Some("resize"))
+            .collect();
+        assert_eq!(resize.len(), 10);
+        assert!(resize
+            .iter()
+            .any(|b| b.keys == "Escape" && b.action == "mode default"));
+    }
+
+    #[test]
+    fn chords_are_key_sequences() {
+        assert_eq!(
+            parse_sequence("super+x t").unwrap(),
+            vec![(1 << 6, "x".to_string()), (0, "t".to_string())]
+        );
+        // Spaces around `+` were accepted for single keys and still are.
+        assert_eq!(
+            parse_sequence("super + x").unwrap(),
+            vec![(1 << 6, "x".to_string())]
+        );
+        assert_eq!(parse_sequence("super+, shift+t").unwrap().len(), 2);
+        assert!(parse_sequence("a b c d e").is_err());
+        assert!(parse_sequence("").is_err());
+        assert!(parse_sequence("super+x nokey").is_err());
+        assert_eq!(key_label("super+x t"), "Super+X, T");
+        assert_eq!(key_label("super+BackSpace"), "Super+Backspace");
+        // An older NIRUWM reads a chord as one unknown key and skips it.
+        assert!(parse_keys("super+x t").is_err());
+    }
+
+    #[test]
+    fn the_new_actions_parse() {
+        assert_eq!(
+            parse_action("focus_dir left"),
+            Ok(Action::FocusDir(Dir::Left))
+        );
+        assert_eq!(parse_action("focus up"), Ok(Action::FocusDir(Dir::Up)));
+        assert_eq!(
+            parse_action("swap_dir down"),
+            Ok(Action::SwapDir(Dir::Down))
+        );
+        assert_eq!(parse_action("resize right"), Ok(Action::Resize(Dir::Right)));
+        assert!(parse_action("focus_dir sideways").is_err());
+        assert!(parse_action("swap_dir").is_err());
+        assert_eq!(parse_action("tag_back"), Ok(Action::TagBack));
+        assert_eq!(
+            parse_action("workspace_back_and_forth"),
+            Ok(Action::TagBack)
+        );
+        assert_eq!(
+            parse_action("mark_set"),
+            Ok(Action::Mark(MarkOp::Set, None))
+        );
+        assert_eq!(
+            parse_action("mark_goto A"),
+            Ok(Action::Mark(MarkOp::Goto, Some('a')))
+        );
+        assert_eq!(
+            parse_action("mark_swap 7"),
+            Ok(Action::Mark(MarkOp::Swap, Some('7')))
+        );
+        assert!(parse_action("mark_set ab").is_err());
+        assert!(parse_action("mark_set ?").is_err());
+        assert_eq!(
+            parse_action("mode resize"),
+            Ok(Action::Mode("resize".into()))
+        );
+        assert_eq!(
+            parse_action("mode default"),
+            Ok(Action::Mode("default".into()))
+        );
+        assert!(parse_action("mode Resize").is_err());
+        assert!(parse_action("mode").is_err());
+        // niructl do runs all of them.
+        assert!(parse_do("mark_goto a").is_ok());
+        assert!(parse_do("mode resize").is_ok());
+        assert!(parse_do("focus_dir right").is_ok());
     }
 
     #[test]

@@ -10089,7 +10089,11 @@ fn mark_list(json: bool) -> i32 {
                 .ok()
                 .flatten()
                 .filter(|t| !t.is_empty())
-                .or_else(|| property_string(&c, w, AtomEnum::WM_NAME.into()).ok().flatten())
+                .or_else(|| {
+                    property_string(&c, w, AtomEnum::WM_NAME.into())
+                        .ok()
+                        .flatten()
+                })
                 .unwrap_or_default();
             let class = c
                 .get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::ANY, 0, 256)

@@ -273,7 +273,10 @@ impl Wm {
             .iter()
             .enumerate()
             .filter(|(_, b)| {
-                !b.rest.is_empty() && b.mode == mode && b.code == code && (b.mods & MEANINGFUL) == mods
+                !b.rest.is_empty()
+                    && b.mode == mode
+                    && b.code == code
+                    && (b.mods & MEANINGFUL) == mods
             })
             .map(|(i, _)| i)
             .collect();
@@ -322,7 +325,10 @@ mod tests {
         // A key that continues nothing.
         assert_eq!(chord_step(&b, &all, 0, 40, 0), (vec![], None));
         // NumLock and CapsLock do not count.
-        assert_eq!(chord_step(&b, &all, 0, 28, 0x10 & MEANINGFUL), (vec![0], Some(0)));
+        assert_eq!(
+            chord_step(&b, &all, 0, 28, 0x10 & MEANINGFUL),
+            (vec![0], Some(0))
+        );
     }
 
     #[test]
