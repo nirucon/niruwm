@@ -2,8 +2,32 @@
 
 Earlier versions are described in their release notes and commit messages.
 
-## Unreleased (p4-session)
+## 0.40.0 (2026-12-07)
 
+Bundles NIRUBAR 0.37.0.
+
+- **One NIRUBAR for every screen.** With NIRUBAR 0.37.0 or later the window
+  manager starts one `nirubar --all-monitors` process, which follows
+  monitor changes in place, so a hotplug no longer restarts the bar. An
+  older NIRUBAR still gets one process per screen, and NIRUBAR 0.37.0
+  still accepts the per-screen form from an older NIRUWM.
+- **Screens from RandR 1.5 monitors.** Mirrored outputs are one screen and
+  an `xrandr --setmonitor` split gives two. A server without RandR 1.5 is
+  read from its CRTCs as before. `_NIRUWM_MONITORS` gains a ninth field
+  (screen height); readers of the first eight are unaffected.
+- **NIRUX state through the nirux-ipc 0.2.0 registry.** Lock readiness,
+  studio mode, presenting and idle inhibition use the registry's names and
+  formats, interned once per process. Nothing changes on the wire, so this
+  release works with older and newer NIRUBAR, NIRULOCK, NIRUNOTIFY and
+  NIRULAUNCHER.
+- **niructl waits on X events** for the window manager's acknowledgements
+  instead of polling every 5 to 20 ms (medians on Xvfb: layout save
+  11.9 -> 1.4 ms, swallow 21.9 -> 1.4 ms, reload 11.9 -> 5.7 ms, lock until
+  the verified lock window 46.8 -> 32.2 ms). `niructl lock` and suspend wait
+  for the lock marker's PropertyNotify; `restart-wm --after-unlock` wakes
+  on the unlock itself.
+- The power profile watcher keeps one X connection for its studio-mode
+  check instead of opening one each time.
 - **One session daemon, `niructl session`.** It replaces five helpers of
   `niruwm-session`: the night light, power profile, display and place
   watchers and the `dbus-monitor ... PrepareForSleep | grep` lock-before-sleep
