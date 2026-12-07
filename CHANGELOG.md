@@ -2,6 +2,20 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## Unreleased (p6-core)
+
+- **Automatic rollback hooks for NIRUX** (session script 0.32.0). When
+  `nirux-core` is installed (NIRUX 0.12.431 or later), the session counts
+  every login early with `nirux-core session begin` and marks it healthy
+  with `nirux-core session ok` once NIRUWM has run for `SESSION_OK_AFTER`
+  seconds (30 by default, settable in `session.conf`) or was quit or logged
+  out on purpose. When two logins in a row never got that far, NIRUX goes
+  back to the previous program generation (with the configuration from
+  before that update) before the third one starts, and the session then
+  starts from the restored generation's script. Without `nirux-core` the
+  session behaves exactly as before; NIRUX without this session script
+  never rolls back on its own.
+
 ## 0.40.0 (2026-12-07)
 
 Bundles NIRUBAR 0.37.0.

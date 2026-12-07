@@ -32,7 +32,7 @@ PATH=$(dedupe_path "$SELF_DIR:$HOME/.local/bin:$PATH")
 export PATH
 
 case "${1:-}" in
-  --version) printf '%s\n' 'NIRUWM session 0.31.0'; exit 0 ;;
+  --version) printf '%s\n' 'NIRUWM session 0.32.0'; exit 0 ;;
   --help) printf '%s\n' 'Usage: niruwm-session (from startx or a display manager)'; exit 0 ;;
 esac
 
@@ -131,6 +131,23 @@ case "$0" in
   /*) SESSION_SCRIPT=$0 ;;
   *) SESSION_SCRIPT="$SELF_DIR/$(basename -- "$0")" ;;
 esac
+
+# ── NIRUX automatic rollback (nirux-core) ───────────────────────────────────
+# Every login is counted; the healthy mark further down clears the count.
+# When the two logins before this one never reached it, nirux-core first
+# restores the previous program generation, with the configuration from
+# before that update, and this script starts again from the restored one.
+if [ "$CONTINUE" != 1 ] && [ -z "${NIRUX_SESSION_GEN:-}" ] && command -v nirux-core >/dev/null 2>&1; then
+  session_was=$(readlink -f "$SESSION_SCRIPT" 2>/dev/null || :)
+  NIRUX_SESSION_GEN=$(nirux-core session begin 2>>"$WM_LOG") || NIRUX_SESSION_GEN=
+  export NIRUX_SESSION_GEN
+  if [ -n "$NIRUX_SESSION_GEN" ] && [ -n "$session_was" ] &&
+     [ "$(readlink -f "$SESSION_SCRIPT" 2>/dev/null || :)" != "$session_was" ]; then
+    log "NIRUX went back to generation $NIRUX_SESSION_GEN after failed logins; starting its session"
+    trap - EXIT
+    exec "$SESSION_SCRIPT" "$@"
+  fi
+fi
 
 # A restart in place already has all of this: the environment is inherited.
 if [ "$CONTINUE" != 1 ]; then
@@ -289,7 +306,7 @@ fi
 fi # end of first-start-only setup
 
 # ── Helper processes, all tracked for clean logout ──────────────────────────
-STATUS_PID=""; DUNST_PID=""; NOTIFY_PID=""; CLIPBOARD_PID=""; GESTURES_PID=""; STARTUP_SOUND_PID=""; PICOM_PID=""; IDLE_PID=""; LOCK_PID=""; BAT_PID=""; AUTO_PID=""; SLEEP_LOCK_PID=""; NIGHTLIGHT_PID=""; POLKIT_PID=""; AUTOSTART_PID=""; DISPLAY_WATCH_PID=""; PLACE_PID=""; NIRUSHARE_PID=""; NIRULINK_PID=""; NIRUDICTATE_PID=""; POWER_PID=""; SESSION_PID=""; PIPEWIRE_PID=""; WIREPLUMBER_PID=""; PULSE_PID=""
+SESSION_OK_PID=""; STATUS_PID=""; DUNST_PID=""; NOTIFY_PID=""; CLIPBOARD_PID=""; GESTURES_PID=""; STARTUP_SOUND_PID=""; PICOM_PID=""; IDLE_PID=""; LOCK_PID=""; BAT_PID=""; AUTO_PID=""; SLEEP_LOCK_PID=""; NIGHTLIGHT_PID=""; POLKIT_PID=""; AUTOSTART_PID=""; DISPLAY_WATCH_PID=""; PLACE_PID=""; NIRUSHARE_PID=""; NIRULINK_PID=""; NIRUDICTATE_PID=""; POWER_PID=""; SESSION_PID=""; PIPEWIRE_PID=""; WIREPLUMBER_PID=""; PULSE_PID=""
 cleanup() {
   # A deliberate session exit gets the shutdown cue. Logout, shutdown and
   # reboot through niructl play it before asking logind (which signals every
@@ -327,7 +344,7 @@ cleanup() {
       cue_wait=$((cue_wait + 1))
     done
   fi
-  for pid in $STATUS_PID $DUNST_PID $NOTIFY_PID $CLIPBOARD_PID $GESTURES_PID $STARTUP_SOUND_PID $PICOM_PID $IDLE_PID $LOCK_PID $BAT_PID $AUTO_PID $SLEEP_LOCK_PID $NIGHTLIGHT_PID $POLKIT_PID $AUTOSTART_PID $DISPLAY_WATCH_PID $PLACE_PID $NIRUSHARE_PID $NIRULINK_PID $NIRUDICTATE_PID $POWER_PID $SESSION_PID $PIPEWIRE_PID $WIREPLUMBER_PID $PULSE_PID; do
+  for pid in $SESSION_OK_PID $STATUS_PID $DUNST_PID $NOTIFY_PID $CLIPBOARD_PID $GESTURES_PID $STARTUP_SOUND_PID $PICOM_PID $IDLE_PID $LOCK_PID $BAT_PID $AUTO_PID $SLEEP_LOCK_PID $NIGHTLIGHT_PID $POLKIT_PID $AUTOSTART_PID $DISPLAY_WATCH_PID $PLACE_PID $NIRUSHARE_PID $NIRULINK_PID $NIRUDICTATE_PID $POWER_PID $SESSION_PID $PIPEWIRE_PID $WIREPLUMBER_PID $PULSE_PID; do
     [ -n "$pid" ] || continue
     kill "$pid" 2>/dev/null || :
   done
@@ -583,6 +600,15 @@ if [ "$CONTINUE" != 1 ] && command -v nirux >/dev/null 2>&1; then
     exec nirux sounds play startup >/dev/null 2>&1
   ) & STARTUP_SOUND_PID=$!
 fi
+# The healthy mark for the automatic rollback above: NIRUWM has run for
+# SESSION_OK_AFTER seconds (30 by default; session.conf may change it).
+if [ "$CONTINUE" != 1 ] && [ -n "${NIRUX_SESSION_GEN:-}" ]; then
+  (
+    sleep "${SESSION_OK_AFTER:-30}"
+    pgrep -P "$$" -x niruwm >/dev/null 2>&1 &&
+      exec nirux-core session ok --generation "$NIRUX_SESSION_GEN" --notify
+  ) >>"$WM_LOG" 2>&1 & SESSION_OK_PID=$!
+fi
 # Start NIRUSHARE only when its component is installed and no service is
 # already running. It is session-scoped and cleaned up with the other helpers.
 if command -v nirushare >/dev/null 2>&1 &&
@@ -609,7 +635,7 @@ fi # end of first-start-only helpers
 # ── Helpers across a restart in place ───────────────────────────────────────
 # Every PID this script tracks, so logout still stops what an earlier copy of
 # the script started.
-TRACKED="STATUS_PID DUNST_PID NOTIFY_PID CLIPBOARD_PID GESTURES_PID STARTUP_SOUND_PID PICOM_PID IDLE_PID LOCK_PID BAT_PID AUTO_PID SLEEP_LOCK_PID NIGHTLIGHT_PID POLKIT_PID AUTOSTART_PID DISPLAY_WATCH_PID PLACE_PID NIRUSHARE_PID NIRULINK_PID NIRUDICTATE_PID POWER_PID SESSION_PID PIPEWIRE_PID WIREPLUMBER_PID PULSE_PID"
+TRACKED="SESSION_OK_PID STATUS_PID DUNST_PID NOTIFY_PID CLIPBOARD_PID GESTURES_PID STARTUP_SOUND_PID PICOM_PID IDLE_PID LOCK_PID BAT_PID AUTO_PID SLEEP_LOCK_PID NIGHTLIGHT_PID POLKIT_PID AUTOSTART_PID DISPLAY_WATCH_PID PLACE_PID NIRUSHARE_PID NIRULINK_PID NIRUDICTATE_PID POWER_PID SESSION_PID PIPEWIRE_PID WIREPLUMBER_PID PULSE_PID"
 # The helpers that come from the NIRUX generation and are replaced when their
 # program changed: PID variable and program name. nirulock is never in this
 # list: a lock screen is not touched by a restart.
@@ -891,5 +917,11 @@ while :; do
   NIRUWM_RESTARTED=1
   export NIRUWM_RESTARTED
 done
+# A quit or logout on purpose is a healthy session too, however short.
+case "$STATUS" in
+  0|129|130|143)
+    [ -z "${NIRUX_SESSION_GEN:-}" ] ||
+      nirux-core session ok --generation "$NIRUX_SESSION_GEN" >/dev/null 2>&1 || : ;;
+esac
 # The WM has stopped its bars; the EXIT trap cleans up session helpers.
 exit "$STATUS"
