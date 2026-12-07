@@ -2580,13 +2580,15 @@ impl Wm {
         // workspace range without guessing from the focused monitor.
         //
         // The eighth field is the layout of the workspace each screen shows, so
-        // a bar can show and change its own screen's layout. Bars start in the
+        // a bar can show and change its own screen's layout. The ninth is the
+        // screen's height: one bar process for every screen places its
+        // windows from this list, a bottom bar included. Bars start in the
         // moment the manager has no screens yet, so the failure is not fatal.
         let mut layout = String::new();
         for (index, m) in self.monitors.iter().enumerate() {
             let start = crate::monitor::offset(&self.monitors, index);
             layout.push_str(&format!(
-                "{}	{}	{}	{}	{}	{}	{}	{}
+                "{}	{}	{}	{}	{}	{}	{}	{}	{}
 ",
                 m.name,
                 m.rect.x,
@@ -2595,7 +2597,8 @@ impl Wm {
                 start,
                 m.workspaces.len(),
                 m.active,
-                m.layout_label()
+                m.layout_label(),
+                m.rect.h
             ));
         }
         if layout.is_empty() {

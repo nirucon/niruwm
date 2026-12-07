@@ -272,8 +272,12 @@ pub(crate) struct Wm {
     pub(crate) cfg: Config,
     pub(crate) theme: Theme,
     pub(crate) layout: Layout,
-    /// One bar per monitor, in monitor order.
+    /// The bar processes: one for every monitor (`nirubar --all-monitors`),
+    /// or with an older NIRUBAR one per monitor, in monitor order.
     pub(crate) bars: Vec<Child>,
+    /// The running bar is one `--all-monitors` process, which follows
+    /// monitor changes itself.
+    bar_all: bool,
     /// Runtime visibility. `[bar] enabled` is the persistent master switch;
     /// this lets a key or the launcher hide the bar without editing the file.
     pub(crate) bar_visible: bool,
@@ -462,6 +466,13 @@ impl Wm {
         let root = c.setup().roots[s].root;
         let screen_w = c.setup().roots[s].width_in_pixels;
         let screen_h = c.setup().roots[s].height_in_pixels;
+        // The server sends RRNotify (outputs, CRTCs, and the RandR 1.5
+        // monitors of `xrandr --setmonitor`) only to a client that said it
+        // speaks RandR 1.2 or later.
+        let _ = c
+            .randr_query_version(1, 5)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok());
         let _ = c.randr_select_input(
             root,
             NotifyMask::SCREEN_CHANGE | NotifyMask::OUTPUT_CHANGE | NotifyMask::CRTC_CHANGE,
@@ -591,6 +602,7 @@ impl Wm {
             theme,
             layout: Layout::Tile,
             bars: Vec::new(),
+            bar_all: false,
             bar_visible: true,
             children: Vec::new(),
             helpers: HelperPool::new(4),
@@ -990,10 +1002,39 @@ impl Wm {
     /// and each surviving screen keeps its active workspace.
     /// Restart the bars after a monitor change.
     ///
-    /// A bar is tied to one screen's geometry, so a hotplug needs new bars
-    /// rather than moved ones: the width and the strut both change.
+    /// A bar per monitor is tied to one screen's geometry, so a hotplug needs
+    /// new bars rather than moved ones: the width and the strut both change.
+    /// One bar for every monitor follows `_NIRUWM_MONITORS` and RandR itself
+    /// and moves its windows in place, so it keeps running.
     pub(crate) fn restart_bars_if_owning(&mut self) {
+        if self.bar_all
+            && self.bar_active()
+            && !self.bars.is_empty()
+            && self
+                .bars
+                .iter_mut()
+                .all(|child| matches!(child.try_wait(), Ok(None)))
+        {
+            return;
+        }
         self.start_bar();
+    }
+
+    /// Re-read the screens, and apply them only when a screen, its geometry
+    /// or its workspaces changed. Unlike `refresh_monitors` it leaves the
+    /// focus alone when nothing changed.
+    pub(crate) fn refresh_monitors_if_changed(&mut self) -> Result<()> {
+        let (monitors, _) = randr::read(
+            &self.c,
+            self.root,
+            self.screen_w,
+            self.screen_h,
+            &self.monitor_cfg,
+        );
+        if screen_layout(&monitors) == screen_layout(&self.monitors) {
+            return Ok(());
+        }
+        self.refresh_monitors()
     }
 
     pub(crate) fn refresh_monitors(&mut self) -> Result<()> {
@@ -1203,8 +1244,25 @@ impl Wm {
             return;
         }
         let edge = if self.bar_bottom() { "bottom" } else { "top" };
-        // One bar per monitor. Each is told where it belongs, and the edge,
-        // so it covers that screen only and its workspace cells describe it.
+        // One bar process for every monitor: one set of sources, a window per
+        // screen, placed from `_NIRUWM_MONITORS`.
+        self.bar_all = bar_supports_all_monitors();
+        if self.bar_all {
+            match Command::new("nirubar")
+                .arg("--all-monitors")
+                .arg("--position")
+                .arg(edge)
+                .spawn()
+            {
+                Ok(child) => self.bars.push(child),
+                Err(e) => eprintln!("niruwm: cannot start nirubar: {e}"),
+            }
+            self.publish_bar_state();
+            return;
+        }
+        // An older NIRUBAR: one bar per monitor. Each is told where it
+        // belongs, and the edge, so it covers that screen only and its
+        // workspace cells describe it.
         for m in &self.monitors {
             let geometry = format!(
                 "{},{},{},{},{}",
@@ -2030,6 +2088,97 @@ mod helper_pool_tests {
             pool.spawn("nightlight", &sleeper()),
             "finished slots are reused"
         );
+    }
+}
+
+/// Whether the installed NIRUBAR runs one process for every monitor
+/// (`--all-monitors`, NIRUBAR 0.37.0 and later). An older one would read the
+/// flag as a bar across the whole screen, so it keeps a process per monitor.
+///
+/// `nirubar --version` answers at once; a program that does not (a wrapper,
+/// a test double) is stopped after half a second and counts as an older bar,
+/// so the window manager never waits on it. The answer is kept while the
+/// program file stays the same.
+fn bar_supports_all_monitors() -> bool {
+    use std::io::Read as _;
+    use std::sync::Mutex;
+    static KNOWN: Mutex<Option<(std::path::PathBuf, std::time::SystemTime, u64, bool)>> =
+        Mutex::new(None);
+    let program = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("nirubar"))
+            .find(|candidate| candidate.is_file())
+    });
+    let Some(program) = program else {
+        return false;
+    };
+    let stamp = std::fs::metadata(&program)
+        .ok()
+        .and_then(|meta| Some((meta.modified().ok()?, meta.len())));
+    if let (Some((modified, size)), Ok(known)) = (stamp, KNOWN.lock()) {
+        if let Some((path, when, len, answer)) = known.as_ref() {
+            if *path == program && *when == modified && *len == size {
+                return *answer;
+            }
+        }
+    }
+    let Ok(mut child) = Command::new(&program)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    let finished = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break true,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            _ => break false,
+        }
+    };
+    let answer = if finished {
+        let mut text = String::new();
+        if let Some(mut out) = child.stdout.take() {
+            let _ = out.read_to_string(&mut text);
+        }
+        bar_version_has_all_monitors(&text)
+    } else {
+        let _ = child.kill();
+        let _ = child.wait();
+        false
+    };
+    if let (Some((modified, size)), Ok(mut known)) = (stamp, KNOWN.lock()) {
+        *known = Some((program, modified, size, answer));
+    }
+    answer
+}
+
+/// `NIRUBAR 0.37.0` or later.
+fn bar_version_has_all_monitors(text: &str) -> bool {
+    let Some(version) = text.split_whitespace().nth(1) else {
+        return false;
+    };
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    (major, minor) >= (0, 37)
+}
+
+#[cfg(test)]
+mod bar_version_tests {
+    #[test]
+    fn all_monitors_needs_nirubar_0_37() {
+        use super::bar_version_has_all_monitors as has;
+        assert!(has("NIRUBAR 0.37.0\n"));
+        assert!(has("NIRUBAR 1.0.0"));
+        assert!(!has("NIRUBAR 0.36.0"));
+        assert!(!has("NIRUBAR 0.9.9"));
+        assert!(!has(""));
+        assert!(!has("nirubar: unknown"));
     }
 }
 
