@@ -555,6 +555,14 @@ niructl display startup apply   # what the session runs at login
 A missing profile or output leaves the current connected screens usable and
 logs why the profile was skipped.
 
+Since 0.40 the screens come from RandR 1.5 monitors (`GetMonitors`): two
+outputs that mirror each other are one screen with one bar and one set of
+workspaces, and `xrandr --setmonitor` can split one wide output into two
+screens. An X server without RandR 1.5 is read from its CRTCs as before. The
+window manager starts one `nirubar --all-monitors` process that draws the bar
+on every screen and follows screens as they come and go; with a NIRUBAR older
+than 0.37 it starts one bar per screen, as before.
+
 Since 0.17 a saved profile also records which physical screen each entry is
 (make, model and serial from the EDID). It therefore follows its screens when
 connector names such as `DP-1` and `DP-2` swap or a dock port changes.
