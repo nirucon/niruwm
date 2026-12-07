@@ -288,16 +288,10 @@ fn reap(child: &mut Option<Child>) -> Option<std::process::ExitStatus> {
 /// idle ladder try to cover an already locked screen every five seconds, which
 /// spawned short-lived helpers and, on some sessions, left visible zombies
 /// between reaps. The root property is the suite-wide readiness contract.
-fn lock_ready_window(c: &RustConnection, root: Window, atom: Atom) -> Option<Window> {
-    let reply = c
-        .get_property(false, root, atom, AtomEnum::WINDOW, 0, 1)
-        .ok()?
-        .reply()
-        .ok()?;
-    let window = reply.value32()?.next()?;
-    if window == 0 {
-        return None;
-    }
+fn lock_ready_window(c: &RustConnection, root: Window, atoms: &nirux_ipc::Atoms) -> Option<Window> {
+    let window = atoms
+        .read_window(c, root, nirux_ipc::prop::LOCK_READY)
+        .ok()??;
     c.get_window_attributes(window).ok()?.reply().ok()?;
     Some(window)
 }
@@ -616,12 +610,14 @@ fn main() {
         .saturating_add(settings.dpms_after)
         .saturating_mul(60);
     let mut config_stamp = shared_config_stamp();
-    let lock_ready = conn
-        .intern_atom(false, b"_NIRU_LOCK_READY")
-        .ok()
-        .and_then(|cookie| cookie.reply().ok())
-        .map(|reply| reply.atom)
-        .unwrap_or(0);
+    // The NIRUX registry (lock readiness, idle inhibition), interned once.
+    let atoms = match nirux_ipc::Atoms::new(&conn) {
+        Ok(atoms) => atoms,
+        Err(e) => {
+            eprintln!("niruidle: cannot intern the NIRUX atoms: {e}");
+            std::process::exit(1)
+        }
+    };
 
     eprintln!(
         "niruidle: screen after {} min, lock {} min later, display off {} min after that{}{}",
@@ -789,7 +785,7 @@ fn main() {
                 prox_last = Some(presence.clone());
             }
             let locked_now =
-                locker_child.is_some() || lock_ready_window(&conn, root, lock_ready).is_some();
+                locker_child.is_some() || lock_ready_window(&conn, root, &atoms).is_some();
             match prox_tracker.update(
                 presence,
                 Instant::now(),
@@ -855,7 +851,7 @@ fn main() {
                 // behind the lock: a video starting in a background tab must
                 // not light up a locked screen.
                 let locked_now =
-                    locker_child.is_some() || lock_ready_window(&conn, root, lock_ready).is_some();
+                    locker_child.is_some() || lock_ready_window(&conn, root, &atoms).is_some();
                 if display_off && (by_file || by_session || !locked_now) {
                     set_display(&conn, true);
                     display_off = false;
@@ -903,7 +899,7 @@ fn main() {
             thread::sleep(POLL);
             continue;
         }
-        let external_lock = lock_ready_window(&conn, root, lock_ready);
+        let external_lock = lock_ready_window(&conn, root, &atoms);
         if external_lock.is_some() != external_locked {
             external_locked = external_lock.is_some();
             if external_locked {

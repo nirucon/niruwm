@@ -701,7 +701,7 @@ impl Wm {
                 )?;
                 self.c.flush()?;
             }
-        } else if e.type_ == self.atom("_NIRUWM_LOCK") {
+        } else if e.type_ == self.atom(nirux_ipc::prop::WM_LOCK.name) {
             // A lock screen has taken the keyboard and asks for the key grabs
             // to be released. d[0] = 1 means "locked", 0 means "unlocked".
             if d[0] == 1 {

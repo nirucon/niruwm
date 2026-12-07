@@ -1568,31 +1568,36 @@ fn screensaver_pids(display: Option<&str>) -> Vec<i32> {
 /// A killed locker can leave the property on the root window. Its X window
 /// disappears with the connection, so the window is part of the check.
 fn ready_lock(c: &x11rb::rust_connection::RustConnection, root: Window) -> Option<Window> {
-    let atom = c
-        .intern_atom(false, b"_NIRU_LOCK_READY")
-        .ok()?
-        .reply()
-        .ok()?
-        .atom;
-    let window = c
-        .get_property(false, root, atom, AtomEnum::WINDOW, 0, 1)
-        .ok()?
-        .reply()
-        .ok()?
-        .value32()?
-        .next()?;
-    let attributes = c.get_window_attributes(window).ok()?.reply().ok()?;
-    (attributes.map_state == MapState::VIEWABLE).then_some(window)
+    ipc(c).ok()?.lock_window(c, root).ok()?
+}
+
+/// The NIRUX registry atoms, interned once per niructl run (atoms belong to
+/// the X server, so every connection of this process shares them).
+fn ipc(c: &x11rb::rust_connection::RustConnection) -> Result<&'static nirux_ipc::Atoms> {
+    nirux_ipc::Atoms::shared(c).map_err(|e| e.to_string().into())
+}
+
+/// Wait up to `timeout` for the lock readiness marker to say `want` (a ready
+/// lock or none). Woken by the marker's PropertyNotify; the lock window is
+/// override-redirect and mapped before NIRULOCK publishes it.
+fn wait_lock_state(
+    c: &x11rb::rust_connection::RustConnection,
+    root: Window,
+    want_locked: bool,
+    timeout: Duration,
+) -> Result<Option<Option<Window>>> {
+    let atom = ipc(c)?.get(nirux_ipc::prop::LOCK_READY);
+    nirux_ipc::wait_property(c, root, atom, timeout, |c| {
+        let window = ready_lock(c, root);
+        Ok((window.is_some() == want_locked).then_some(window))
+    })
+    .map_err(|e| e.to_string().into())
 }
 
 fn wait_ready_lock(c: &x11rb::rust_connection::RustConnection, root: Window) -> Result<Window> {
-    for _ in 0..250 {
-        if let Some(window) = ready_lock(c, root) {
-            return Ok(window);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    Err("screen locker did not publish readiness; not suspending".into())
+    wait_lock_state(c, root, true, Duration::from_secs(5))?
+        .flatten()
+        .ok_or_else(|| "screen locker did not publish readiness; not suspending".into())
 }
 
 /// The verified lock window a suspend has to keep seeing.
@@ -10633,11 +10638,14 @@ fn restart_wm(
         if after_unlock {
             // Wait for the unlock; a session that ends meanwhile ends this.
             let deadline = Instant::now() + Duration::from_secs(24 * 3600);
+            // Woken by the unlock itself; the 2 s bound still catches a
+            // crashed locker (its window goes, the marker stays) and a
+            // session that ended.
             while ready_lock(c, root).is_some() {
                 if Instant::now() >= deadline || running_wm(c, root).map(|w| w.2) != Some(old_pid) {
                     return Ok(());
                 }
-                std::thread::sleep(Duration::from_secs(2));
+                wait_lock_state(c, root, false, Duration::from_secs(2))?;
             }
             // Give the lock screen time to hand the keyboard back.
             std::thread::sleep(Duration::from_secs(2));

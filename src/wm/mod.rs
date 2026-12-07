@@ -545,7 +545,7 @@ impl Wm {
             "_NIRUWM_RESTART_ACK",
             "_NIRUWM_BAR_STATE",
             "_NIRUWM_QUIT",
-            "_NIRUWM_LOCK",
+            nirux_ipc::prop::WM_LOCK.name,
             "_NIRUWM_MONITORS",
             "_NIRUWM_SCRATCHPADS",
             "_NIRUWM_SCRATCH_SLOT",
