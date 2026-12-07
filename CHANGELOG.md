@@ -2,6 +2,28 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## Unreleased (p45-sleep)
+
+Version 0.41.0. Only `niructl` changes; it works with the same NIRUBAR,
+NIRULOCK, NIRUNOTIFY and NIRULAUNCHER as 0.40.0 and can ship on its own.
+
+- **Lock before sleep is guarded again at once after an elogind wake.**
+  elogind sends `PrepareForSleep(false)` before it ends the sleep and turns
+  down new sleep inhibitors for a moment. The session daemon took that for
+  "logind unavailable", reconnected 5 seconds later and logged it, so a
+  suspend within those seconds after a wake went ahead without the lock
+  (seen on a Void guest: about 5 s after most wakes). It now asks again
+  every 100 ms on the same connection, quietly, for up to 10 s; the
+  inhibitor is back within about 0.1 s. systemd-logind was not affected.
+- Tests: `tests/sleep-lock.sh` covers elogind's refusal after the wake;
+  `tests/vm-sleep/vm-sleep.sh` puts real Debian 13 (systemd-logind) and Void
+  (elogind) guests in QEMU/KVM to sleep (S3 and hibernation) with
+  niruwm-session in Xorg and checks from the kernel log that the lock is
+  ready before the kernel suspends, that the inhibitor comes back after the
+  wake, that a failing locker gives the critical notice, and reports that
+  Void's `zzz` bypasses elogind (no lock before it). Runs on a KVM host
+  without root; see the script's header.
+
 ## 0.40.0 (2026-12-07)
 
 Bundles NIRUBAR 0.37.0.
