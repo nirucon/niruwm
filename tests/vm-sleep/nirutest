@@ -1,0 +1,144 @@
+#!/bin/sh
+# Guest side of tests/vm-sleep: run as root on the serial console by the
+# host driver (run.py). Every result line starts with "NIRUTEST-".
+#
+#   nirutest ready [SECONDS]   wait for the X session and NIRU's inhibitor
+#   nirutest arm N             start the watchers for sleep cycle N
+#   nirutest report N KIND     after the wake: lock before sleep? inhibitor back?
+#   nirutest unlock            end the lock (kills NIRULOCK; test only)
+#   nirutest lockfail on|off   make the locker fail
+#   nirutest notices           the notifications seen on the session bus
+set -u
+U=nt
+export DISPLAY=:0 XAUTHORITY=/home/$U/.Xauthority
+RUN=/run/nirutest
+mkdir -p "$RUN"
+say() { printf 'NIRUTEST-%s\n' "$*"; }
+kmsg() { printf 'NIRUTEST %s\n' "$*" > /dev/kmsg; }
+
+# NIRU's delay inhibitors for sleep, from logind/elogind itself.
+inhibitors() {
+  dbus-send --system --print-reply --dest=org.freedesktop.login1 /org/freedesktop/login1 \
+    org.freedesktop.login1.Manager.ListInhibitors 2>/dev/null |
+    tr -d '\n' | sed 's/struct {/\n/g' | grep '"sleep"' | grep '"NIRU"' | grep -c '"delay"'
+}
+
+wm_pid() { pgrep -u "$U" -x niruwm | head -n1; }
+
+# The lock window, as NIRUX reads it: named by the marker and viewable (a
+# killed NIRULOCK leaves the marker behind on a destroyed window).
+lock_window() {
+  w=$(xprop -root _NIRU_LOCK_READY 2>/dev/null | sed -n 's/.*window id # \(0x[0-9a-f]*\).*/\1/p')
+  [ -n "$w" ] && xwininfo -id "$w" 2>/dev/null | grep -q 'Map State: IsViewable' && echo "$w"
+}
+
+case "${1:-}" in
+  ready)
+    limit=${2:-120}; i=0
+    while :; do
+      n=$(inhibitors)
+      if [ -n "$(wm_pid)" ] && [ "${n:-0}" -ge 1 ] && xprop -root _NET_SUPPORTED >/dev/null 2>&1; then
+        say "READY inhibitors=$n wm=$(wm_pid) logind=$(pgrep -x systemd-logind >/dev/null && echo systemd-logind || echo elogind)"
+        exit 0
+      fi
+      i=$((i + 1))
+      if [ "$i" -gt "$limit" ]; then
+        say "FAIL not ready after ${limit}s: wm=$(wm_pid) inhibitors=${n:-?}"
+        tail -n 30 /home/$U/.local/state/niruwm/session.log 2>/dev/null
+        tail -n 20 /home/$U/.xorg-start.log 2>/dev/null
+        exit 1
+      fi
+      sleep 1
+    done ;;
+  arm)
+    N=$2
+    if [ ! -e "$RUN/spy.pid" ] || ! kill -0 "$(cat "$RUN/spy.pid")" 2>/dev/null; then
+      # Event driven: xprop -spy prints each change of the readiness marker;
+      # the line goes to the kernel log so it is ordered against PM: lines.
+      ( xprop -root -spy _NIRU_LOCK_READY 2>&1 | while IFS= read -r line; do
+          w=$(printf '%s\n' "$line" | sed -n 's/.*window id # \(0x[0-9a-f]*\).*/\1/p')
+          if [ -n "$w" ] && [ "$w" != 0x0 ]; then
+            kmsg "lock-ready $w"
+            st=$(xwininfo -id "$w" 2>/dev/null | sed -n 's/.*Map State: //p')
+            kmsg "lock-window $w map=$st"
+          else
+            kmsg "lock-gone"
+          fi
+        done ) >/dev/null 2>&1 &
+      echo $! > "$RUN/spy.pid"
+    fi
+    if [ ! -e "$RUN/mon.pid" ] || ! kill -0 "$(cat "$RUN/mon.pid")" 2>/dev/null; then
+      bus=$(tr '\0' '\n' < "/proc/$(wm_pid)/environ" | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p')
+      : > /tmp/nirutest-notify.log; chown "$U" /tmp/nirutest-notify.log
+      setpriv --reuid "$U" --regid "$U" --init-groups env DBUS_SESSION_BUS_ADDRESS="$bus" \
+        dbus-monitor "interface='org.freedesktop.Notifications',member='Notify'" \
+        >> /tmp/nirutest-notify.log 2>&1 &
+      echo $! > "$RUN/mon.pid"
+    fi
+    # NIRU's inhibitor: when it goes (the lock is ready) and when it is
+    # held again after the wake, in the kernel log as well.
+    [ ! -e "$RUN/inh.pid" ] || kill "$(cat "$RUN/inh.pid")" 2>/dev/null
+    ( was=1
+      while :; do
+        now=$(inhibitors)
+        if [ "$was" -ge 1 ] && [ "$now" -lt 1 ]; then kmsg "inhibitor-released"; fi
+        if [ "$was" -lt 1 ] && [ "$now" -ge 1 ]; then kmsg "inhibitor-back"; exit 0; fi
+        was=$now
+        sleep 0.05
+      done ) >/dev/null 2>&1 &
+    echo $! > "$RUN/inh.pid"
+    sleep 0.5
+    kmsg "cycle $N start"
+    say "ARMED $N" ;;
+  report)
+    N=$2; KIND=${3:-suspend}
+    case "$KIND" in
+      suspend) entry='PM: suspend entry' ;;
+      hibernate) entry='PM: hibernation: hibernation entry' ;;
+      *) entry=$KIND ;;
+    esac
+    # The kernel log from this cycle on (seconds since boot, one clock).
+    dmesg | sed -n "/NIRUTEST cycle $N start/,\$p" > "$RUN/cycle-$N.log"
+    t_of() { grep -m1 -F "$1" "$RUN/cycle-$N.log" | sed -n 's/^\[ *\([0-9.]*\)\].*/\1/p'; }
+    t_ready=$(t_of 'NIRUTEST lock-ready')
+    t_entry=$(t_of "$entry")
+    t_exit=$(t_of 'PM: suspend exit')
+    [ -n "$t_exit" ] || t_exit=$(t_of 'PM: hibernation: hibernation exit')
+    map=$(grep -m1 'NIRUTEST lock-window' "$RUN/cycle-$N.log" | sed -n 's/.*map=//p')
+    i=0
+    while ! grep -q 'NIRUTEST inhibitor-back' "$RUN/cycle-$N.log" && [ "$i" -lt 30 ]; do
+      i=$((i + 1)); sleep 0.1
+      dmesg | sed -n "/NIRUTEST cycle $N start/,\$p" > "$RUN/cycle-$N.log"
+    done
+    t_back=$(t_of 'NIRUTEST inhibitor-back')
+    grep -q 'NIRUTEST inhibitor-released' "$RUN/cycle-$N.log" || say "NEVER-RELEASED"
+    t_lock=$(t_of 'NIRUTEST niructl-lock-exit')
+    lock_rc=$(grep -m1 'NIRUTEST niructl-lock-exit' "$RUN/cycle-$N.log" | sed -n 's/.*lock-exit //p')
+    t_released=$(t_of 'NIRUTEST inhibitor-released')
+    if [ -n "$t_back" ] && [ -n "$t_exit" ]; then
+      awk -v b="$t_back" -v e="$t_exit" 'BEGIN { printf "NIRUTEST-REINHIBIT %d ms after the wake\n", (b - e) * 1000 }'
+    fi
+    say "TIMES cycle=$N kind=$KIND lock_ready=${t_ready:-none} lock_exit=${t_lock:-none} lock_rc=${lock_rc:-none} released=${t_released:-none} sleep_entry=${t_entry:-none} wake=${t_exit:-none} map=${map:-none}"
+    if [ -n "$t_lock" ] && [ -n "$t_entry" ]; then
+      awk -v r="$t_lock" -v e="$t_entry" 'BEGIN { printf "NIRUTEST-MARGIN %d ms between the lock command and sleep entry\n", (e - r) * 1000 }'
+    fi
+    grep -E 'NIRUTEST|PM: |Delay lock|inhibitor|elogind|systemd-logind' "$RUN/cycle-$N.log" | head -n 40 | sed 's/^/  dmesg: /'
+    i=0
+    while [ "$(inhibitors)" -lt 1 ] && [ "$i" -lt 30 ]; do i=$((i + 1)); sleep 0.5; done
+    say "INHIBITOR-AFTER-WAKE count=$(inhibitors) waited_ms=$((i * 500))"
+    say "LOCKED-NOW window=$(lock_window)"
+    grep -E 'sleep|lock|suspend|inhibitor|logind' /home/$U/.local/state/niruwm/session.log 2>/dev/null | tail -n 12 | sed 's/^/  session.log: /'
+    ;;
+  unlock)
+    pkill -KILL -x nirulock.real 2>/dev/null; pkill -KILL -x nirulock 2>/dev/null
+    i=0
+    while [ -n "$(lock_window)" ] && [ "$i" -lt 50 ]; do i=$((i + 1)); sleep 0.1; done
+    say "UNLOCKED window=$(lock_window)" ;;
+  lockfail)
+    if [ "$2" = on ]; then : > /run/nirutest-lockfail; else rm -f /run/nirutest-lockfail; fi
+    say "LOCKFAIL $2" ;;
+  notices)
+    grep -A12 'member=Notify' /tmp/nirutest-notify.log | grep -E 'string "|byte' | sed 's/^/  notify: /' | tail -n 40
+    say "NOTICES done" ;;
+  *) sed -n '2,12p' "$0"; exit 2 ;;
+esac

@@ -295,6 +295,9 @@ pub(crate) struct Wm {
     /// The presenting state names a process to watch: only then does the
     /// event loop look at the state file once a second.
     pub(crate) present_watching: bool,
+    /// The lock window `_NIRU_LOCK_READY` names, followed through root
+    /// PropertyNotify; `None` until the first look (see `lock_marker_*`).
+    pub(crate) lock_marker: Option<Option<Window>>,
     /// Parents that unmapped themselves rather than being hidden by the WM.
     pub(crate) withdrawn: HashSet<Window>,
     /// Unmanaged windows this manager kept off the screen although their
@@ -560,6 +563,7 @@ impl Wm {
             "_NIRUWM_BAR_STATE",
             "_NIRUWM_QUIT",
             nirux_ipc::prop::WM_LOCK.name,
+            nirux_ipc::prop::LOCK_READY.name,
             "_NIRUWM_MONITORS",
             "_NIRUWM_SCRATCHPADS",
             "_NIRUWM_SCRATCH_SLOT",
@@ -614,6 +618,7 @@ impl Wm {
             present_checked: std::time::Instant::now(),
             present_off_for: None,
             present_watching: false,
+            lock_marker: None,
             withdrawn: HashSet::new(),
             dismissed: HashSet::new(),
             tray_pending: HashMap::new(),

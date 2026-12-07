@@ -6,6 +6,9 @@ inhibitor) and emits PrepareForSleep. Commands on stdin, one per line:
   sleep   emit PrepareForSleep(true), wait until every inhibitor taken so far
           is closed (or 10 s), print "released MS" (milliseconds), then emit
           PrepareForSleep(false)
+  sleep-elogind MS
+          the same, but like elogind: Inhibit for sleep is refused with
+          OperationInProgress for MS milliseconds after PrepareForSleep(false)
   quit
 Every Inhibit call is printed as "inhibit WHAT|WHO|WHY|MODE".
 """
@@ -30,6 +33,7 @@ XML = """
 PATH = "/org/freedesktop/login1"
 IFACE = "org.freedesktop.login1.Manager"
 held = []  # read ends of inhibitor pipes still open on the client side
+busy_until = 0.0  # Inhibit refused until then (elogind after a wake-up)
 
 
 def say(text):
@@ -39,6 +43,11 @@ def say(text):
 def on_call(conn, sender, path, iface, method, params, invocation):
     if method != "Inhibit":
         invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
+        return
+    if time.monotonic() < busy_until:
+        say("refused " + "|".join(params.unpack()))
+        invocation.return_dbus_error("org.freedesktop.login1.OperationInProgress",
+                                     "The operation inhibition has been requested for is already running")
         return
     say("inhibit " + "|".join(params.unpack()))
     r, w = os.pipe()
@@ -95,10 +104,14 @@ def on_stdin(channel, condition):
     if not line or line.strip() == "quit":
         loop.quit()
         return False
-    if line.strip() == "sleep":
+    words = line.split()
+    if words and words[0] in ("sleep", "sleep-elogind"):
+        global busy_until
         emit(True)
         ms = wait_released()
         say("released %s" % ("never" if ms is None else ms))
+        if words[0] == "sleep-elogind":
+            busy_until = time.monotonic() + int(words[1]) / 1000
         emit(False)
     return True
 

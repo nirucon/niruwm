@@ -5640,3 +5640,95 @@ fn session_dump_and_handoff_placements_put_windows_back() {
     quit_wm(&c, root, &mut wm);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+#[ignore = "requires isolated X server"]
+fn a_killed_lockers_ready_marker_is_cleared() {
+    let dir = std::env::temp_dir().join(format!("niruwm-lock-marker-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let _wm = Process(
+        Command::new(env!("CARGO_BIN_EXE_niruwm"))
+            .env("XDG_CONFIG_HOME", &dir)
+            .env("PATH", "/nonexistent")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let (c, s) = x11rb::connect(None).unwrap();
+    let root = c.setup().roots[s].root;
+    wait(|| !values(&c, root, "_NET_NUMBER_OF_DESKTOPS").is_empty());
+    let ready = atom(&c, "_NIRU_LOCK_READY");
+
+    // A stand-in NIRULOCK on its own connection: an override-redirect child
+    // of the root, mapped, then named by the marker, as NIRULOCK does.
+    let locker = |c: &RustConnection| {
+        let w = c.generate_id().unwrap();
+        c.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            w,
+            root,
+            0,
+            0,
+            64,
+            64,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            x11rb::COPY_FROM_PARENT,
+            &CreateWindowAux::new().override_redirect(1),
+        )
+        .unwrap();
+        c.map_window(w).unwrap();
+        c.change_property32(PropMode::REPLACE, root, ready, AtomEnum::WINDOW, &[w])
+            .unwrap();
+        c.sync().unwrap();
+        w
+    };
+
+    // An unrelated window going away leaves a live lock's marker alone.
+    let (lc, _) = x11rb::connect(None).unwrap();
+    let lock = locker(&lc);
+    let (other, _) = x11rb::connect(None).unwrap();
+    let w = other.generate_id().unwrap();
+    other
+        .create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            w,
+            root,
+            0,
+            0,
+            8,
+            8,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            x11rb::COPY_FROM_PARENT,
+            &CreateWindowAux::new().override_redirect(1),
+        )
+        .unwrap();
+    other.sync().unwrap();
+    drop(other);
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(values(&c, root, "_NIRU_LOCK_READY"), vec![lock]);
+
+    // The locker dies (its connection closes, as with SIGKILL): the X
+    // server destroys the window but not the root property. The manager
+    // removes the stale marker within 100 ms.
+    drop(lc);
+    let end = Instant::now() + Duration::from_millis(100);
+    while !values(&c, root, "_NIRU_LOCK_READY").is_empty() {
+        assert!(
+            Instant::now() < end,
+            "the marker still names the destroyed lock window after 100 ms"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    // A new lock is published and kept as before.
+    let (lc2, _) = x11rb::connect(None).unwrap();
+    let lock2 = locker(&lc2);
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(values(&c, root, "_NIRU_LOCK_READY"), vec![lock2]);
+    drop(lc2);
+    wait(|| values(&c, root, "_NIRU_LOCK_READY").is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

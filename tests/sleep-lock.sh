@@ -89,10 +89,29 @@ until [ "$(grep -c '^inhibit' "$T/logind.out")" -ge 2 ]; do
 done
 echo 'PASS: a new inhibitor is held after the wake-up'
 
+# elogind answers PrepareForSleep(false) before it ends the sleep and
+# refuses sleep inhibitors for a moment (seen on Void in a VM, tests/vm-sleep):
+# the daemon asks again on the same connection, well before its 5 s
+# reconnect, and says nothing about logind being unavailable.
+echo 'sleep-elogind 1500' >&9
+i=0
+until [ "$(grep -c '^released' "$T/logind.out")" -ge 2 ]; do
+  i=$((i + 1)); [ "$i" -gt 100 ] && fail 'the inhibitor was not released (elogind case)'
+  sleep 0.1
+done
+i=0
+until [ "$(grep -c '^inhibit' "$T/logind.out")" -ge 3 ]; do
+  i=$((i + 1)); [ "$i" -gt 35 ] && fail 'no new inhibitor within 3.5 s while elogind refused it for 1.5 s'
+  sleep 0.1
+done
+grep -q '^refused' "$T/logind.out" || fail 'the stand-in logind never refused (test broken)'
+! grep -q 'provider unavailable' "$T/daemon.log" || fail 'a refused inhibitor after the wake was reported as logind unavailable'
+echo "PASS: elogind's refusal right after the wake: the inhibitor is held again after $((i * 100)) ms"
+
 : > "$T/lock-fails"
 echo sleep >&9
 i=0
-until [ "$(grep -c '^released' "$T/logind.out")" -ge 2 ]; do
+until [ "$(grep -c '^released' "$T/logind.out")" -ge 3 ]; do
   i=$((i + 1)); [ "$i" -gt 150 ] && fail 'the inhibitor was not released after a failed lock'
   sleep 0.1
 done

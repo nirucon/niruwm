@@ -702,9 +702,18 @@ struct SleepLock {
     backoff: Duration,
     said_unavailable: bool,
     locking: Option<std::thread::JoinHandle<()>>,
+    /// Asking logind again for the inhibitor on the same connection, while
+    /// it still says the sleep is in progress (see `take_inhibitor`).
+    retake_at: Option<Instant>,
+    retake_until: Option<Instant>,
 }
 
 const LOGIND: &str = "org.freedesktop.login1";
+const OPERATION_IN_PROGRESS: &str = "org.freedesktop.login1.OperationInProgress";
+/// How often, and for how long, to ask again for the inhibitor while logind
+/// still reports the sleep operation as running after the wake-up.
+const RETAKE_STEP: Duration = Duration::from_millis(100);
+const RETAKE_LIMIT: Duration = Duration::from_secs(10);
 const LOGIND_PATH: &str = "/org/freedesktop/login1";
 const LOGIND_MANAGER: &str = "org.freedesktop.login1.Manager";
 
@@ -721,6 +730,8 @@ impl SleepLock {
             backoff: Duration::from_secs(5),
             said_unavailable: false,
             locking: None,
+            retake_at: None,
+            retake_until: None,
         };
         s.connect();
         Some(s)
@@ -783,6 +794,8 @@ impl SleepLock {
             Ok(mut reply) => match reply.take_fd(0) {
                 Some(fd) => {
                     self.inhibitor = Some(fd);
+                    self.retake_at = None;
+                    self.retake_until = None;
                     true
                 }
                 None => {
@@ -790,10 +803,35 @@ impl SleepLock {
                     false
                 }
             },
+            Err(e) if e.name() == Some(OPERATION_IN_PROGRESS) => {
+                // elogind sends PrepareForSleep(false) before it ends the
+                // sleep operation and refuses new sleep inhibitors until then
+                // (systemd-logind ends it first). Ask again shortly on the
+                // same connection, so the next sleep is guarded again within
+                // a moment instead of after a reconnect five seconds later.
+                let now = Instant::now();
+                let until = *self.retake_until.get_or_insert(now + RETAKE_LIMIT);
+                if now < until {
+                    self.retake_at = Some(now + RETAKE_STEP);
+                } else {
+                    self.retake_at = None;
+                    self.retake_until = None;
+                    self.unavailable(&format!("Inhibit: {e}"));
+                }
+                false
+            }
             Err(e) => {
                 self.unavailable(&format!("Inhibit: {e}"));
                 false
             }
+        }
+    }
+
+    /// Ask again for the inhibitor that logind refused right after a wake.
+    fn retake(&mut self) {
+        self.retake_at = None;
+        if self.inhibitor.is_none() && self.bus.is_some() {
+            self.take_inhibitor();
         }
     }
 
@@ -802,7 +840,10 @@ impl SleepLock {
     }
 
     fn deadline(&self) -> Option<Instant> {
-        self.retry_at
+        match (self.retry_at, self.retake_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     fn has_pending(&self) -> bool {
@@ -843,6 +884,8 @@ impl SleepLock {
     /// on by closing the inhibitor. On its own thread, so the other parts
     /// keep running; the thread owns the inhibitor until the lock is up.
     fn before_sleep(&mut self) {
+        self.retake_at = None;
+        self.retake_until = None;
         let inhibitor = self.inhibitor.take();
         if let Some(previous) = self.locking.take() {
             let _ = previous.join();
@@ -899,6 +942,8 @@ impl SleepLock {
             "holding the logind delay inhibitor (NIRU, Lock before suspend)".into()
         } else if self.locking.as_ref().is_some_and(|h| !h.is_finished()) {
             "locking before sleep".into()
+        } else if self.retake_at.is_some() {
+            "taking the inhibitor again after the wake-up".into()
         } else {
             "logind not reachable; trying again".into()
         }
@@ -1622,6 +1667,8 @@ impl Daemon {
         if let Some(s) = self.sleep_lock.as_mut() {
             if s.retry_at.is_some_and(|at| now >= at) {
                 s.connect();
+            } else if s.retake_at.is_some_and(|at| now >= at) {
+                s.retake();
             }
         }
         if self.retry_parts_at.is_some_and(|at| now >= at) {
