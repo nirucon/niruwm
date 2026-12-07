@@ -265,6 +265,10 @@ charge_limit = 80
 # suspend. NIRUX applies a change at the next update, or now with
 # `nirux hibernate apply`.
 # hibernate_after_minutes = 120
+# Frugal mode on battery: the bar's title stops scrolling, the screensaver
+# and lock screen stay still, and the compositor stops; all of it returns on
+# AC. `niructl frugal` shows the state. On by default on a laptop.
+# frugal = true
 
 # ── Monitors ────────────────────────────────────────────────────────────────
 # Automatic by default: every connected screen gets its own ten workspaces,

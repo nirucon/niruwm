@@ -1,0 +1,10 @@
+[package]
+name = "nirudbus"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT"
+description = "A small synchronous D-Bus client for the NIRU suite: one Unix socket, no runtime, no threads"
+
+[dependencies]
+libc = "0.2"

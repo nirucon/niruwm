@@ -808,6 +808,10 @@ pub struct BatteryConfig {
     /// With NIRUSLEEP on (`nirux hibernate on`): minutes of sleep before the
     /// machine saves to disk and switches off; 0 keeps plain suspend.
     pub hibernate_after_minutes: u32,
+    /// Frugal mode on battery (NIRUWM 0.40): no title scroll in the bar, a
+    /// still screensaver and lock scene, and the compositor off; on AC all
+    /// of it returns. `niructl session` switches it with the power source.
+    pub frugal: bool,
 }
 
 impl Default for BatteryConfig {
@@ -818,6 +822,7 @@ impl Default for BatteryConfig {
             profile_on_battery: "power-saver".into(),
             profile_on_ac: "balanced".into(),
             hibernate_after_minutes: 120,
+            frugal: true,
         }
     }
 }

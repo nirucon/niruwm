@@ -358,7 +358,7 @@ fn alive(pid: u32) -> bool {
 }
 
 /// Stop picom processes: TERM, then KILL after three seconds.
-fn stop_picoms(pids: &[u32]) -> bool {
+pub fn stop_picoms(pids: &[u32]) -> bool {
     for &pid in pids {
         unsafe {
             libc::kill(pid as libc::pid_t, libc::SIGTERM);
@@ -380,7 +380,7 @@ fn stop_picoms(pids: &[u32]) -> bool {
 }
 
 /// Start picom again with the command line it had.
-fn start_picom(argv: &[String], display: &str) -> std::result::Result<(), String> {
+pub fn start_picom(argv: &[String], display: &str) -> std::result::Result<(), String> {
     use std::os::unix::process::CommandExt;
     let mut child = std::process::Command::new(&argv[0])
         .args(&argv[1..])

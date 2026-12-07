@@ -1,12 +1,18 @@
 [package]
 name = "niruwm"
-version = "0.39.1"
+version = "0.40.0"
 edition = "2021"
 rust-version = "1.75"
 license = "MIT"
 description = "Minimal NIRU X11 desktop component"
 
+[workspace]
+# nirudbus is the suite's small synchronous D-Bus client; NIRULAUNCHER uses
+# it from this repository by git.
+members = [".", "nirudbus"]
+
 [dependencies]
+nirudbus = { path = "nirudbus", version = "0.1" }
 x11rb = { version = "0.13", features = ["dpms", "randr", "render", "res", "screensaver", "xfixes", "xinput"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"

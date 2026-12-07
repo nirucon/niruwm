@@ -196,9 +196,10 @@ one of them in place (comments and unrelated keys are preserved); the running
 waits for the verified `_NIRU_LOCK_READY` contract, keeps the lock screen
 visible for three seconds, verifies that the same lock window is still there
 and only then requests suspend through the login1 API. Repeated presses are
-coalesced, and unlocking during the delay cancels the request. The existing
-lid/sleep inhibitor path in the session keeps its own lock-before-sleep
-behaviour (`niructl lock --reason suspend`). Every lock tells NIRULOCK why it
+coalesced, and unlocking during the delay cancels the request. Any other
+sleep (the lid, a menu, `loginctl suspend`) is held back by the session
+daemon's logind delay inhibitor until the screen is locked
+(`niructl lock --reason suspend`; see [Session daemon](#session-daemon)). Every lock tells NIRULOCK why it
 was started (`NIRULOCK_REASON`: `manual` for `Super+Escape`, `idle` for
 NIRUIDLE, `suspend` before sleep, `script` for `niructl lock --silent` or a
 non-interactive `niructl lock`), and NIRULOCK's pause music plays only for a
@@ -223,6 +224,42 @@ For a TTY login, run `startx "$HOME/.local/bin/niruwm-session"` (or plain
 Startup errors and WM errors are recorded in
 `${XDG_STATE_HOME:-$HOME/.local/state}/niruwm/session.log`.
 
+### Session daemon
+
+One small process, `niructl session`, does the session's background work
+(NIRUWM 0.40.0 and later). Before, these were five helpers: the night light,
+the power profile, the display and the place watchers, and a `dbus-monitor`
+pipeline that locked before sleep. It runs one thread and sleeps until
+something happens: kernel uevents (screens, power supply), route changes
+(places), RandR, edits to `config.toml` (inotify), timers, and logind's
+`PrepareForSleep`. Measured idle on a laptop fixture: 0.03 wakeups a
+second and 3 MB of memory in one process, where the five helpers took 1
+wakeup a second and 26 MB in 9 processes.
+
+- **Lock before sleep.** It holds a logind delay inhibitor (`systemd-inhibit
+  --list` shows `NIRU ... Lock before suspend delay`). Before any sleep it
+  writes the autostart snapshot, runs `niructl lock --reason suspend`, and
+  lets the sleep go only when the lock is ready. A failed lock is written to
+  the session log and shown as a critical notification, and the sleep is not
+  held up. It works the same with systemd-logind and with elogind (Void).
+  `START_SLEEP_LOCK=0` in `session.conf` turns this part off.
+- **Night light, power profile, display profiles, places, frugal mode**: as
+  described in their sections.
+
+`niructl session status` shows each part (`running`, `off` with why, or
+`busy` when another process already does it), also written to
+`$XDG_RUNTIME_DIR/niruwm/session-<display>.status`. `niructl session run
+--only nightlight,power` runs some parts; `--no-sleep-lock` leaves out the
+inhibitor. The session starts it, stops it at logout, and starts it again
+after a restart in place when the program changed; an older session's
+separate watchers are stopped then.
+
+The old commands still work and now run the same code for one part:
+`niructl nightlight watch`, `powerprofile watch`, `display watch` and
+`place watch`. Each part has the lock file it had before, so a part already
+run by the session daemon is not run twice (the command says so and the
+session daemon tries again a minute later when it is the one left out).
+
 ### Programs that start with the session
 
 At login `niructl autostart` starts the `[[autostart.apps]]` of `config.toml`
@@ -237,7 +274,7 @@ start after that list. The
 system entries in `/etc/xdg/autostart` are not run: the session starts its own
 helpers.
 
-When the machine is about to sleep, `niruwm-session` runs `niructl autostart
+When the machine is about to sleep, the session daemon runs `niructl autostart
 snapshot`, which writes down which of these programs run
 (`$XDG_RUNTIME_DIR/niruwm-autostart-<display>.before-sleep`). After the
 wake-up `nirux resume-check` runs `niructl autostart revive`: a program on that
@@ -615,8 +652,8 @@ on_enter = ["nirureminder --watch"]
 on_leave = ["pkill -f teams"]
 ```
 
-`niruwm-session` starts `niructl place watch`, which waits for route changes
-from the kernel (nothing is polled) and acts when the place changes: on
+The session daemon (`niructl session`; `niructl place watch` does the same
+alone) waits for route changes from the kernel (nothing is polled) and acts when the place changes: on
 arrival it turns DND on or off, applies the display profile, switches the
 sound output and runs `on_enter`; on leaving it runs `on_leave` and puts DND
 back as it was. A login counts as arriving. When no saved place matches, the
@@ -657,10 +694,11 @@ requires verified screen-lock readiness.
 The power profile follows the power source on laptops (`[battery]
 auto_profile = true`, the default): `profile_on_battery` (`power-saver`) on
 battery, `profile_on_ac` (`balanced`) on AC; `keep` or `""` leaves it alone.
-The session starts `niructl powerprofile watch` when the computer has a
-battery of its own (a wireless mouse's does not count) and
-power-profiles-daemon is installed; it applies the profile at login and on
-every plug or unplug (kernel uevents, and a look every 5 seconds).
+The session daemon (`niructl session`; `niructl powerprofile watch` does the
+same alone) does this when the computer has a battery of its own (a wireless
+mouse's does not count) and power-profiles-daemon is installed; it applies the
+profile at login and on every plug or unplug (kernel uevents, and a safety
+look once a minute).
 `niructl powerprofile set` and `next` hold until the next plug or unplug;
 `niructl powerprofile auto` applies the source's profile at once. Studio
 mode wins: nothing changes while it is on, and when it turns off it gives the
@@ -668,10 +706,30 @@ profile of the power source at that moment (or, with a profile set by hand,
 the one it found). `niructl powerprofile status` shows `auto`, `auto_target`
 and `hold`.
 
+### Frugal mode
+
+On battery the session goes easy on it (`[battery] frugal = true`, the
+default; it only applies to a computer with a battery of its own):
+
+- the bar's media title stops scrolling (NIRUBAR 0.37.0 and later);
+- the screensaver shows the still `dark` scene, and the lock screen a still
+  scene (NIRUSCREENSAVER and NIRULOCK, next releases);
+- the compositor (picom) stops.
+
+When AC comes back everything returns, picom with the command line it had.
+Studio mode wins: while it is on, picom is left to it. The session daemon
+sets the root window property `_NIRUX_FRUGAL` (`"1"`) while it is on, which
+the bar, screensaver and lock screen read; older versions of them simply
+ignore it. `niructl frugal` shows whether it is on and why. Set `frugal =
+false` under `[battery]` to keep everything as it is on battery.
+
 ## Night light
 
-`[nightlight] mode` picks the schedule; `niructl nightlight watch` (started by
-the session) runs it and is the only scheduled caller of gammastep.
+`[nightlight] mode` picks the schedule; the session daemon (`niructl
+session`; `niructl nightlight watch` does the same alone) runs it and is the
+only scheduled caller of gammastep. It sleeps until the next change is due
+(a step every 30 seconds during a glide, otherwise up to an hour) and wakes
+for an edit of `config.toml`, a clock change and a resume.
 
 - `gradual` (default since 0.30.0): the evening starts at the local sunset,
   never before `not_before` (19:00), fades in from the day over 15 minutes to
@@ -694,8 +752,8 @@ night starts or ends; `on` is `temperature`, except in gradual mode during
 the night, where it is the schedule's value at that moment (at most
 `start_temperature`), so switching back on continues the glide instead of
 jumping to the deepest value. In gradual mode toggle switches off whenever the
-screen is warmer than the day. The watcher checks
-`config.toml` every 5 seconds and applies an edit at once, including a switch
+screen is warmer than the day. The watcher sees an edit of
+`config.toml` at once (inotify) and applies it, including a switch
 between `manual` and a schedule; a file with an error keeps the last good
 settings and says so in the session log. `niructl nightlight status` shows the
 mode, and for gradual the night's start (with the sunset), deepest time,
