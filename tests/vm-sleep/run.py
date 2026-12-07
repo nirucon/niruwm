@@ -14,7 +14,9 @@ elogind, lets the guest's RTC alarm wake it, and checks the kernel log:
 2. NIRU's delay inhibitor is held again within 2 s of the wake;
 3. a second suspend does the same, and so does Manager.Suspend over D-Bus;
 4. a failing locker gives the critical notice and does not hold the sleep;
-5. (Void) zzz, which bypasses elogind, is reported;
+5. (Void) zzz, which bypasses elogind, is reported; with NIRUX's
+   /etc/zzz.d/suspend hook (NIRUTEST_ZZZ_HOOK=FILE) zzz and zzz -Z must lock
+   first like the rest;
 6. hibernation (swap disk, resume=) locks first and resumes.
 
 Exit 0 when every check passes. Screenshots after each wake and the logs
@@ -45,6 +47,8 @@ results = []
 # systemd 257 moved suspend out of loginctl; elogind keeps it there.
 CTL = "systemctl" if distro == "debian" else "loginctl"
 SUSPEND, HIBERNATE = f"{CTL} suspend", f"{CTL} hibernate"
+# NIRUX's zzz hook (nirux: zzz_lock_hook), installed in a Void guest when set.
+ZZZ_HOOK = os.environ.get("NIRUTEST_ZZZ_HOOK", "")
 
 
 def check(ok, what):
@@ -197,6 +201,10 @@ def boot():
     import base64
     helper = base64.encodebytes(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "nirutest"), "rb").read()).decode()
     ser.run("base64 -d > /usr/local/sbin/nirutest <<'NIRUTEST_EOF'\n" + helper + "NIRUTEST_EOF\nchmod 755 /usr/local/sbin/nirutest")
+    if ZZZ_HOOK and distro == "void":
+        hook = base64.encodebytes(open(ZZZ_HOOK, "rb").read()).decode()
+        ser.run("mkdir -p /etc/zzz.d/suspend && base64 -d > /etc/zzz.d/suspend/50-nirux-lock <<'NIRUTEST_EOF'\n"
+                + hook + "NIRUTEST_EOF\nchmod 755 /etc/zzz.d/suspend/50-nirux-lock")
     return ser, qmp
 
 
@@ -271,6 +279,35 @@ def judge_reinhibit(n, out):
           f"cycle {n}: the inhibitor is held again {ms} ms after the wake (limit 2000 ms)")
 
 
+def hibernate_cycle(ser, qmp, n, how, what=None):
+    """Hibernate with HOW, start the machine again, judge the lock."""
+    ser.run(f"nirutest arm {n}")
+    t0 = time.time()
+    ser.s.sendall((how + "\n").encode())
+    while qemu_alive():
+        if time.time() - t0 > 120:
+            check(False, f"hibernate ({how}): QEMU did not power off within 120 s")
+            return None, None
+        time.sleep(0.2)
+    print(f"  hibernate ({how}): powered off after {time.time() - t0:.1f} s", flush=True)
+    subprocess.run(qemu_cmd(), check=True)
+    ser, qmp = Serial(), Qmp()
+    time.sleep(5)
+    for _ in range(60):
+        ser.s.sendall(b"\n")
+        try:
+            ser.wait(r"nirutest# |NIRUTEST-RC|\$ ", 2)
+            break
+        except TimeoutError:
+            pass
+    qmp.cmd("screendump", filename=os.path.join(work, f"{distro}-hibernate{n}-after-resume.png"), format="png")
+    rc, out = ser.run(f"nirutest report {n} hibernate", 60)
+    # The kernel clock restarts with the resumed image, so the time to the
+    # new inhibitor is not measured here; it must be held again.
+    judge_locked(n, what or how, out, reinhibit=False)
+    return ser, qmp
+
+
 def main():
     for f in ("root.img", "vmlinuz", "initrd"):
         if not os.path.exists(os.path.join(imgdir, f)):
@@ -328,8 +365,12 @@ def main():
         n += 1
         if distro == "void":
             # zzz writes /sys/power/state itself; elogind sends no PrepareForSleep.
+            # With NIRUX's /etc/zzz.d/suspend hook (NIRUTEST_ZZZ_HOOK) it must
+            # lock first; without it the result is only reported.
             r = sleep_cycle(ser, qmp, n, "zzz")
-            if r:
+            if r and ZZZ_HOOK:
+                judge_locked(n, "zzz with the NIRUX hook", r[1])
+            elif r:
                 out = r[1]
                 done, entry = field(out, "lock_exit"), field(out, "sleep_entry")
                 locked = done not in (None, "none") and entry not in (None, "none") and float(done) < float(entry)
@@ -345,32 +386,10 @@ def main():
             ser.run(f"mkswap -q {SWAPDEV} && swapon {SWAPDEV} && "
                     f"lsblk -dno MAJ:MIN $(readlink -f {SWAPDEV}) | tr -d ' ' > /sys/power/resume && "
                     "cat /sys/power/resume /sys/power/disk")
-            ser.run(f"nirutest arm {n}")
-            t0 = time.time()
-            ser.s.sendall((HIBERNATE + "\n").encode())
-            while qemu_alive():
-                if time.time() - t0 > 120:
-                    check(False, "hibernate: QEMU did not power off within 120 s")
-                    return
-                time.sleep(0.2)
-            print(f"  hibernate: powered off after {time.time() - t0:.1f} s", flush=True)
-            ser, qmp = None, None
-            subprocess.run(qemu_cmd(), check=True)
-            ser, qmp = Serial(), Qmp()
-            time.sleep(5)
-            for _ in range(60):
-                ser.s.sendall(b"\n")
-                try:
-                    ser.wait(r"nirutest# |NIRUTEST-RC|\$ ", 2)
-                    break
-                except TimeoutError:
-                    pass
-            rc, out = ser.run("dmesg | grep -c 'PM: hibernation: hibernation exit\\|PM: Image restored\\|Restarting tasks' ; uptime", 30)
-            qmp.cmd("screendump", filename=os.path.join(work, f"{distro}-hibernate-after-resume.png"), format="png")
-            rc, out = ser.run(f"nirutest report {n} hibernate", 60)
-            # The kernel clock restarts with the resumed image, so the time to
-            # the new inhibitor is not measured here; it must be held again.
-            judge_locked(n, HIBERNATE, out, reinhibit=False)
+            ser, qmp = hibernate_cycle(ser, qmp, n, HIBERNATE)
+            if ser and distro == "void" and ZZZ_HOOK:
+                ser.run("nirutest unlock")
+                ser, qmp = hibernate_cycle(ser, qmp, n + 1, "zzz -Z", "zzz -Z with the NIRUX hook")
     finally:
         try:
             ser.run("tail -n 40 /home/nt/.local/state/niruwm/session.log > /dev/null; true", 10)

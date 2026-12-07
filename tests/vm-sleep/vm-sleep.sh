@@ -11,7 +11,9 @@
 # 2 s of the wake; a second suspend does the same; a failing locker gives
 # the critical notice "Lock before suspend failed" and does not hold the
 # sleep up; the same through Manager.Suspend over D-Bus; hibernation locks
-# first and resumes. On Void, `zzz` (which bypasses elogind) is reported.
+# first and resumes. On Void, `zzz` (which bypasses elogind) is reported;
+# NIRUTEST_ZZZ_HOOK=FILE installs NIRUX's /etc/zzz.d/suspend hook (nirux:
+# zzz_lock_hook) and then zzz and zzz -Z must lock first too.
 #
 # Needs: docker (the user in the docker group), qemu-system-x86_64 with KVM,
 # qemu-img, e2fsprogs 1.47.1 or later, python3, curl. No root.
