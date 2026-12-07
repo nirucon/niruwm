@@ -600,9 +600,11 @@ action = "browser"
 
 After the first key NIRUWM takes the keyboard for the next one (the bar
 shows `[chord]`). A key that continues no chord ends it and does nothing;
-after two seconds without a key the chord ends too. A chord whose first key
-is also a single-key binding in the same mode is not used (the log says
-which). Chords are for the normal keys only, not inside a mode. NIRUWM
+after two seconds without a key the chord ends too. A chord of yours that
+starts with a default key replaces that default, and a single key of yours
+replaces default chords that start with it, so a default never shadows
+your keys. A chord that starts with another single-key binding of your own
+is not used (the log says which). Chords are for the normal keys only, not inside a mode. NIRUWM
 releases before 0.41 skip a chord entry with a warning.
 
 ## Event stream: niructl subscribe
