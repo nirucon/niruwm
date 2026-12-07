@@ -7,7 +7,8 @@
 //!
 //! Sleep is noticed without logind: CLOCK_BOOTTIME counts suspended time and
 //! CLOCK_MONOTONIC does not, so their difference only grows across a suspend.
-//! One pair of clock reads per event-loop tick (once a second) is all it costs.
+//! One pair of clock reads per event-loop wake-up is all it costs; a
+//! `TFD_TIMER_CANCEL_ON_SET` timer wakes the loop when the machine resumes.
 //! Without `nirux` in PATH nothing is started and nothing is said.
 
 use std::time::{Duration, Instant};
@@ -53,6 +54,16 @@ impl SessionHooks {
         Self {
             whats_new_at: fresh.then(|| now + WHATS_NEW_DELAY),
             ..Self::default()
+        }
+    }
+
+    /// The next instant a tick has something to start, if any. A wake-up
+    /// from sleep is noticed by the clock-change timer (see
+    /// [`ClockChange`]) or, at the latest, on the event loop's idle tick.
+    pub(crate) fn next_due(&self) -> Option<Instant> {
+        match (self.whats_new_at, self.resume_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
     }
 
@@ -105,6 +116,80 @@ pub(crate) fn suspended_offset() -> Option<Duration> {
     let boot = read(libc::CLOCK_BOOTTIME)?;
     let mono = read(libc::CLOCK_MONOTONIC)?;
     Some(boot.saturating_sub(mono))
+}
+
+/// A file descriptor that becomes readable when the wall clock is set or
+/// the machine resumes from sleep: a `CLOCK_REALTIME` timerfd armed far in
+/// the future with `TFD_TIMER_CANCEL_ON_SET`. The kernel cancels such a timer
+/// (read fails with `ECANCELED`) on every discontinuous change of the wall
+/// clock, and resuming from suspend is one. The event loop sleeps without a
+/// one-second tick, so this is how a resume is noticed at once.
+pub(crate) struct ClockChange {
+    fd: std::os::fd::OwnedFd,
+}
+
+impl ClockChange {
+    pub(crate) fn new() -> Option<Self> {
+        use std::os::fd::FromRawFd;
+        // SAFETY: plain syscall; the result is checked before use.
+        let raw = unsafe {
+            libc::timerfd_create(libc::CLOCK_REALTIME, libc::TFD_NONBLOCK | libc::TFD_CLOEXEC)
+        };
+        if raw < 0 {
+            return None;
+        }
+        // SAFETY: `raw` is a fresh descriptor owned by nothing else.
+        let change = Self {
+            fd: unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) },
+        };
+        change.arm().then_some(change)
+    }
+
+    /// Arm (again) an absolute timer about a century from now.
+    fn arm(&self) -> bool {
+        use std::os::fd::AsRawFd;
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a valid, writable timespec.
+        if unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) } != 0 {
+            return false;
+        }
+        let spec = libc::itimerspec {
+            it_interval: libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            },
+            it_value: libc::timespec {
+                tv_sec: now.tv_sec.saturating_add(100 * 365 * 24 * 3600),
+                tv_nsec: 0,
+            },
+        };
+        // SAFETY: valid descriptor and itimerspec; the old value is not wanted.
+        unsafe {
+            libc::timerfd_settime(
+                self.fd.as_raw_fd(),
+                libc::TFD_TIMER_ABSTIME | libc::TFD_TIMER_CANCEL_ON_SET,
+                &spec,
+                std::ptr::null_mut(),
+            ) == 0
+        }
+    }
+
+    pub(crate) fn raw_fd(&self) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd;
+        self.fd.as_raw_fd()
+    }
+
+    /// After the descriptor was readable: consume the cancellation and arm
+    /// the timer again.
+    pub(crate) fn rearm(&self) {
+        let mut buf = [0u8; 8];
+        // SAFETY: reading at most 8 bytes into a local buffer.
+        unsafe { libc::read(self.raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+        self.arm();
+    }
 }
 
 /// `nirux` from PATH, if there is one.

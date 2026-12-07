@@ -64,6 +64,123 @@ mod proximity;
 /// fifteen minute timer and costs nothing.
 const POLL: Duration = Duration::from_secs(5);
 
+/// The longest sleep before the ladder has started (no screensaver, blank,
+/// lock, display off, inhibition or proximity lock): the loop otherwise
+/// sleeps until the next step is due, since input only makes that step
+/// later. A changed configuration and programs' D-Bus requests wake it at
+/// once (see [`Wake`]), so this is only a safety net.
+const IDLE_MAX: Duration = Duration::from_secs(60);
+
+/// What the idle loop sleeps on instead of a fixed tick: a pipe the D-Bus
+/// thread writes to on every request that matters, and an inotify watch on
+/// the shared configuration's folder (`niructl timing set` and editors).
+struct Wake {
+    /// (read end, write end)
+    pipe: Option<(std::os::fd::RawFd, std::os::fd::RawFd)>,
+    inotify: Option<std::os::fd::RawFd>,
+    /// Folders whose files matter; a missing one is watched through its
+    /// nearest existing parent until it appears.
+    folders: Vec<std::path::PathBuf>,
+}
+
+impl Wake {
+    fn new(folders: Vec<std::path::PathBuf>) -> Self {
+        let mut fds = [0 as libc::c_int; 2];
+        // SAFETY: `fds` has room for the two descriptors.
+        let pipe = (unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) }
+            == 0)
+            .then_some((fds[0], fds[1]));
+        // SAFETY: plain syscall; checked below.
+        let inotify = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        let wake = Self {
+            pipe,
+            inotify: (inotify >= 0).then_some(inotify),
+            folders,
+        };
+        wake.watch();
+        wake
+    }
+
+    fn write_end(&self) -> Option<std::os::fd::RawFd> {
+        self.pipe.map(|(_, w)| w)
+    }
+
+    /// Watch each folder, or its nearest existing parent while it is missing.
+    /// Adding a watch that exists already is harmless (same descriptor).
+    fn watch(&self) {
+        let Some(fd) = self.inotify else { return };
+        for folder in &self.folders {
+            let Some(existing) = folder.ancestors().find(|p| p.is_dir()) else {
+                continue;
+            };
+            let Ok(path) = std::ffi::CString::new(existing.as_os_str().as_encoded_bytes()) else {
+                continue;
+            };
+            let mask = libc::IN_CLOSE_WRITE
+                | libc::IN_MOVED_TO
+                | libc::IN_MOVED_FROM
+                | libc::IN_CREATE
+                | libc::IN_DELETE;
+            // SAFETY: valid descriptor and NUL-terminated path.
+            unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) };
+        }
+    }
+
+    /// Sleep at most `limit`; return early when something above happened
+    /// or the X connection `x` has events (root property changes: the
+    /// session inhibition).
+    fn sleep(&self, limit: Duration, x: std::os::fd::RawFd) {
+        let fd_of = |fd: Option<std::os::fd::RawFd>| libc::pollfd {
+            fd: fd.unwrap_or(-1),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let mut fds = [
+            fd_of(self.pipe.map(|(r, _)| r)),
+            fd_of(self.inotify),
+            fd_of(Some(x)),
+        ];
+        let ms = i32::try_from(limit.as_millis()).unwrap_or(i32::MAX);
+        // SAFETY: two valid pollfd entries (a negative fd is ignored).
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+        if n <= 0 {
+            return;
+        }
+        let mut buf = [0u8; 4096];
+        for (entry, fd) in fds[..2]
+            .iter()
+            .zip([self.pipe.map(|(r, _)| r), self.inotify])
+        {
+            if let (true, Some(fd)) = (entry.revents != 0, fd) {
+                // SAFETY: reads into a local buffer until the descriptor is empty.
+                while unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+            }
+        }
+        if fds[1].revents != 0 {
+            // A folder that appeared gets its own watch.
+            self.watch();
+        }
+    }
+}
+
+/// Read the events queued on the ladder's X connection (root property
+/// changes) and sleep through [`Wake::sleep`] unless one of them is the
+/// session inhibition, which the loop then looks at at once.
+fn nap(wake: &Wake, conn: &RustConnection, inhibit: Atom, limit: Duration) {
+    use std::os::fd::AsRawFd;
+    let pending = |conn: &RustConnection| {
+        let mut relevant = false;
+        while let Ok(Some(event)) = conn.poll_for_event() {
+            relevant |= matches!(event, Event::PropertyNotify(e) if e.atom == inhibit);
+        }
+        relevant
+    };
+    if pending(conn) {
+        return;
+    }
+    wake.sleep(limit, conn.stream().as_raw_fd());
+}
+
 /// At most one log line per this long for `SimulateUserActivity` calls; some
 /// programs send one every thirty seconds.
 const ACTIVITY_LOG_EVERY: Duration = Duration::from_secs(600);
@@ -94,18 +211,22 @@ fn load_proximity() -> (String, u64) {
 /// Check the configured phone in the background, so a five second page never
 /// holds up the idle ladder. The results arrive on the returned channel.
 fn start_proximity(
-    device: std::sync::Arc<std::sync::Mutex<String>>,
+    device: std::sync::Arc<(std::sync::Mutex<String>, std::sync::Condvar)>,
 ) -> std::sync::mpsc::Receiver<proximity::Presence> {
     let (tx, rx) = std::sync::mpsc::channel();
     // Tests (tests/idle-proximity.sh) stand in for the phone with a file that
     // says near, away or unknown; it is read every second instead of paging.
     let fake = std::env::var_os("NIRUIDLE_TEST_PROXIMITY").map(std::path::PathBuf::from);
     thread::spawn(move || loop {
-        let address = device.lock().map(|d| d.clone()).unwrap_or_default();
-        if address.is_empty() {
-            thread::sleep(POLL);
-            continue;
-        }
+        let (lock, changed) = &*device;
+        let address = {
+            // Off: sleep until a reload names a device, not on a timer.
+            let Ok(guard) = lock.lock() else { return };
+            let Ok(guard) = changed.wait_while(guard, |d| d.is_empty()) else {
+                return;
+            };
+            guard.clone()
+        };
         let presence = match &fake {
             None => proximity::probe(&address),
             Some(path) => match std::fs::read_to_string(path).unwrap_or_default().trim() {
@@ -401,15 +522,15 @@ fn restore_saver(conn: &RustConnection) {
 
 /// How long to sleep before the next look: until the next step of the
 /// ladder is due (so it starts on time instead of up to a tick late), at
-/// most one tick, and never less than a quarter second.
-fn next_wake(idle: u64, steps: &[Option<u64>]) -> Duration {
+/// most `limit`, and never less than a quarter second.
+fn next_wake(idle: u64, steps: &[Option<u64>], limit: Duration) -> Duration {
     steps
         .iter()
         .flatten()
         .filter(|at| **at > idle)
         .map(|at| Duration::from_secs(at - idle))
         .min()
-        .map_or(POLL, |d| d.min(POLL))
+        .map_or(limit, |d| d.min(limit))
         .max(Duration::from_millis(250))
 }
 
@@ -649,6 +770,12 @@ fn main() {
     let mut file_inhibited = false;
     use nirux_ipc::prop;
     let session_inhibit = atoms.get(prop::IDLE_INHIBIT);
+    // `_NIRU_IDLE_INHIBIT` (niructl studio, presenting) is a root property:
+    // its change wakes the loop instead of a five-second look.
+    let _ = conn.change_window_attributes(
+        root,
+        &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+    );
     // Tell `niructl studio` that this daemon honours the session property.
     let utf8 = atoms.utf8();
     let _ = atoms.write_text(
@@ -664,7 +791,16 @@ fn main() {
     // like the session property it vanishes with the X server.
     let app_inhibit_atom = atoms.get(prop::IDLE_APP_INHIBIT);
     let _ = conn.delete_property(root, app_inhibit_atom);
-    let mut bus = settings.honor_apps.then(idle_bus::start);
+    // The shared config (timings) and the `niructl idle` state file.
+    let mut folders = vec![crate::config::directory()];
+    folders.extend(inhibit.parent().map(std::path::Path::to_path_buf));
+    let wake = Wake::new(folders);
+    let start_bus = || {
+        let handle = idle_bus::start();
+        idle_bus::lock(&handle).wake = wake.write_end();
+        handle
+    };
+    let mut bus = settings.honor_apps.then(start_bus);
     if !settings.honor_apps {
         eprintln!("niruidle: [idle] honor_app_inhibit = false: requests from programs are ignored");
     }
@@ -673,7 +809,10 @@ fn main() {
     if !prox_device.is_empty() {
         eprintln!("niruidle: proximity lock: {prox_device}, locks {prox_after}s after it leaves");
     }
-    let prox_shared = std::sync::Arc::new(std::sync::Mutex::new(prox_device));
+    let prox_shared = std::sync::Arc::new((
+        std::sync::Mutex::new(prox_device),
+        std::sync::Condvar::new(),
+    ));
     let clock = InputClock::start();
     if clock.is_some() {
         eprintln!("niruidle: idle time from real input (XInput 2); programs cannot reset it");
@@ -709,11 +848,11 @@ fn main() {
                 if settings.honor_apps { "" } else { "; requests from programs are ignored" }
             );
             if settings.honor_apps && bus.is_none() {
-                bus = Some(idle_bus::start());
+                bus = Some(start_bus());
             }
             let (device, after) = load_proximity();
             prox_after = after;
-            if let Ok(mut current) = prox_shared.lock() {
+            if let Ok(mut current) = prox_shared.0.lock() {
                 if *current != device {
                     eprintln!(
                         "niruidle: proximity lock: {}",
@@ -724,6 +863,7 @@ fn main() {
                         }
                     );
                     *current = device;
+                    prox_shared.1.notify_all();
                     prox_tracker = proximity::Tracker::default();
                     prox_last = None;
                 }
@@ -851,7 +991,7 @@ fn main() {
             if let Some(c) = &clock {
                 c.touch();
             }
-            thread::sleep(POLL);
+            nap(&wake, &conn, session_inhibit, POLL);
             continue;
         }
         if inhibited {
@@ -884,7 +1024,7 @@ fn main() {
         let hold = !graced && input_idle.is_some() && just_reset(idle, x_idle);
         graced = hold;
         if hold && idle >= screen_at.max(1) {
-            thread::sleep(POLL);
+            nap(&wake, &conn, session_inhibit, POLL);
             continue;
         }
         let external_lock = lock_ready_window(&conn, root, &atoms);
@@ -955,7 +1095,23 @@ fn main() {
         let lock_due =
             (!locked && locker.is_some() && settings.screen > 0).then(|| lock_seconds(&settings));
         let off_due = (locked && !display_off && settings.dpms_after > 0).then_some(dpms_at);
-        thread::sleep(next_wake(idle, &[saver_due, lock_due, off_due]));
+        // Once the ladder has started, or while something else is going on,
+        // look every POLL as before; until then sleep until the first step
+        // is due (input only makes it later).
+        let ladder_running = idle >= screen_at.max(1)
+            || saver_child.is_some()
+            || blanked
+            || locker_child.is_some()
+            || display_off
+            || external_locked
+            || prox_shared.0.lock().is_ok_and(|d| !d.is_empty());
+        let limit = if ladder_running { POLL } else { IDLE_MAX };
+        nap(
+            &wake,
+            &conn,
+            session_inhibit,
+            next_wake(idle, &[saver_due, lock_due, off_due], limit),
+        );
     }
 }
 
@@ -967,16 +1123,29 @@ mod tests {
         use std::time::Duration;
         // Two seconds before the screensaver: wake then, not a tick later.
         assert_eq!(
-            next_wake(58, &[Some(60), Some(120), None]),
+            next_wake(58, &[Some(60), Some(120), None], POLL),
             Duration::from_secs(2)
         );
         // Steps far away or already passed: one ordinary tick.
-        assert_eq!(next_wake(10, &[Some(600), None]), POLL);
-        assert_eq!(next_wake(700, &[Some(600), None]), POLL);
-        assert_eq!(next_wake(0, &[None, None, None]), POLL);
+        assert_eq!(next_wake(10, &[Some(600), None], POLL), POLL);
+        assert_eq!(next_wake(700, &[Some(600), None], POLL), POLL);
+        assert_eq!(next_wake(0, &[None, None, None], POLL), POLL);
         // Never a busy loop.
-        assert_eq!(next_wake(59, &[Some(59)]), POLL);
-        assert!(next_wake(59, &[Some(60)]) >= Duration::from_millis(250));
+        assert_eq!(next_wake(59, &[Some(59)], POLL), POLL);
+        assert!(next_wake(59, &[Some(60)], POLL) >= Duration::from_millis(250));
+    }
+
+    #[test]
+    fn before_the_ladder_the_loop_sleeps_until_the_first_step() {
+        use super::{next_wake, IDLE_MAX};
+        use std::time::Duration;
+        // Fifteen minutes to the screensaver: one look a minute at most.
+        assert_eq!(next_wake(0, &[Some(900), Some(1800)], IDLE_MAX), IDLE_MAX);
+        // The last stretch is slept in one go, to the second.
+        assert_eq!(
+            next_wake(870, &[Some(900), Some(1800)], IDLE_MAX),
+            Duration::from_secs(30)
+        );
     }
 
     use super::*;

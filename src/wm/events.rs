@@ -1,33 +1,72 @@
 use super::*;
 use crate::bindings::{Action, LayoutId};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::{Duration, Instant};
 
-/// How often the wallpaper timer is checked while idle.
-const ROTATION_TICK: i32 = 1000;
+/// The longest the event loop sleeps when nothing is due: the session log
+/// size check. Everything else wakes it by itself (X events, a child that
+/// exited, a resume from sleep) or has a deadline (see [`Wm::next_wake`]).
+const IDLE_TICK: Duration = Duration::from_secs(60);
 
-/// Block until `fd` is readable or the timeout expires. Returns true on data.
-fn wait_readable(fd: std::os::fd::RawFd, timeout_ms: i32) -> bool {
-    let mut pfd = libc_pollfd {
-        fd,
-        events: 1, // POLLIN
-        revents: 0,
-    };
-    // SAFETY: one valid pollfd for the duration of the call.
-    let n = unsafe { poll(&mut pfd, 1, timeout_ms) };
-    n > 0
+/// A deadline that has passed but was not cleared by its tick (a busy
+/// helper pool, say) is retried after this long instead of spinning.
+const RETRY: Duration = Duration::from_millis(250);
+
+/// The write end of the SIGCHLD self-pipe, for the signal handler.
+static CHILD_PIPE: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn on_child_exit(_: libc::c_int) {
+    let fd = CHILD_PIPE.load(Ordering::Relaxed);
+    if fd < 0 {
+        return;
+    }
+    // SAFETY: write(2) is async-signal-safe; errno is restored so the
+    // interrupted code sees its own value.
+    unsafe {
+        let errno = *libc::__errno_location();
+        let byte = 1u8;
+        libc::write(fd, (&byte as *const u8).cast(), 1);
+        *libc::__errno_location() = errno;
+    }
 }
 
-/// Minimal `poll(2)` binding: adding the `libc` crate for one call is not
-/// worth it, and this is the only place the WM needs a syscall.
-#[repr(C)]
-struct libc_pollfd {
-    fd: std::os::fd::RawFd,
-    events: i16,
-    revents: i16,
+/// A non-blocking pipe that becomes readable when a child exits, so a bar
+/// that died is restarted (and helpers are reaped) without a polling tick.
+/// Installed once per process; the read end is returned.
+fn child_exit_pipe() -> Option<RawFd> {
+    static READ: std::sync::OnceLock<Option<RawFd>> = std::sync::OnceLock::new();
+    *READ.get_or_init(|| {
+        let mut fds = [0 as libc::c_int; 2];
+        // SAFETY: `fds` has room for the two descriptors.
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
+            return None;
+        }
+        CHILD_PIPE.store(fds[1], Ordering::Relaxed);
+        // SAFETY: a zeroed sigaction with a plain handler; SA_RESTART keeps
+        // ordinary blocking calls going, and stopped children do not count.
+        let installed = unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = on_child_exit as extern "C" fn(libc::c_int) as usize;
+            action.sa_flags = libc::SA_RESTART | libc::SA_NOCLDSTOP;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut()) == 0
+        };
+        installed.then_some(fds[0])
+    })
 }
 
-extern "C" {
-    fn poll(fds: *mut libc_pollfd, nfds: u64, timeout: i32) -> i32;
+/// Read everything a non-blocking descriptor has.
+fn drain(fd: RawFd) {
+    let mut buf = [0u8; 64];
+    // SAFETY: reads into a local buffer until the pipe is empty.
+    while unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+}
+
+/// Milliseconds until `due`, rounded up, for poll(2).
+fn timeout_ms(now: Instant, due: Instant) -> i32 {
+    let wait = if due <= now { RETRY } else { due - now };
+    i32::try_from(wait.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
 }
 
 impl Wm {
@@ -55,12 +94,50 @@ impl Wm {
         }
     }
 
+    /// When the event loop has to look again without an event: the
+    /// earliest deadline of the timed work, at most [`IDLE_TICK`] away.
+    pub(crate) fn next_wake(&self, now: Instant) -> Instant {
+        let mut due = now + IDLE_TICK;
+        let mut at = |t: Option<Instant>| {
+            if let Some(t) = t {
+                due = due.min(t);
+            }
+        };
+        at(self.wallpaper.next_due());
+        // A bar that died within ten seconds of its start is restarted once
+        // the pacing allows it (see `restart_bars`).
+        at(self
+            .bar_active()
+            .then(|| self.last_bar_start + Duration::from_secs(10))
+            .filter(|t| *t > now || self.bars.is_empty()));
+        at(self
+            .tray_pending
+            .values()
+            .min()
+            .map(|since| *since + super::clients::TRAY_DOCK_GRACE));
+        at(self.restore_deadline);
+        at(self.placement_deadline);
+        // With a DAW open, the automatic studio-off waits for its window to
+        // close, which is an X event.
+        at(self.studio_off_at.filter(|_| self.studio_daws.is_empty()));
+        at(self
+            .present_watching
+            .then(|| self.present_checked + Duration::from_secs(1)));
+        at(self.session_hooks.next_due());
+        at(self.log_checked.map(|t| t + IDLE_TICK));
+        due
+    }
+
     pub(crate) fn run(&mut self) -> Result<()> {
+        let child_exits = child_exit_pipe();
+        let clock_change = session_hooks::ClockChange::new();
         loop {
             self.reap_children();
             // Drain everything already queued first: a burst of events (a tag
             // switch unmap/map sequence) must be handled before sleeping.
+            let mut handled = false;
             while let Some(event) = self.c.poll_for_event()? {
+                handled = true;
                 // A bug in one event handler must not end the session. The
                 // panic message is in the session log; the window manager
                 // carries on. Many in a row mean the state is broken: leave
@@ -89,19 +166,17 @@ impl Wm {
                     }
                 }
             }
-            self.c.flush()?;
+            if handled {
+                // `niructl present` announces itself with a root property.
+                self.present_recheck();
+            }
 
-            // Nothing queued. Sleep until X has something for us, but never
-            // longer than the wallpaper check interval, so rotation happens
-            // without a second thread. `poll(2)` blocks in the kernel; this
-            // does not spin.
-            wait_readable(self.c.stream().as_raw_fd(), ROTATION_TICK);
             if self.wallpaper.tick() {
                 eprintln!("niruwm: wallpaper changed");
             }
             self.cap_session_log();
-            // The same tick notices a bar that died. It is cheap: one
-            // try_wait per child, once a second, and nothing else.
+            // A bar that died is noticed through SIGCHLD (the self-pipe
+            // below wakes the loop) and restarted here.
             self.restart_bars();
             // A window that looked like a tray icon and that no tray took
             // is managed after all.
@@ -114,6 +189,43 @@ impl Wm {
             self.studio_tick();
             self.present_tick();
             self.session_hooks_tick();
+            self.c.flush()?;
+
+            // Nothing queued. Sleep until X has something for us, a child
+            // exits, the machine resumes, or the next timed step is due.
+            // An idle desktop wakes the window manager once a minute.
+            let now = Instant::now();
+            let timeout = timeout_ms(now, self.next_wake(now));
+            let x = self.c.stream().as_raw_fd();
+            let mut fds = [
+                libc::pollfd {
+                    fd: x,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: child_exits.unwrap_or(-1),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: clock_change.as_ref().map_or(-1, |c| c.raw_fd()),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            // SAFETY: three valid pollfd entries (a negative fd is ignored).
+            unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+            if fds[1].revents != 0 {
+                if let Some(fd) = child_exits {
+                    drain(fd);
+                }
+            }
+            if fds[2].revents != 0 {
+                if let Some(change) = &clock_change {
+                    change.rearm();
+                }
+            }
         }
     }
 

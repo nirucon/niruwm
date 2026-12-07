@@ -2,6 +2,26 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## Unreleased (p45-idle)
+
+Version 0.41.0. Works with NIRUBAR 0.37.0 and later; NIRUBAR 0.38.0 is the
+idle-friendly one and can ship on its own.
+
+- **An idle desktop sleeps.** The window manager no longer wakes every
+  second: it sleeps until the X server, a child that exits, a clock change
+  or the next real deadline (wallpaper rotation, bar restart pacing, tray
+  grace, restore and placement deadlines, studio and presenting checks,
+  session hints) needs it, and at least once a minute. A resume or a clock
+  change is noticed through a `TFD_TIMER_CANCEL_ON_SET` timer.
+- **niruidle sleeps until the first step of the ladder.** Before the
+  screensaver is due it sleeps until that moment (at most a minute) and
+  wakes at once for a D-Bus inhibition, a changed config or `niructl idle`
+  state file, and the session inhibition root property. Once the ladder
+  runs (screensaver, lock, display off, proximity) it keeps its quick look.
+  The proximity thread waits while no device is configured.
+- Idle wakeups measured in a private Xvfb: niruwm about 1 per second down
+  to almost none, niruidle 5 per second down to about 0.02.
+
 ## 0.40.0 (2026-12-07)
 
 Bundles NIRUBAR 0.37.0.

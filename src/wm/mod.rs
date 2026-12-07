@@ -292,6 +292,9 @@ pub(crate) struct Wm {
     /// process whose end already started `niructl present off`.
     present_checked: std::time::Instant,
     present_off_for: Option<(u32, std::time::Instant)>,
+    /// The presenting state names a process to watch: only then does the
+    /// event loop look at the state file once a second.
+    pub(crate) present_watching: bool,
     /// Parents that unmapped themselves rather than being hidden by the WM.
     pub(crate) withdrawn: HashSet<Window>,
     /// Unmanaged windows this manager kept off the screen although their
@@ -610,6 +613,7 @@ impl Wm {
             kept: HashSet::new(),
             present_checked: std::time::Instant::now(),
             present_off_for: None,
+            present_watching: false,
             withdrawn: HashSet::new(),
             dismissed: HashSet::new(),
             tray_pending: HashMap::new(),
@@ -1641,7 +1645,8 @@ impl Wm {
         }
     }
 
-    /// Called once a second from the event loop.
+    /// Called from the event loop: after events and when
+    /// `studio_off_at` is due (see `next_wake` in events.rs).
     pub(crate) fn studio_tick(&mut self) {
         let Some(at) = self.studio_off_at else {
             return;
@@ -1678,10 +1683,12 @@ impl Wm {
         }
     }
 
-    /// About once a second: when the process `niructl present on --pid`
-    /// watches has ended, turn presenting off (DND back, bar modules back).
-    /// One small file read in the runtime directory; nothing at all while
-    /// not presenting.
+    /// About once a second while presenting with a watched process: when
+    /// the process `niructl present on --pid` watches has ended, turn
+    /// presenting off (DND back, bar modules back). One small file read in
+    /// the runtime directory. Not presenting, the file is read again only
+    /// after X events (`niructl present` changes a root property), so an
+    /// idle desktop does not wake for it.
     pub(crate) fn present_tick(&mut self) {
         let now = std::time::Instant::now();
         if now.duration_since(self.present_checked) < std::time::Duration::from_millis(900) {
@@ -1691,8 +1698,10 @@ impl Wm {
         let display = std::env::var("DISPLAY").unwrap_or_default();
         let Some(state) = crate::present::read(&display) else {
             self.present_off_for = None;
+            self.present_watching = false;
             return;
         };
+        self.present_watching = state.pid.is_some();
         let Some(pid) = state.pid else { return };
         if !crate::present::watched_gone(&state, crate::present::process_start(pid)) {
             return;
@@ -1718,6 +1727,17 @@ impl Wm {
         if started {
             eprintln!("niruwm: presenting process {pid} ended; presenting off");
             self.present_off_for = Some((pid, now));
+        }
+    }
+
+    /// Read the presenting state file on the next `present_tick` even if
+    /// it was read less than a second ago (after X events).
+    pub(crate) fn present_recheck(&mut self) {
+        if let Some(earlier) = self
+            .present_checked
+            .checked_sub(std::time::Duration::from_secs(1))
+        {
+            self.present_checked = earlier;
         }
     }
 

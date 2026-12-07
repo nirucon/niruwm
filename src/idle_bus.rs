@@ -139,6 +139,27 @@ pub struct Shared {
     pub activity: bool,
     /// Whether this process owns the service name.
     pub owned: bool,
+    /// Written to (one byte) on every change the idle loop should look at
+    /// at once; the loop sleeps in poll(2) on the other end of the pipe.
+    pub wake: Option<std::os::fd::RawFd>,
+}
+
+impl Shared {
+    /// The inhibitor table changed.
+    pub fn changed(&mut self) {
+        self.generation += 1;
+        self.poke();
+    }
+
+    /// Wake the idle loop, if it gave us a pipe.
+    pub fn poke(&self) {
+        if let Some(fd) = self.wake {
+            let byte = 1u8;
+            // SAFETY: a one-byte write from a local; a full pipe is fine
+            // (the loop wakes anyway) and errors change nothing.
+            unsafe { libc::write(fd, (&byte as *const u8).cast(), 1) };
+        }
+    }
 }
 
 pub type Handle = Arc<Mutex<Shared>>;
@@ -158,7 +179,7 @@ pub fn start() -> Handle {
             s.owned = false;
             if !s.inhibitors.is_empty() {
                 s.inhibitors = Inhibitors::default();
-                s.generation += 1;
+                s.changed();
             }
         });
     if let Err(e) = started {
@@ -249,7 +270,7 @@ fn handle(bus: &mut Connection, shared: &Handle, m: Message) -> std::io::Result<
                             let mut s = lock(shared);
                             let gone = s.inhibitors.drop_owner(&name);
                             if !gone.is_empty() {
-                                s.generation += 1;
+                                s.changed();
                             }
                             gone
                         };
@@ -345,7 +366,7 @@ pub fn answer(shared: &Handle, m: &Message) -> Reply {
             let mut s = lock(shared);
             match s.inhibitors.add(&sender, app, reason) {
                 Ok(cookie) => {
-                    s.generation += 1;
+                    s.changed();
                     let i = s.inhibitors.list.last().cloned();
                     drop(s);
                     if let Some(i) = i {
@@ -370,7 +391,7 @@ pub fn answer(shared: &Handle, m: &Message) -> Reply {
                 let mut s = lock(shared);
                 let removed = s.inhibitors.remove(cookie, &sender);
                 if removed.is_some() {
-                    s.generation += 1;
+                    s.changed();
                 }
                 removed
             };
@@ -385,7 +406,10 @@ pub fn answer(shared: &Handle, m: &Message) -> Reply {
             Reply::Values(vec![Value::Bool(active)])
         }
         "SimulateUserActivity" => {
-            lock(shared).activity = true;
+            let mut s = lock(shared);
+            s.activity = true;
+            s.poke();
+            drop(s);
             Reply::Values(vec![])
         }
         _ => Reply::Error(

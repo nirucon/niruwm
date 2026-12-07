@@ -569,6 +569,14 @@ impl Wallpaper {
         Ok(())
     }
 
+    /// When [`Wallpaper::tick`] has something to do next, if ever.
+    pub fn next_due(&self) -> Option<Instant> {
+        if !self.cfg.enabled || self.mode == Mode::Single || self.rotation.is_zero() {
+            return None;
+        }
+        Some(self.last_change + self.rotation)
+    }
+
     /// Called from the event loop; rotates when the interval has passed.
     ///
     /// Returns `true` when the wallpaper changed, so the caller can log it.
