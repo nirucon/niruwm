@@ -24,6 +24,14 @@ idle-friendly one and can ship on its own.
   to stop) the desktop's bar too.
 - Idle wakeups measured in a private Xvfb: niruwm about 1 per second down
   to almost none, niruidle 5 per second down to about 0.02.
+- **Device events are filtered in the kernel.** Where udev runs, the
+  device event socket reads udev's broadcast with a classic BPF filter
+  (libudev's own encoding) that passes only the subsystems needed (drm,
+  power_supply for `niructl session`), so a noisy device (a thermal zone
+  reporting every second) no longer wakes the process. Without udev, or
+  when the filter is refused, the kernel's broadcast is read unfiltered as
+  before. `NIRU_UEVENT_KERNEL=1` forces that. The code is `src/uevent.rs`,
+  the same file in NIRUBAR, NIRUNOTIFY and NIRUWM.
 
 ## 0.40.0 (2026-12-07)
 

@@ -295,7 +295,7 @@ fn drain_uevents(u: &DrmUevents) -> (bool, bool) {
         if read == 0 {
             return (drm, power);
         }
-        let message = &buffer[..read as usize];
+        let message = super::uevent::properties(&buffer[..read as usize]);
         drm |= drm_uevent_is_hotplug(message);
         power |= power_uevent(message);
     }

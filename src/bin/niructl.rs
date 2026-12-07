@@ -41,6 +41,8 @@ mod session_daemon;
 mod session_state;
 #[path = "../studio.rs"]
 mod studio;
+#[path = "../uevent.rs"]
+mod uevent;
 #[path = "../wallpaper.rs"]
 #[allow(dead_code)] // status resolves assets without applying a wallpaper.
 mod wallpaper;
@@ -3589,7 +3591,7 @@ fn display_watch(args: &[String]) -> Result<()> {
     })
 }
 
-/// Kernel uevents for the drm subsystem. A real hotplug sends one; X reads
+/// Device events for the drm subsystem (and power_supply). A real hotplug sends one; X reads
 /// it through udev and sends RandR events, but not every server or driver
 /// reprobes by itself (amdgpu reports a lost screen only on the next query).
 /// Listening here makes the watcher independent of that. None when the
@@ -3599,33 +3601,13 @@ struct DrmUevents {
 }
 
 impl DrmUevents {
+    /// drm (screens) and power_supply (frugal mode) only: where udev runs
+    /// the kernel drops other devices' events (see `uevent.rs`).
     fn open() -> Option<Self> {
-        const NETLINK_KOBJECT_UEVENT: libc::c_int = 15;
-        let fd = unsafe {
-            libc::socket(
-                libc::AF_NETLINK,
-                libc::SOCK_DGRAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
-                NETLINK_KOBJECT_UEVENT,
-            )
-        };
-        if fd < 0 {
-            return None;
-        }
-        let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
-        addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-        addr.nl_groups = 1; // kernel broadcasts
-        let bound = unsafe {
-            libc::bind(
-                fd,
-                &addr as *const libc::sockaddr_nl as *const libc::sockaddr,
-                std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
-            )
-        };
-        if bound != 0 {
-            unsafe { libc::close(fd) };
-            return None;
-        }
-        Some(Self { fd })
+        use std::os::fd::IntoRawFd;
+        uevent::UeventSocket::open(&["drm", "power_supply"]).map(|socket| Self {
+            fd: socket.into_raw_fd(),
+        })
     }
 }
 
