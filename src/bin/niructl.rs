@@ -10125,7 +10125,7 @@ fn mark_list(json: bool) -> i32 {
         }
         Ok(marks) => {
             if marks.is_empty() {
-                println!("No marks yet: mark a window with Super+Alt+M and a letter, or niructl mark set X");
+                println!("No marks yet: mark a window with Super+Alt+K and a letter, or niructl mark set X");
             }
             for (m, w, class, title) in marks {
                 println!("{m}  0x{w:x}  {class}  {title}");

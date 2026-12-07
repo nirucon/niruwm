@@ -50,7 +50,7 @@ niructl focus left|right|up|down   # by direction, across screens (Super+Alt+arr
 niructl swap left|right|up|down    # trade places by direction (Super+Alt+Shift+arrow)
 niructl resize left|right|up|down
 niructl tag back               # the previous workspace (Super+Backspace)
-niructl mark set|goto|swap|clear X # marks (Super+Alt+M, Super+Alt+G)
+niructl mark set|goto|swap|clear X # marks (Super+Alt+K, Super+Alt+G)
 niructl mark list [--json]
 niructl keymode resize|default # binding modes (Super+Alt+R); keymode alone prints it
 niructl subscribe --json [EVENT...]  # line-delimited JSON events
@@ -527,7 +527,7 @@ niructl mark list [--json]
 
 The actions are `mark_set X`, `mark_goto X`, `mark_swap X` and `mark_clear X`.
 Without a letter, `mark_set`, `mark_goto` and `mark_swap` read it from the
-next key: Super+Alt+M then a letter marks the focused window, Super+Alt+G then
+next key: Super+Alt+K then a letter marks the focused window, Super+Alt+G then
 a letter goes to it. While NIRUWM waits for the letter the bar's layout module
 shows `[mark set]` or `[mark goto]`; Escape, any other key or four seconds end
 the wait. `goto` or `swap` of a mark nobody has fails (`niructl` exits 1).

@@ -1072,10 +1072,10 @@ action = "swap_dir down"
 keys = "super+BackSpace"
 action = "tag_back"
 
-# Marks: Super+Alt+M then a letter marks the focused window; Super+Alt+G then
+# Marks: Super+Alt+K then a letter marks the focused window; Super+Alt+G then
 # the letter goes back to it.
 [[keys]]
-keys = "super+alt+m"
+keys = "super+alt+k"
 action = "mark_set"
 
 [[keys]]

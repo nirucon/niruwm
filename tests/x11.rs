@@ -5917,8 +5917,8 @@ fn marks_go_swap_read_a_key_and_survive_a_crash() {
     assert!(ctl(&["tag", "2"]).0);
     let b = create(&c, root, b"markb\0MarkB\0");
     wait(|| active(&c, root) == Some(b));
-    // The mark prompt: Super+Alt+M, then the letter.
-    xdotool(&["key", "--clearmodifiers", "super+alt+m"]);
+    // The mark prompt: Super+Alt+K, then the letter.
+    xdotool(&["key", "--clearmodifiers", "super+alt+k"]);
     wait(|| text(&c, root, "_NIRUWM_MODE") == "mark set");
     xdotool(&["key", "b"]);
     wait(|| text(&c, b, "_NIRUWM_MARK") == "b");

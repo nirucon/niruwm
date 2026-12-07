@@ -23,7 +23,7 @@ or file format changed.
   `workspace_auto_back_and_forth`.
 - **Marks.** `mark_set|mark_goto|mark_swap|mark_clear X` and `niructl mark
   set|goto|swap|clear X`, `niructl mark list [--json]`. Without a letter the
-  next key press gives it: Super+Alt+M then a letter marks, Super+Alt+G then
+  next key press gives it: Super+Alt+K then a letter marks, Super+Alt+G then
   a letter goes there (both free before). Marks are stored on the window
   (`_NIRUWM_MARK`) and survive `niructl restart-wm` and a crash.
 - **Binding modes and chords.** `[[keys]]` entries take `mode = "NAME"`;
@@ -44,6 +44,13 @@ or file format changed.
   properties: no polling, and no work in the window manager.
 - `niructl do` answers `error: ...` when a mark action fails (a mark nobody
   has), so the command exits 1.
+- A default key never shadows a key of yours: besides a `[[keys]]` entry
+  on the same keys (which replaced the default before too), your chord now
+  also replaces a default single key on its first key, and your single key
+  a default chord that starts with it. Until now the default single key won
+  and your chord was not used. A unit test keeps the new default keys off
+  every key NIRUX writes into `config.toml` (Super+Alt+M is NIRUX's meeting
+  check, so marks are on Super+Alt+K).
 - The cheat sheet (Super+/) and `docs/KEYBINDINGS.md` list the new keys, the
   resize mode under "Binding modes" and chords as "Super+X, T".
 

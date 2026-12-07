@@ -1547,15 +1547,36 @@ impl Config {
         // Overrides replace keys, not every other shortcut for the same action.
         // Use action="unbind" to explicitly release an unwanted default key.
         let mut table = crate::bindings::Action::defaults();
+        // The defaults stay the front of the table; user entries are pushed
+        // after them.
+        let mut defaults = table.len();
         for user in &self.keys {
+            let theirs = parse_sequence(&user.keys).ok();
+            let mut index = 0;
             // A key belongs to one mode: `h` in the resize mode is not `h`.
+            // The same keys replace any earlier entry (the last one wins). A
+            // default also gives way when it would shadow the user's key: a
+            // default single key on the first key of the user's chord (the
+            // chord would not be used), or a default chord that starts with
+            // the user's single key.
             table.retain(|b| {
-                b.mode_name() != user.mode_name()
+                let is_default = index < defaults;
+                index += 1;
+                let keep = b.mode_name() != user.mode_name()
                     || !(b.keys.eq_ignore_ascii_case(&user.keys)
-                        || matches!(
-                            (parse_sequence(&b.keys), parse_sequence(&user.keys)),
-                            (Ok(a), Ok(z)) if a == z
-                        ))
+                        || match (parse_sequence(&b.keys), theirs.as_ref()) {
+                            (Ok(ours), Some(theirs)) => {
+                                ours == *theirs
+                                    || (is_default
+                                        && ours[0] == theirs[0]
+                                        && (ours.len() == 1 || theirs.len() == 1))
+                            }
+                            _ => false,
+                        });
+                if !keep && is_default {
+                    defaults -= 1;
+                }
+                keep
             });
             table.push(RawBinding {
                 keys: user.keys.clone(),
@@ -3122,6 +3143,49 @@ mod tests {
         assert_eq!(tab.action, "shell echo hi");
         // The pairing key is untouched: only what the file names changes.
         assert!(table.iter().any(|b| b.keys == "super+shift+Tab"));
+    }
+
+    #[test]
+    fn a_default_never_shadows_or_doubles_a_users_key() {
+        let mode_key = |keys: &str, action: &str| crate::bindings::RawBinding {
+            keys: keys.into(),
+            action: action.into(),
+            description: None,
+            mode: None,
+        };
+        let c = Config {
+            keys: vec![
+                // The same combination as the mark default, written otherwise.
+                mode_key("alt+super+k", "shell nirux meet-check --notify"),
+                // A chord on the first key of a default (Super+Alt+G marks).
+                mode_key("super+alt+g t", "terminal"),
+                // A user's own single key and chord on one key: both kept,
+                // NIRUWM's key resolution then says which is used.
+                mode_key("super+alt+y", "browser"),
+                mode_key("super+alt+y t", "terminal"),
+            ],
+            ..Config::default()
+        };
+        let table = c.effective_keys();
+        let on = |spec: &str| {
+            let want = crate::bindings::parse_sequence(spec).unwrap();
+            table
+                .iter()
+                .filter(|b| crate::bindings::parse_sequence(&b.keys).ok().as_ref() == Some(&want))
+                .map(|b| b.action.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(on("super+alt+k"), vec!["shell nirux meet-check --notify"]);
+        assert_eq!(on("super+alt+g"), Vec::<&str>::new());
+        assert_eq!(on("super+alt+g t"), vec!["terminal"]);
+        assert_eq!(on("super+alt+y"), vec!["browser"]);
+        assert_eq!(on("super+alt+y t"), vec!["terminal"]);
+        // Every other default is still there.
+        assert_eq!(on("super+alt+r"), vec!["mode resize"]);
+        assert_eq!(
+            table.len(),
+            crate::bindings::Action::defaults().len() - 2 + 4
+        );
     }
 
     #[test]

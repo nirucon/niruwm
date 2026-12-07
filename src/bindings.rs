@@ -636,7 +636,7 @@ impl Action {
         // Back to the workspace used before this one.
         add("super+BackSpace", "tag_back");
         // Marks: the next key press is the letter.
-        add("super+alt+m", "mark_set");
+        add("super+alt+k", "mark_set");
         add("super+alt+g", "mark_goto");
         // The resize mode: arrows or H/J/K/L, Escape or Enter to leave.
         add("super+alt+r", "mode resize");
@@ -1663,6 +1663,91 @@ mod tests {
         }
     }
 
+    /// Every key NIRUX's `config.example.toml` binds (it becomes the user's
+    /// `config.toml` at install), as of NIRUX 0.12.430. New NIRUWM default
+    /// keys must stay off these. Refresh with:
+    /// `awk '/^keys = /{print $3}' nirux/config.example.toml | sort -u`
+    const NIRUX_USER_KEYS: &[&str] = &[
+        "Print",
+        "super+0",
+        "super+1",
+        "super+2",
+        "super+3",
+        "super+4",
+        "super+5",
+        "super+6",
+        "super+7",
+        "super+8",
+        "super+9",
+        "super+alt+comma",
+        "super+alt+m",
+        "super+alt+period",
+        "super+b",
+        "super+c",
+        "super+comma",
+        "super+ctrl+c",
+        "super+ctrl+comma",
+        "super+ctrl+Down",
+        "super+ctrl+e",
+        "super+ctrl+Left",
+        "super+ctrl+period",
+        "super+ctrl+Right",
+        "super+ctrl+s",
+        "super+ctrl+shift+q",
+        "super+ctrl+shift+s",
+        "super+ctrl+t",
+        "super+ctrl+Up",
+        "super+d",
+        "super+Down",
+        "super+Escape",
+        "super+f",
+        "super+F1",
+        "super+g",
+        "super+h",
+        "super+i",
+        "super+j",
+        "super+k",
+        "super+l",
+        "super+Left",
+        "super+m",
+        "super+p",
+        "super+period",
+        "super+Print",
+        "super+q",
+        "super+r",
+        "super+Return",
+        "super+Right",
+        "super+shift+1",
+        "super+shift+2",
+        "super+shift+3",
+        "super+shift+4",
+        "super+shift+5",
+        "super+shift+6",
+        "super+shift+7",
+        "super+shift+8",
+        "super+shift+9",
+        "super+shift+comma",
+        "super+shift+e",
+        "super+shift+f",
+        "super+shift+Left",
+        "super+shift+p",
+        "super+shift+period",
+        "super+shift+Print",
+        "super+shift+q",
+        "super+shift+Return",
+        "super+shift+Right",
+        "super+shift+space",
+        "super+shift+Tab",
+        "super+shift+w",
+        "super+slash",
+        "super+t",
+        "super+Tab",
+        "super+u",
+        "super+Up",
+        "super+w",
+        "super+y",
+    ];
+
     #[test]
     fn the_0_41_keys_take_only_combinations_that_were_free() {
         // Every key NIRUWM 0.40 bound keeps its action: the new actions
@@ -1677,7 +1762,7 @@ mod tests {
             "super+alt+shift+Up",
             "super+alt+shift+Down",
             "super+BackSpace",
-            "super+alt+m",
+            "super+alt+k",
             "super+alt+g",
             "super+alt+r",
         ];
@@ -1690,6 +1775,21 @@ mod tests {
                 .filter(|b| parse_keys(&b.keys).unwrap() == target)
                 .collect();
             assert_eq!(users.len(), 1, "{key} must be bound once");
+        }
+        // Nor any key NIRUX writes into users' config.toml: its
+        // config.example.toml (copied at install) and the keys its updates
+        // added since (Super+Alt+M is `nirux meet-check --notify` since NIRUX
+        // 0.12.303). A user binding on the same keys would replace the new
+        // default silently.
+        for key in added {
+            let target = parse_keys(key).unwrap();
+            for nirux in NIRUX_USER_KEYS {
+                assert_ne!(
+                    parse_keys(nirux).unwrap(),
+                    target,
+                    "{key} is bound by NIRUX in users' config.toml"
+                );
+            }
         }
         // The keys of the stack order are unchanged.
         let find = |k: &str| {
