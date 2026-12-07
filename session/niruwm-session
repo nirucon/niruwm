@@ -32,7 +32,7 @@ PATH=$(dedupe_path "$SELF_DIR:$HOME/.local/bin:$PATH")
 export PATH
 
 case "${1:-}" in
-  --version) printf '%s\n' 'NIRUWM session 0.30.0'; exit 0 ;;
+  --version) printf '%s\n' 'NIRUWM session 0.31.0'; exit 0 ;;
   --help) printf '%s\n' 'Usage: niruwm-session (from startx or a display manager)'; exit 0 ;;
 esac
 
@@ -289,7 +289,7 @@ fi
 fi # end of first-start-only setup
 
 # ── Helper processes, all tracked for clean logout ──────────────────────────
-STATUS_PID=""; DUNST_PID=""; NOTIFY_PID=""; CLIPBOARD_PID=""; GESTURES_PID=""; STARTUP_SOUND_PID=""; PICOM_PID=""; IDLE_PID=""; LOCK_PID=""; BAT_PID=""; AUTO_PID=""; SLEEP_LOCK_PID=""; NIGHTLIGHT_PID=""; POLKIT_PID=""; AUTOSTART_PID=""; DISPLAY_WATCH_PID=""; PLACE_PID=""; NIRUSHARE_PID=""; NIRULINK_PID=""; NIRUDICTATE_PID=""; POWER_PID=""; PIPEWIRE_PID=""; WIREPLUMBER_PID=""; PULSE_PID=""
+STATUS_PID=""; DUNST_PID=""; NOTIFY_PID=""; CLIPBOARD_PID=""; GESTURES_PID=""; STARTUP_SOUND_PID=""; PICOM_PID=""; IDLE_PID=""; LOCK_PID=""; BAT_PID=""; AUTO_PID=""; SLEEP_LOCK_PID=""; NIGHTLIGHT_PID=""; POLKIT_PID=""; AUTOSTART_PID=""; DISPLAY_WATCH_PID=""; PLACE_PID=""; NIRUSHARE_PID=""; NIRULINK_PID=""; NIRUDICTATE_PID=""; POWER_PID=""; SESSION_PID=""; PIPEWIRE_PID=""; WIREPLUMBER_PID=""; PULSE_PID=""
 cleanup() {
   # A deliberate session exit gets the shutdown cue. Logout, shutdown and
   # reboot through niructl play it before asking logind (which signals every
@@ -313,7 +313,8 @@ cleanup() {
   command -v niructl >/dev/null 2>&1 && niructl studio off --session-end --quiet >/dev/null 2>&1 || :
   command -v niructl >/dev/null 2>&1 && niructl present off --session-end --quiet >/dev/null 2>&1 || :
   command -v niructl >/dev/null 2>&1 && niructl compositor off --quiet >/dev/null 2>&1 || :
-  # The sleep-lock helper has its own child inhibitor and monitor. Give it a
+  # A sleep-lock helper from a script before 0.31.0 (still running after a
+  # restart in place) has its own child inhibitor and monitor. Give it a
   # TERM first so its trap can release them, then make sure the direct child
   # is gone even if the trap was not reached.
   if [ -n "$SLEEP_LOCK_PID" ]; then
@@ -326,7 +327,7 @@ cleanup() {
       cue_wait=$((cue_wait + 1))
     done
   fi
-  for pid in $STATUS_PID $DUNST_PID $NOTIFY_PID $CLIPBOARD_PID $GESTURES_PID $STARTUP_SOUND_PID $PICOM_PID $IDLE_PID $LOCK_PID $BAT_PID $AUTO_PID $SLEEP_LOCK_PID $NIGHTLIGHT_PID $POLKIT_PID $AUTOSTART_PID $DISPLAY_WATCH_PID $PLACE_PID $NIRUSHARE_PID $NIRULINK_PID $NIRUDICTATE_PID $POWER_PID $PIPEWIRE_PID $WIREPLUMBER_PID $PULSE_PID; do
+  for pid in $STATUS_PID $DUNST_PID $NOTIFY_PID $CLIPBOARD_PID $GESTURES_PID $STARTUP_SOUND_PID $PICOM_PID $IDLE_PID $LOCK_PID $BAT_PID $AUTO_PID $SLEEP_LOCK_PID $NIGHTLIGHT_PID $POLKIT_PID $AUTOSTART_PID $DISPLAY_WATCH_PID $PLACE_PID $NIRUSHARE_PID $NIRULINK_PID $NIRUDICTATE_PID $POWER_PID $SESSION_PID $PIPEWIRE_PID $WIREPLUMBER_PID $PULSE_PID; do
     [ -n "$pid" ] || continue
     kill "$pid" 2>/dev/null || :
   done
@@ -405,6 +406,14 @@ start_nirunotify() {
   done
   return 0
 }
+# The session daemon (see below); also started after a restart in place.
+start_session_daemon() {
+  if [ "$START_SLEEP_LOCK" = 1 ]; then
+    niructl session --quiet >>"$WM_LOG" 2>&1 & SESSION_PID=$!
+  else
+    niructl session --quiet --no-sleep-lock >>"$WM_LOG" 2>&1 & SESSION_PID=$!
+  fi
+}
 # One value of a [section] in config.toml (no quotes), or nothing.
 config_value() {
   awk -F= -v section="$1" -v key="$2" '
@@ -414,26 +423,6 @@ config_value() {
       if (k == key) { v = $2; sub(/#.*/, "", v); gsub(/[ \t"]/, "", v); print v; exit }
     }
   ' "$CONFIG_HOME/niruwm/config.toml" 2>/dev/null || :
-}
-# 0.30.0: the night-light watcher always runs. It re-reads the config when the
-# file changes, and in manual mode it waits without touching the gamma, so a
-# switch from manual to a schedule needs no new login.
-nightlight_wanted() {
-  command -v niructl >/dev/null 2>&1 && command -v gammastep >/dev/null 2>&1
-}
-# A battery of the computer itself, not of a wireless mouse (scope Device).
-has_system_battery() {
-  for hb_dir in /sys/class/power_supply/*; do
-    [ "$(cat "$hb_dir/type" 2>/dev/null)" = Battery ] || continue
-    [ "$(cat "$hb_dir/scope" 2>/dev/null)" = Device ] && continue
-    return 0
-  done
-  return 1
-}
-power_auto_wanted() {
-  [ "$(config_value battery auto_profile)" != false ] &&
-    command -v niructl >/dev/null 2>&1 && command -v powerprofilesctl >/dev/null 2>&1 &&
-    has_system_battery
 }
 if [ "$CONTINUE" != 1 ]; then
 # Clipboard history is a small foreground daemon that owns no policy beyond
@@ -474,21 +463,6 @@ case "$NOTIFICATION_PROVIDER" in
     log "unknown NOTIFICATION_PROVIDER=$NOTIFICATION_PROVIDER; expected auto, native, dunst or external"
     ;;
 esac
-
-# ── Night-light schedule ────────────────────────────────────────────────────
-# One watcher owns every scheduled gammastep call (gradual, the default, solar
-# or fixed) and re-applies after resume or output changes. In manual mode it
-# only waits for the config to change. 0.30.0: edits apply within seconds.
-if nightlight_wanted; then
-  niructl nightlight watch >>"$WM_LOG" 2>&1 & NIGHTLIGHT_PID=$!
-fi
-
-# ── Power profile follows the power source ──────────────────────────────────
-# [battery] auto_profile (on by default): power-saver on battery, balanced on
-# AC. Only on a machine with a system battery and power-profiles-daemon.
-if power_auto_wanted; then
-  niructl powerprofile watch >>"$WM_LOG" 2>&1 & POWER_PID=$!
-fi
 
 # ── Battery charge limit ───────────────────────────────────────────────────
 # [battery] charge_limit (80 % by default) on laptops whose firmware supports
@@ -531,46 +505,6 @@ elif [ "$START_IDLE" = 1 ]; then
   fi
 fi
 
-# ── Lock before suspend ─────────────────────────────────────────────────────
-# Hold a logind/elogind delay inhibitor for sleep. When PrepareForSleep(true)
-# arrives, lock and wait for NIRULOCK's verified readiness, then release the
-# inhibitor. A delay inhibitor is finite: logind/elogind may proceed after its
-# InhibitDelayMaxSec even if the inner command is still running, so this cannot
-# honestly promise to veto an external suspend forever. Report a lock failure
-# loudly instead of claiming a guarantee the platform does not provide.
-sleep_lock_loop() {
-  INHIBIT_PID=""
-  trap 'if [ -n "$INHIBIT_PID" ]; then kill "$INHIBIT_PID" 2>/dev/null || :; fi; exit 0' TERM INT HUP
-  while :; do
-    "$NIRU_INHIBIT" --what=sleep --mode=delay --who=NIRU --why="Lock before suspend" \
-      sh -c 'if dbus-monitor --system "type=signal,interface=org.freedesktop.login1.Manager,member=PrepareForSleep" 2>/dev/null | grep -m1 "boolean true" >/dev/null; then
-               # Which session programs run, so the wake-up can start the
-               # ones that die with the suspend (niructl autostart revive).
-               timeout 3 niructl autostart snapshot >/dev/null 2>&1 || :
-               niructl lock --reason suspend || {
-                 echo "niruwm-session: lock failed; external suspend delay is finite and the system may sleep unlocked" >&2
-                 command -v notify-send >/dev/null 2>&1 && notify-send -a NIRUX -u critical "Lock before suspend failed" "The display locker did not become ready. The system may suspend unlocked." >/dev/null 2>&1 || :
-               }
-             fi' &
-    INHIBIT_PID=$!
-    wait "$INHIBIT_PID" 2>/dev/null || :
-    INHIBIT_PID=""
-    sleep 1
-  done
-}
-NIRU_INHIBIT=""
-for candidate in systemd-inhibit elogind-inhibit; do
-  if command -v "$candidate" >/dev/null 2>&1; then NIRU_INHIBIT="$candidate"; break; fi
-done
-if [ "$START_SLEEP_LOCK" = 1 ] && [ -n "$NIRU_INHIBIT" ] \
-   && command -v dbus-monitor >/dev/null 2>&1 \
-   && command -v niructl >/dev/null 2>&1 \
-   && command -v nirulock >/dev/null 2>&1; then
-  sleep_lock_loop & SLEEP_LOCK_PID=$!
-else
-  log "lock-before-suspend provider unavailable (needs loginctl inhibit, dbus-monitor, niructl and nirulock)"
-fi
-
 # Apply the opt-in display profile before the WM reads monitor geometry.
 # A missing profile or output must leave the connected screens usable; the
 # command restores the previous layout on a failed apply and logs the reason.
@@ -580,16 +514,20 @@ else
   log 'startup display profile skipped: niructl is not installed'
 fi
 
-# Watch for dock and hotplug layout changes for the rest of the session. The
-# watcher owns a per-DISPLAY PID file, so a second one exits immediately
-# instead of competing; start it in the background so the WM is never delayed.
+# ── The session daemon ──────────────────────────────────────────────────────
+# 0.31.0: one process, `niructl session`, does what five helpers did: the
+# night-light schedule, the power profile that follows the power source,
+# dock and hotplug layout changes, places (settings that follow the
+# network), frugal mode on battery, and the lock before suspend (a
+# logind/elogind delay inhibitor: on PrepareForSleep it locks and waits for
+# NIRULOCK's verified readiness before it lets the sleep go on, and says so
+# loudly when the lock fails). It sleeps until an event comes. It owns a
+# per-DISPLAY PID file, so a second one exits at once; start it in the
+# background so the WM is never delayed.
 if command -v niructl >/dev/null 2>&1; then
-  niructl display watch --quiet >>"$WM_LOG" 2>&1 & DISPLAY_WATCH_PID=$!
-  # Places (settings that follow the network) wait for route changes; with
-  # no places saved it only listens.
-  niructl place watch --quiet >>"$WM_LOG" 2>&1 & PLACE_PID=$!
+  start_session_daemon
 else
-  log 'display watch unavailable: niructl is not installed'
+  log 'session daemon unavailable: niructl is not installed (no display watch, night light or lock before suspend)'
 fi
 
 # The WM owns every bar, including restart and logout cleanup.
@@ -671,11 +609,11 @@ fi # end of first-start-only helpers
 # ── Helpers across a restart in place ───────────────────────────────────────
 # Every PID this script tracks, so logout still stops what an earlier copy of
 # the script started.
-TRACKED="STATUS_PID DUNST_PID NOTIFY_PID CLIPBOARD_PID GESTURES_PID STARTUP_SOUND_PID PICOM_PID IDLE_PID LOCK_PID BAT_PID AUTO_PID SLEEP_LOCK_PID NIGHTLIGHT_PID POLKIT_PID AUTOSTART_PID DISPLAY_WATCH_PID PLACE_PID NIRUSHARE_PID NIRULINK_PID NIRUDICTATE_PID POWER_PID PIPEWIRE_PID WIREPLUMBER_PID PULSE_PID"
+TRACKED="STATUS_PID DUNST_PID NOTIFY_PID CLIPBOARD_PID GESTURES_PID STARTUP_SOUND_PID PICOM_PID IDLE_PID LOCK_PID BAT_PID AUTO_PID SLEEP_LOCK_PID NIGHTLIGHT_PID POLKIT_PID AUTOSTART_PID DISPLAY_WATCH_PID PLACE_PID NIRUSHARE_PID NIRULINK_PID NIRUDICTATE_PID POWER_PID SESSION_PID PIPEWIRE_PID WIREPLUMBER_PID PULSE_PID"
 # The helpers that come from the NIRUX generation and are replaced when their
 # program changed: PID variable and program name. nirulock is never in this
 # list: a lock screen is not touched by a restart.
-REPLACEABLE="NOTIFY_PID:nirunotify CLIPBOARD_PID:niruclipboard GESTURES_PID:nirugestured IDLE_PID:niruidle NIGHTLIGHT_PID:niructl DISPLAY_WATCH_PID:niructl PLACE_PID:niructl POWER_PID:niructl NIRUSHARE_PID:nirushare NIRULINK_PID:nirulink"
+REPLACEABLE="NOTIFY_PID:nirunotify CLIPBOARD_PID:niruclipboard GESTURES_PID:nirugestured IDLE_PID:niruidle SESSION_PID:niructl NIRUSHARE_PID:nirushare NIRULINK_PID:nirulink"
 # A checksum of the program a helper was started from, so a changed program
 # is found even when it was replaced at the same path.
 program_sum() {
@@ -740,7 +678,8 @@ on_this_display() { [ -n "$(display_pids "$1")" ]; }
 display_niructl_pids() {
   for dn_pid in $(display_pids niructl); do
     dn_args=$(tr '\0' ' ' < "/proc/$dn_pid/cmdline" 2>/dev/null | cut -d' ' -f2-)
-    case "$dn_args" in "$1"*) printf '%s\n' "$dn_pid" ;; esac
+    # "session" must not match a passing `niructl session-dump`.
+    case "$dn_args" in "$1"|"$1 "*) printf '%s\n' "$dn_pid" ;; esac
   done
   return 0
 }
@@ -758,9 +697,47 @@ ensure_helper() {
   log "restart: started the missing helper: niructl $eh_args"
 }
 ensure_helpers() {
-  if nightlight_wanted; then ensure_helper NIGHTLIGHT_PID "nightlight watch"; fi
-  if power_auto_wanted; then ensure_helper POWER_PID "powerprofile watch"; fi
-  ensure_helper PLACE_PID "place watch"
+  command -v niructl >/dev/null 2>&1 && ensure_helper SESSION_PID "session"
+  return 0
+}
+# Stop every descendant of $1, but not $1 itself. The whole list is taken
+# first: a killed parent's children would no longer be found under it.
+stop_tree_children() {
+  st_found=""
+  st_queue=$1
+  while [ -n "$st_queue" ]; do
+    st_next=""
+    for st_pid in $st_queue; do
+      st_kids=$(pgrep -P "$st_pid" 2>/dev/null | tr '\n' ' ')
+      st_found="$st_found $st_kids"
+      st_next="$st_next $st_kids"
+    done
+    st_queue=$(printf '%s' "$st_next" | tr -s ' ')
+    [ "$st_queue" != " " ] || st_queue=""
+  done
+  for st_pid in $st_found; do kill "$st_pid" 2>/dev/null || :; done
+  return 0
+}
+# A script before 0.31.0 ran the session daemon's jobs as separate helpers.
+# After a restart in place into this script they are stopped (this script
+# tracks their PIDs), so the daemon that replaces them can take their locks.
+retire_legacy_helpers() {
+  rl_any=""
+  for rl_var in NIGHTLIGHT_PID DISPLAY_WATCH_PID PLACE_PID POWER_PID SLEEP_LOCK_PID; do
+    eval "rl_pid=\${$rl_var:-}"
+    [ -n "$rl_pid" ] || continue
+    if alive "$rl_pid"; then
+      # The sleep-lock loop: its inhibitor, monitor and their pipeline first,
+      # so no orphaned dbus-monitor can lock at the next suspend.
+      [ "$rl_var" != SLEEP_LOCK_PID ] || stop_tree_children "$rl_pid"
+      stop_helper "$rl_pid"
+      rl_any="$rl_any ${rl_var%_PID}"
+    fi
+    eval "$rl_var="
+  done
+  if [ -n "$rl_any" ]; then
+    log "restart: stopped the helpers niructl session replaces:$rl_any"
+  fi
   return 0
 }
 # Bars left by a manager that stopped without stopping them (a crash).
@@ -773,12 +750,9 @@ start_helper() {
     CLIPBOARD_PID) niruclipboard daemon >>"$WM_LOG" 2>&1 & CLIPBOARD_PID=$! ;;
     GESTURES_PID) nirugestured daemon >>"$WM_LOG" 2>&1 & GESTURES_PID=$! ;;
     IDLE_PID) niruidle >>"$WM_LOG" 2>&1 & IDLE_PID=$! ;;
-    NIGHTLIGHT_PID) niructl nightlight watch >>"$WM_LOG" 2>&1 & NIGHTLIGHT_PID=$! ;;
-    DISPLAY_WATCH_PID) niructl display watch --quiet >>"$WM_LOG" 2>&1 & DISPLAY_WATCH_PID=$! ;;
-    PLACE_PID) niructl place watch --quiet >>"$WM_LOG" 2>&1 & PLACE_PID=$! ;;
+    SESSION_PID) start_session_daemon ;;
     NIRUSHARE_PID) nirushare serve >>"$LOG_DIR/nirushare.log" 2>&1 & NIRUSHARE_PID=$! ;;
     NIRULINK_PID) nirulink serve >>"$WM_LOG" 2>&1 & NIRULINK_PID=$! ;;
-    POWER_PID) niructl powerprofile watch >>"$WM_LOG" 2>&1 & POWER_PID=$! ;;
   esac
 }
 # Replace each running helper whose program is no longer the installed one.
@@ -795,8 +769,8 @@ refresh_helpers() {
     rh_new=$(program_sum "$rh_name")
     [ -n "$rh_new" ] || continue
     # Also replace a helper that an older script started with its messages
-    # thrown away (niruidle, nirunotify and the night-light watcher before
-    # 0.29.0), so its log reaches the session log without a new login.
+    # thrown away (niruidle and nirunotify before 0.29.0), so its log
+    # reaches the session log without a new login.
     rh_mute=0
     if [ "$WM_LOG" != /dev/null ] && [ "$(readlink "/proc/$rh_pid/fd/2" 2>/dev/null)" = /dev/null ]; then
       rh_mute=1
@@ -834,12 +808,14 @@ restart_in_place() {
     exec "$SESSION_SCRIPT" "$@"
   fi
   log "restart: $SESSION_SCRIPT cannot be run; keeping this session script"
+  retire_legacy_helpers
   refresh_helpers
   ensure_helpers
 }
 if [ "$CONTINUE" = 1 ]; then
   import_tracked
   printf '\n=== %s restart in place ===\n' "$(date '+%Y-%m-%d %H:%M:%S')" >>"$WM_LOG" 2>/dev/null || :
+  retire_legacy_helpers
   refresh_helpers
   ensure_helpers
 else

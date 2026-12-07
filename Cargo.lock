@@ -311,12 +311,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirudbus"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "niruwm"
 version = "0.40.0"
 dependencies = [
  "chrono",
  "indexmap",
  "libc",
+ "nirudbus",
  "nirux-ipc",
  "png",
  "serde",

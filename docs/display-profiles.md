@@ -76,7 +76,8 @@ NIRU Display has the same switch, *Automatic*, in its profile header.
 
 With automatic switching on, the session's display watcher acts whenever the
 set of connected screens changes, or the lid hides or shows the built-in
-panel. The watcher is `niructl display watch`, started by `niruwm-session`.
+panel. The watcher is part of the session daemon `niructl session`, started
+by `niruwm-session` (`niructl display watch` runs it alone).
 It picks the layout in this order:
 
 1. **A profile that fits exactly.** Every screen it names is connected, and

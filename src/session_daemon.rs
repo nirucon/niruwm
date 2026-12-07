@@ -1,0 +1,1909 @@
+//! `niructl session`: one daemon for the session's watchers.
+//!
+//! Before NIRUWM 0.40 the session ran five helpers: `niructl nightlight
+//! watch` (a look every 5 s), `niructl powerprofile watch` (5 s), `niructl
+//! display watch`, `niructl place watch`, and a shell pipeline of
+//! `systemd-inhibit` / `elogind-inhibit`, `dbus-monitor` and `grep` that
+//! locked the screen before suspend. This is all of them in one process
+//! that sleeps in a single `poll` and wakes only for a reason:
+//!
+//! - kernel uevents (netlink) for the power source and display hotplug;
+//! - route netlink for places;
+//! - RandR and root-property events on one X connection;
+//! - inotify for config edits (and a test fixture's power supply);
+//! - one `CLOCK_REALTIME` timerfd for the night light's next change (it
+//!   also fires after a resume and when the clock is set), and one
+//!   `CLOCK_MONOTONIC` timerfd for short settle delays;
+//! - the system bus for logind's `PrepareForSleep`, with a delay inhibitor
+//!   taken through D-Bus (`nirudbus`), so the lock is up before the
+//!   machine sleeps, exactly as the shell pipeline did.
+//!
+//! Each part keeps the lock or PID file its old command used, so a legacy
+//! `niructl display watch` (an older session script, `nirux doctor --fix`)
+//! sees it as running. The old commands still work and run this same code
+//! with one part.
+//!
+//! The daemon also owns frugal mode: on battery (`[battery] frugal`, on by
+//! default) it sets the root property `_NIRUX_FRUGAL` (NIRUBAR stops the
+//! title scroll, NIRUSCREENSAVER and NIRULOCK pick a still scene) and stops
+//! the compositor; on AC both come back.
+
+use super::*;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::time::SystemTime;
+
+/// One job of the daemon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    Nightlight,
+    Power,
+    Display,
+    Place,
+    SleepLock,
+    Frugal,
+}
+
+impl Part {
+    const ALL: [Part; 6] = [
+        Part::Nightlight,
+        Part::Power,
+        Part::Display,
+        Part::Place,
+        Part::SleepLock,
+        Part::Frugal,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Part::Nightlight => "nightlight",
+            Part::Power => "power",
+            Part::Display => "display",
+            Part::Place => "place",
+            Part::SleepLock => "sleep-lock",
+            Part::Frugal => "frugal",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Part> {
+        Part::ALL.into_iter().find(|p| p.name() == name)
+    }
+}
+
+/// How often the power source is looked at even without a uevent, in case
+/// firmware does not send one. Only on machines with a battery.
+const POWER_SAFETY: Duration = Duration::from_secs(60);
+/// A part whose lock another process holds is tried again this often.
+const PART_RETRY: Duration = Duration::from_secs(60);
+/// Longest night-light sleep, so a daylight-saving change is caught.
+const NIGHTLIGHT_MAX_SLEEP: Duration = Duration::from_secs(3600);
+/// The night light's step while a glide is under way (as before 0.40).
+const NIGHTLIGHT_STEP: Duration = Duration::from_secs(30);
+
+fn log(msg: impl std::fmt::Display) {
+    eprintln!("niructl: session: {msg}");
+}
+
+/// A short, file-name-safe key for this display.
+fn display_key() -> String {
+    use sha2::{Digest, Sha256};
+    let display = std::env::var("DISPLAY").unwrap_or_default();
+    let key = format!("{:x}", Sha256::digest(display.as_bytes()));
+    key[..16].to_string()
+}
+
+fn runtime_dir() -> PathBuf {
+    power_auto_path()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(state_dir)
+}
+
+fn session_pid_path() -> PathBuf {
+    state_dir().join(format!("session-{}.pid", display_key()))
+}
+
+fn status_path() -> PathBuf {
+    runtime_dir().join(format!("session-{}.status", display_key()))
+}
+
+fn part_lock(name: &str) -> std::io::Result<Option<fs::File>> {
+    let dir = runtime_dir();
+    fs::create_dir_all(&dir)?;
+    let display: String = std::env::var("DISPLAY")
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    acquire_lock_at(&dir.join(format!("{name}-{display}.lock")))
+}
+
+/// Why a part did not start.
+#[derive(Debug)]
+enum StartError {
+    /// Another process runs it (an old single-purpose watcher).
+    Busy(String),
+    Failed(String),
+}
+
+impl From<String> for StartError {
+    fn from(e: String) -> Self {
+        StartError::Failed(e)
+    }
+}
+
+impl From<&str> for StartError {
+    fn from(e: &str) -> Self {
+        StartError::Failed(e.to_string())
+    }
+}
+
+type Started<T> = std::result::Result<Option<T>, StartError>;
+
+// ── Small Linux helpers ────────────────────────────────────────────────────
+
+fn timerfd(clock: libc::clockid_t) -> Option<OwnedFd> {
+    // SAFETY: plain syscall; the result is checked.
+    let fd = unsafe { libc::timerfd_create(clock, libc::TFD_CLOEXEC | libc::TFD_NONBLOCK) };
+    // SAFETY: a new descriptor nothing else owns.
+    (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn timespec(d: Duration) -> libc::timespec {
+    libc::timespec {
+        tv_sec: d.as_secs().try_into().unwrap_or(i64::MAX as _),
+        tv_nsec: d.subsec_nanos() as libc::c_long,
+    }
+}
+
+/// Arm a monotonic timer to fire once after `after` (None disarms).
+fn arm_relative(fd: &OwnedFd, after: Option<Duration>) {
+    let value = match after {
+        // Zero disarms a timerfd; a due deadline fires in one nanosecond.
+        Some(d) => timespec(d.max(Duration::from_nanos(1))),
+        None => timespec(Duration::ZERO),
+    };
+    let spec = libc::itimerspec {
+        it_interval: timespec(Duration::ZERO),
+        it_value: value,
+    };
+    // SAFETY: a valid timerfd and spec.
+    unsafe { libc::timerfd_settime(fd.as_raw_fd(), 0, &spec, std::ptr::null_mut()) };
+}
+
+/// Arm a realtime timer at the wall-clock time `at`; it is cancelled (the
+/// read fails with ECANCELED) when someone sets the clock.
+fn arm_realtime(fd: &OwnedFd, at: Option<SystemTime>) {
+    const TFD_TIMER_CANCEL_ON_SET: libc::c_int = 1 << 1;
+    let value = match at.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()) {
+        Some(d) => timespec(d.max(Duration::from_nanos(1))),
+        None => timespec(Duration::ZERO),
+    };
+    let spec = libc::itimerspec {
+        it_interval: timespec(Duration::ZERO),
+        it_value: value,
+    };
+    // SAFETY: a valid timerfd and spec.
+    unsafe {
+        libc::timerfd_settime(
+            fd.as_raw_fd(),
+            libc::TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET,
+            &spec,
+            std::ptr::null_mut(),
+        )
+    };
+}
+
+/// Read a timerfd; true when it fired or was cancelled by a clock change.
+fn drain_timer(fd: &OwnedFd) -> bool {
+    let mut count = 0u64;
+    // SAFETY: reading 8 bytes into a u64.
+    let n = unsafe {
+        libc::read(
+            fd.as_raw_fd(),
+            &mut count as *mut u64 as *mut libc::c_void,
+            8,
+        )
+    };
+    n == 8 || std::io::Error::last_os_error().raw_os_error() == Some(libc::ECANCELED)
+}
+
+/// inotify, for config edits and (in tests) a fixture power supply.
+struct Inotify {
+    fd: OwnedFd,
+}
+
+impl Inotify {
+    fn open() -> Option<Self> {
+        // SAFETY: plain syscall; the result is checked.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+        // SAFETY: a new descriptor nothing else owns.
+        (fd >= 0).then(|| Inotify {
+            fd: unsafe { OwnedFd::from_raw_fd(fd) },
+        })
+    }
+
+    fn watch(&self, path: &Path, mask: u32) -> Option<i32> {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: a valid descriptor and NUL-terminated path.
+        let wd = unsafe { libc::inotify_add_watch(self.fd.as_raw_fd(), c.as_ptr(), mask) };
+        (wd >= 0).then_some(wd)
+    }
+
+    /// The watch descriptors that had events (names are not needed).
+    fn drain(&self) -> Vec<i32> {
+        let mut wds = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            // SAFETY: reading into a local buffer.
+            let n = unsafe {
+                libc::read(
+                    self.fd.as_raw_fd(),
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                )
+            };
+            if n <= 0 {
+                return wds;
+            }
+            let mut at = 0usize;
+            let header = std::mem::size_of::<libc::inotify_event>();
+            while at + header <= n as usize {
+                // SAFETY: the kernel wrote whole events; read_unaligned copes
+                // with the byte buffer's alignment.
+                let ev: libc::inotify_event = unsafe {
+                    std::ptr::read_unaligned(buf.as_ptr().add(at) as *const libc::inotify_event)
+                };
+                if !wds.contains(&ev.wd) {
+                    wds.push(ev.wd);
+                }
+                at += header + ev.len as usize;
+            }
+        }
+    }
+}
+
+const CONFIG_MASK: u32 = libc::IN_CLOSE_WRITE
+    | libc::IN_MOVED_TO
+    | libc::IN_CREATE
+    | libc::IN_DELETE
+    | libc::IN_MOVED_FROM;
+
+/// Kernel uevents: which subsystems spoke.
+fn drain_uevents(u: &DrmUevents) -> (bool, bool) {
+    let (mut drm, mut power) = (false, false);
+    let mut buffer = [0u8; 8192];
+    loop {
+        // SAFETY: reading into a local buffer from a nonblocking socket.
+        let read = unsafe {
+            libc::recv(
+                u.fd,
+                buffer.as_mut_ptr() as *mut libc::c_void,
+                buffer.len(),
+                0,
+            )
+        };
+        if read < 0 {
+            // ENOBUFS: messages were lost; look at everything again.
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOBUFS) {
+                drm = true;
+                power = true;
+                continue;
+            }
+            return (drm, power);
+        }
+        if read == 0 {
+            return (drm, power);
+        }
+        let message = &buffer[..read as usize];
+        drm |= drm_uevent_is_hotplug(message);
+        power |= power_uevent(message);
+    }
+}
+
+// ── What happened since the last wake ──────────────────────────────────────
+
+#[derive(Default)]
+struct Wake {
+    randr: bool,
+    drm: bool,
+    power_source: bool,
+    route: bool,
+    config: bool,
+    studio: bool,
+    nightlight_timer: bool,
+    resumed: bool,
+}
+
+// ── Night light ────────────────────────────────────────────────────────────
+
+struct Nightlight {
+    light: NightLight,
+    stamp: Option<(SystemTime, u64)>,
+    next: Option<SystemTime>,
+    _lock: fs::File,
+}
+
+impl Nightlight {
+    fn start() -> Started<Self> {
+        if !which("gammastep") {
+            log("night light: gammastep is not installed; not watching");
+            return Ok(None);
+        }
+        let Some(lock) = part_lock("nightlight-watch").map_err(|e| e.to_string())? else {
+            return Err(StartError::Busy(
+                "a night-light watcher already runs for this display".into(),
+            ));
+        };
+        let light = NightLight::new(&nightlight_initial_config());
+        eprintln!("niructl: nightlight: watching, mode {}", light.nl.mode);
+        let mut n = Nightlight {
+            light,
+            stamp: nightlight_config_stamp(),
+            next: None,
+            _lock: lock,
+        };
+        n.reconcile();
+        Ok(Some(n))
+    }
+
+    fn reconcile(&mut self) {
+        if self.light.nl.mode != "manual" {
+            if let Err(e) = self.light.reconcile() {
+                eprintln!("niructl: nightlight: {e}");
+            }
+        }
+        self.next = self.light.next_change().map(|d| SystemTime::now() + d);
+    }
+
+    fn wake(&mut self, w: &Wake) {
+        if w.config {
+            let now_stamp = nightlight_config_stamp();
+            if now_stamp != self.stamp {
+                self.stamp = now_stamp;
+                match Config::load() {
+                    Ok(c) => {
+                        let next = NightLight::new(&c);
+                        if next.nl.mode != self.light.nl.mode {
+                            eprintln!(
+                                "niructl: nightlight: mode {} -> {}",
+                                self.light.nl.mode, next.nl.mode
+                            );
+                        }
+                        self.light = next;
+                        self.reconcile();
+                        return;
+                    }
+                    Err(e) => eprintln!(
+                        "niructl: nightlight: config has an error, keeping the last good settings: {e}"
+                    ),
+                }
+            }
+        }
+        let due = self.next.is_some_and(|at| SystemTime::now() >= at);
+        if w.nightlight_timer || due || w.resumed {
+            self.reconcile();
+        }
+    }
+
+    fn status(&self) -> String {
+        format!("watching, mode {}", self.light.nl.mode)
+    }
+}
+
+impl NightLight {
+    /// What the schedule wants at local time `t`: (kelvin, night). None for
+    /// modes without a computable schedule (manual, solar).
+    fn scheduled_at(&self, t: chrono::NaiveDateTime) -> Option<(Option<u32>, bool)> {
+        let nl = &self.nl;
+        match nl.mode.as_str() {
+            "fixed" => {
+                let on = clock_minutes(&nl.on)?;
+                let off = clock_minutes(&nl.off)?;
+                let now = t.hour() * 60 + t.minute();
+                let night = fixed_schedule_active(now, on, off);
+                Some((night.then_some(nl.temperature), night))
+            }
+            "gradual" => {
+                let (lat, lon) = (self.latitude, self.longitude);
+                let p = nightlight::position(&self.gradual(), t, |date| {
+                    nightlight::sun_times(lat, lon, date)
+                });
+                Some((Some(p.kelvin.unwrap_or(nl.day_temperature)), p.night()))
+            }
+            _ => None,
+        }
+    }
+
+    /// How long until the schedule wants something else. Manual mode never
+    /// changes; solar asks gammastep, so it keeps the 30 s step. During a
+    /// glide the step is 30 s as before 0.40; otherwise the watcher sleeps
+    /// until the minute before the next change.
+    fn next_change(&self) -> Option<Duration> {
+        match self.nl.mode.as_str() {
+            "manual" => return None,
+            "fixed" | "gradual" => {}
+            _ => return Some(NIGHTLIGHT_STEP),
+        }
+        let now = nightlight_now();
+        let Some(first) = self.scheduled_at(now) else {
+            return Some(NIGHTLIGHT_STEP);
+        };
+        let max_minutes = NIGHTLIGHT_MAX_SLEEP.as_secs() / 60;
+        for minute in 1..=max_minutes {
+            let t = now + chrono::Duration::minutes(minute as i64);
+            if self.scheduled_at(t) != Some(first) {
+                let before = Duration::from_secs((minute - 1) * 60);
+                return Some(before.max(NIGHTLIGHT_STEP));
+            }
+        }
+        Some(NIGHTLIGHT_MAX_SLEEP)
+    }
+}
+
+// ── Power source, power profile ────────────────────────────────────────────
+
+struct Power {
+    cfg: crate::config::BatteryConfig,
+    auto: PowerAuto,
+    studio: bool,
+    pending: bool,
+    _lock: fs::File,
+}
+
+impl Power {
+    /// The checks `niructl powerprofile watch` always made; None (with the
+    /// same message) when there is nothing to watch.
+    fn start(studio: bool, source: &str) -> Started<Self> {
+        let cfg = Config::load().map(|c| c.battery).unwrap_or_default();
+        if !cfg.auto_profile {
+            println!("automatic power profile is off ([battery] auto_profile)");
+            return Ok(None);
+        }
+        if program("powerprofilesctl").is_none() {
+            println!("powerprofilesctl (power-profiles-daemon) is not installed; nothing to watch");
+            return Ok(None);
+        }
+        if source == "unknown" {
+            println!("no system battery; nothing to watch");
+            return Ok(None);
+        }
+        let Some(lock) = part_lock("power-watch").map_err(|e| e.to_string())? else {
+            return Err(StartError::Busy(
+                "a power profile watcher already runs for this display".into(),
+            ));
+        };
+        let mut auto = power_auto_read();
+        auto.hold = false;
+        match power_auto_apply(&cfg, source, studio, &mut auto) {
+            Ok(line) => println!("{line}"),
+            Err(e) => eprintln!("niructl powerprofile watch: {e}"),
+        }
+        let _ = power_auto_write(&auto);
+        Ok(Some(Power {
+            cfg,
+            auto,
+            studio,
+            pending: studio,
+            _lock: lock,
+        }))
+    }
+
+    /// One look, as the old loop made every 5 seconds.
+    fn look(&mut self, now: &str, studio_now: bool) {
+        let last = self.auto.source.clone();
+        if power_step(&last, now, self.studio, studio_now, &mut self.pending) == PowerStep::Apply {
+            let cfg = Config::load()
+                .map(|c| c.battery)
+                .unwrap_or(self.cfg.clone());
+            let mut next = power_auto_read();
+            next.hold = false;
+            match power_auto_apply(&cfg, now, studio_now, &mut next) {
+                Ok(line) => println!("{line}"),
+                Err(e) => eprintln!("niructl powerprofile watch: {e}"),
+            }
+            self.auto = next;
+            let _ = power_auto_write(&self.auto);
+        } else if now != last {
+            // Studio mode holds it: remember the source, apply later.
+            self.auto.source = now.to_string();
+            self.auto.hold = false;
+            let _ = power_auto_write(&self.auto);
+        }
+        self.studio = studio_now;
+    }
+
+    fn status(&self) -> String {
+        format!(
+            "on {}{}",
+            self.auto.source,
+            if self.pending {
+                ", waiting for studio mode to end"
+            } else {
+                ""
+            }
+        )
+    }
+}
+
+// ── Frugal mode ────────────────────────────────────────────────────────────
+
+/// Root property: "1" while frugal mode is on.
+pub(crate) const FRUGAL_PROPERTY: &str = "_NIRUX_FRUGAL";
+/// Root property: the compositor command line frugal mode stopped (NUL
+/// separated), so it can be started again on AC. On the root window it ends
+/// with the X server, so a stale value can never leak into a new session.
+const FRUGAL_PICOM: &str = "_NIRUX_FRUGAL_PICOM";
+
+/// Whether frugal mode is wanted for this source and setting.
+pub(crate) fn frugal_wanted(enabled: bool, source: &str) -> bool {
+    enabled && source == "battery"
+}
+
+struct Frugal {
+    enabled: bool,
+    active: bool,
+    /// A compositor to start again once studio mode lets go.
+    restore_waiting: bool,
+}
+
+fn root_text(c: &RustConnection, root: Window, name: &str) -> Option<Vec<u8>> {
+    let atom = atom_named(c, name).ok()?;
+    let reply = c
+        .get_property(false, root, atom, AtomEnum::ANY, 0, 1024)
+        .ok()?
+        .reply()
+        .ok()?;
+    (reply.type_ != u32::from(AtomEnum::NONE)).then_some(reply.value)
+}
+
+fn set_root_text(c: &RustConnection, root: Window, name: &str, value: Option<&[u8]>) {
+    let Ok(atom) = atom_named(c, name) else {
+        return;
+    };
+    let _ = match value {
+        Some(v) => c
+            .change_property(
+                PropMode::REPLACE,
+                root,
+                atom,
+                AtomEnum::STRING,
+                8,
+                v.len() as u32,
+                v,
+            )
+            .map(|_| ()),
+        None => c.delete_property(root, atom).map(|_| ()),
+    };
+    let _ = c.flush();
+}
+
+impl Frugal {
+    fn start(x: Option<&X>) -> Option<Self> {
+        let x = x?;
+        let enabled = Config::load().map(|c| c.battery.frugal).unwrap_or(true);
+        let active = root_text(&x.c, x.root, FRUGAL_PROPERTY).is_some_and(|v| v == b"1");
+        Some(Frugal {
+            enabled,
+            active,
+            restore_waiting: root_text(&x.c, x.root, FRUGAL_PICOM).is_some(),
+        })
+    }
+
+    fn look(&mut self, x: &X, source: &str, studio: bool, config: bool) {
+        if config {
+            let enabled = Config::load()
+                .map(|c| c.battery.frugal)
+                .unwrap_or(self.enabled);
+            if enabled != self.enabled {
+                log(format!(
+                    "frugal mode {} ([battery] frugal)",
+                    if enabled { "allowed" } else { "switched off" }
+                ));
+            }
+            self.enabled = enabled;
+        }
+        let wanted = frugal_wanted(self.enabled, source);
+        if wanted && !self.active {
+            self.enter(x);
+        } else if !wanted && self.active {
+            self.leave(x, studio);
+        } else if !wanted && self.restore_waiting {
+            self.restore(x, studio);
+        }
+    }
+
+    fn enter(&mut self, x: &X) {
+        self.active = true;
+        set_root_text(&x.c, x.root, FRUGAL_PROPERTY, Some(b"1"));
+        let display = std::env::var("DISPLAY").unwrap_or_default();
+        let running = studio::session_picoms(&display);
+        let mut what = "title scroll and screensaver/lock animation off".to_string();
+        if let Some((_, argv)) = running.first() {
+            if root_text(&x.c, x.root, FRUGAL_PICOM).is_none() {
+                set_root_text(&x.c, x.root, FRUGAL_PICOM, Some(argv.join("\0").as_bytes()));
+            }
+            let pids: Vec<u32> = running.iter().map(|(p, _)| *p).collect();
+            if studio::stop_picoms(&pids) {
+                what.push_str(", compositor stopped");
+            } else {
+                what.push_str(", the compositor did not stop");
+            }
+            self.restore_waiting = true;
+        }
+        log(format!("on battery: frugal mode on ({what})"));
+    }
+
+    fn leave(&mut self, x: &X, studio: bool) {
+        self.active = false;
+        set_root_text(&x.c, x.root, FRUGAL_PROPERTY, None);
+        log("frugal mode off");
+        self.restore(x, studio);
+    }
+
+    /// Start the compositor frugal mode stopped, unless studio mode holds
+    /// it off (then when it ends) or one runs again already.
+    fn restore(&mut self, x: &X, studio: bool) {
+        let Some(saved) = root_text(&x.c, x.root, FRUGAL_PICOM) else {
+            self.restore_waiting = false;
+            return;
+        };
+        if studio {
+            self.restore_waiting = true;
+            return;
+        }
+        self.restore_waiting = false;
+        set_root_text(&x.c, x.root, FRUGAL_PICOM, None);
+        let display = std::env::var("DISPLAY").unwrap_or_default();
+        if !studio::session_picoms(&display).is_empty() {
+            log("compositor already running again; left as it is");
+            return;
+        }
+        let argv: Vec<String> = saved
+            .split(|b| *b == 0)
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .filter(|a| !a.is_empty())
+            .collect();
+        if argv.is_empty() {
+            return;
+        }
+        match studio::start_picom(&argv, &display) {
+            Ok(()) => log("compositor started again"),
+            Err(e) => log(format!("compositor: {e}")),
+        }
+    }
+
+    fn status(&self, source: &str) -> String {
+        frugal_line(self.enabled, self.active, source)
+    }
+}
+
+/// The one line `niructl frugal` and `niructl session status` print.
+pub(crate) fn frugal_line(enabled: bool, active: bool, source: &str) -> String {
+    if source == "unknown" {
+        return "off (no system battery)".into();
+    }
+    if !enabled {
+        return "off ([battery] frugal = false)".into();
+    }
+    if active {
+        "on (on battery: no title scroll, still screensaver and lock, compositor off)".into()
+    } else {
+        format!("off (on {source}; on battery it turns on)")
+    }
+}
+
+// ── Sleep lock (logind delay inhibitor) ────────────────────────────────────
+
+struct SleepLock {
+    bus: Option<nirudbus::Connection>,
+    inhibitor: Option<OwnedFd>,
+    retry_at: Option<Instant>,
+    backoff: Duration,
+    said_unavailable: bool,
+    locking: Option<std::thread::JoinHandle<()>>,
+}
+
+const LOGIND: &str = "org.freedesktop.login1";
+const LOGIND_PATH: &str = "/org/freedesktop/login1";
+const LOGIND_MANAGER: &str = "org.freedesktop.login1.Manager";
+
+impl SleepLock {
+    fn start() -> Option<Self> {
+        if program("nirulock").is_none() {
+            log("lock-before-suspend provider unavailable (needs nirulock)");
+            return None;
+        }
+        let mut s = SleepLock {
+            bus: None,
+            inhibitor: None,
+            retry_at: None,
+            backoff: Duration::from_secs(5),
+            said_unavailable: false,
+            locking: None,
+        };
+        s.connect();
+        Some(s)
+    }
+
+    fn connect(&mut self) {
+        self.retry_at = None;
+        let result = (|| -> nirudbus::Result<nirudbus::Connection> {
+            let mut bus = nirudbus::Connection::system()?;
+            if !bus.unix_fds() {
+                return Err(nirudbus::Error::Io(std::io::Error::other(
+                    "the system bus does not pass file descriptors",
+                )));
+            }
+            bus.add_match(&format!(
+                "type='signal',sender='{LOGIND}',path='{LOGIND_PATH}',interface='{LOGIND_MANAGER}',member='PrepareForSleep'"
+            ))?;
+            Ok(bus)
+        })();
+        match result {
+            Ok(bus) => {
+                self.bus = Some(bus);
+                if self.take_inhibitor() {
+                    if self.said_unavailable {
+                        log("lock before suspend: logind is reachable again");
+                    }
+                    self.said_unavailable = false;
+                    self.backoff = Duration::from_secs(5);
+                }
+            }
+            Err(e) => self.unavailable(&e.to_string()),
+        }
+    }
+
+    fn unavailable(&mut self, why: &str) {
+        if !self.said_unavailable {
+            log(format!(
+                "lock-before-suspend provider unavailable ({why}); trying again"
+            ));
+            self.said_unavailable = true;
+        }
+        self.bus = None;
+        self.inhibitor = None;
+        self.retry_at = Some(Instant::now() + self.backoff);
+        self.backoff = (self.backoff * 2).min(Duration::from_secs(300));
+    }
+
+    /// Hold a delay inhibitor for sleep, as `systemd-inhibit --what=sleep
+    /// --mode=delay --who=NIRU --why="Lock before suspend"` did.
+    fn take_inhibitor(&mut self) -> bool {
+        let Some(bus) = self.bus.as_mut() else {
+            return false;
+        };
+        let call = nirudbus::Message::method_call(LOGIND, LOGIND_PATH, LOGIND_MANAGER, "Inhibit")
+            .arg("sleep")
+            .arg("NIRU")
+            .arg("Lock before suspend")
+            .arg("delay");
+        match bus.call(call, Some(Duration::from_secs(10))) {
+            Ok(mut reply) => match reply.take_fd(0) {
+                Some(fd) => {
+                    self.inhibitor = Some(fd);
+                    true
+                }
+                None => {
+                    self.unavailable("logind returned no inhibitor");
+                    false
+                }
+            },
+            Err(e) => {
+                self.unavailable(&format!("Inhibit: {e}"));
+                false
+            }
+        }
+    }
+
+    fn fd(&self) -> Option<RawFd> {
+        self.bus.as_ref().map(|b| b.as_raw_fd())
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.retry_at
+    }
+
+    fn has_pending(&self) -> bool {
+        self.bus.as_ref().is_some_and(|b| b.has_pending())
+    }
+
+    /// Read the bus; true when the machine just woke up.
+    fn read(&mut self) -> bool {
+        let mut woke = false;
+        loop {
+            let Some(bus) = self.bus.as_mut() else {
+                return woke;
+            };
+            match bus.try_receive() {
+                Ok(Some(m)) => {
+                    if m.is_signal(LOGIND_MANAGER, "PrepareForSleep") {
+                        match m.bool(0) {
+                            Some(true) => self.before_sleep(),
+                            Some(false) => {
+                                woke = true;
+                                self.after_wake();
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                Ok(None) => return woke,
+                Err(e) => {
+                    self.said_unavailable = false;
+                    self.unavailable(&format!("system bus: {e}"));
+                    return woke;
+                }
+            }
+        }
+    }
+
+    /// Lock, wait for NIRULOCK's verified readiness, then let the sleep go
+    /// on by closing the inhibitor. On its own thread, so the other parts
+    /// keep running; the thread owns the inhibitor until the lock is up.
+    fn before_sleep(&mut self) {
+        let inhibitor = self.inhibitor.take();
+        if let Some(previous) = self.locking.take() {
+            let _ = previous.join();
+        }
+        let started = std::thread::Builder::new()
+            .name("sleep-lock".into())
+            .spawn(move || {
+                let niructl = program("niructl").unwrap_or_else(|| {
+                    std::env::current_exe()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_else(|_| "niructl".into())
+                });
+                // Which session programs run, so the wake-up can start the
+                // ones that die with the suspend (niructl autostart revive).
+                run_bounded(&niructl, &["autostart", "snapshot"], Duration::from_secs(3));
+                let locked = std::process::Command::new(&niructl)
+                    .args(["lock", "--reason", "suspend"])
+                    .stdin(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !locked {
+                    eprintln!("niruwm-session: lock failed; external suspend delay is finite and the system may sleep unlocked");
+                    if let Some(send) = program("notify-send") {
+                        let _ = std::process::Command::new(send)
+                            .args([
+                                "-a",
+                                "NIRUX",
+                                "-u",
+                                "critical",
+                                "Lock before suspend failed",
+                                "The display locker did not become ready. The system may suspend unlocked.",
+                            ])
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .status();
+                    }
+                }
+                drop(inhibitor);
+            });
+        match started {
+            Ok(handle) => self.locking = Some(handle),
+            Err(e) => log(format!("cannot start the lock before suspend: {e}")),
+        }
+    }
+
+    fn after_wake(&mut self) {
+        if self.inhibitor.is_none() {
+            self.take_inhibitor();
+        }
+    }
+
+    fn status(&self) -> String {
+        if self.inhibitor.is_some() {
+            "holding the logind delay inhibitor (NIRU, Lock before suspend)".into()
+        } else if self.locking.as_ref().is_some_and(|h| !h.is_finished()) {
+            "locking before sleep".into()
+        } else {
+            "logind not reachable; trying again".into()
+        }
+    }
+}
+
+/// Run a program and give up on it after `limit` (like `timeout 3 ...`).
+fn run_bounded(program: &str, args: &[&str], limit: Duration) {
+    let Ok(mut child) = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+// ── Display watch ──────────────────────────────────────────────────────────
+
+struct DisplayWatch {
+    quiet: bool,
+    seen: DisplaySeen,
+    lid_was: Option<bool>,
+    pending: Option<Instant>,
+    slept: f64,
+    woke_at: Option<Instant>,
+    deferred: bool,
+    retry_next: Option<u64>,
+    last_step: Instant,
+    _guard: WatchPidFile,
+}
+
+const DISPLAY_SETTLE: Duration = Duration::from_millis(700);
+/// Waking from sleep: some GPUs (amdgpu does a full reset) bring the
+/// screens back in the server's default layout, without rotation. That is
+/// not the user's choice, so for a short while after a wake a layout change
+/// on the same screens restores the layout from before the sleep.
+const DISPLAY_AFTER_SLEEP: Duration = Duration::from_secs(45);
+
+impl DisplayWatch {
+    fn start(quiet: bool) -> Started<Self> {
+        let guard = match WatchPidFile::acquire(display_watch_pid_path(), std::process::id())
+            .map_err(|e| StartError::Failed(e.to_string()))?
+        {
+            Some(guard) => guard,
+            None => {
+                return Err(StartError::Busy(
+                    "display watch is already running for this display".into(),
+                ))
+            }
+        };
+        if !quiet {
+            println!("display watch: waiting for RandR events");
+        }
+        let mut d = DisplayWatch {
+            quiet,
+            seen: DisplaySeen::read(),
+            lid_was: None,
+            pending: None,
+            slept: suspended_seconds(),
+            woke_at: None,
+            deferred: false,
+            retry_next: None,
+            last_step: Instant::now(),
+            _guard: guard,
+        };
+        d.lid_was = d.seen.lid;
+        if display_read_file()
+            .map(|file| file.automatic)
+            .unwrap_or(false)
+        {
+            match display_auto_reconcile(DisplayTrigger::Start, quiet) {
+                Ok(done) => d.deferred = !done,
+                Err(error) => eprintln!("niructl: display watch: {error}"),
+            }
+            d.seen = DisplaySeen::read();
+            d.retry_next = display_retry_next();
+        }
+        Ok(Some(d))
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        let mut at = self.pending;
+        let mut tighten = |t: Instant| at = Some(at.map_or(t, |a| a.min(t)));
+        // Only the lid has no event the session can read without root, so
+        // it is read once a second, and only while it can matter.
+        if self.deferred || self.seen.lid_matters {
+            tighten(self.last_step + Duration::from_secs(1));
+        }
+        if let Some(next) = self.retry_next {
+            tighten(Instant::now() + Duration::from_secs(next.saturating_sub(now_secs()).max(1)));
+        }
+        at
+    }
+
+    /// One pass of the old loop after its poll.
+    fn step(&mut self, mut events: bool) {
+        self.last_step = Instant::now();
+        let quiet = self.quiet;
+        let slept_now = suspended_seconds();
+        if woke_from_sleep(self.slept, slept_now) {
+            self.woke_at = Some(Instant::now());
+            events = true;
+        }
+        self.slept = slept_now;
+        if events {
+            self.pending = Some(Instant::now() + DISPLAY_SETTLE);
+        }
+        let lid_now = if self.seen.lid_matters {
+            display_lid_closed()
+        } else {
+            None
+        };
+        if lid_closed_now(self.lid_was, lid_now) {
+            lock_on_docked_lid_close();
+        }
+        self.lid_was = lid_now;
+        if self.seen.lid_matters && self.pending.is_none() && display_lid_closed() != self.seen.lid
+        {
+            self.pending = Some(Instant::now() + Duration::from_millis(300));
+        }
+        if self.deferred && self.pending.is_none() && display_preview_read().is_none() {
+            self.pending = Some(Instant::now());
+        }
+        // The file is read only when something is due, not on every lid poll.
+        let due = self.pending.is_some_and(|at| Instant::now() >= at)
+            || (self.pending.is_none() && self.retry_next.is_some_and(|next| now_secs() >= next));
+        if !due {
+            return;
+        }
+        let automatic = display_read_file()
+            .map(|file| file.automatic)
+            .unwrap_or(false);
+        if automatic
+            && self.pending.is_none()
+            && self.retry_next.is_some_and(|next| now_secs() >= next)
+        {
+            if let Err(error) = display_auto_reconcile(DisplayTrigger::Retry, quiet) {
+                eprintln!("niructl: display watch: {error}");
+            }
+            self.seen = DisplaySeen::read();
+            self.retry_next = display_retry_next();
+            return;
+        }
+        if !self.pending.is_some_and(|at| Instant::now() >= at) {
+            return;
+        }
+        self.pending = None;
+        let now_seen = DisplaySeen::read();
+        if display_preview_read().is_some() {
+            // Never act during a preview; look again when it has ended.
+            self.deferred = true;
+            return;
+        }
+        self.deferred = false;
+        let after_sleep = self
+            .woke_at
+            .is_some_and(|at| at.elapsed() < DISPLAY_AFTER_SLEEP);
+        if after_sleep && now_seen.set == self.seen.set && now_seen.layout != self.seen.layout {
+            let restored = display_restore_after_sleep(quiet).unwrap_or_else(|error| {
+                eprintln!("niructl: display watch: {error}");
+                false
+            });
+            if !restored {
+                let result = if automatic {
+                    display_auto_reconcile(DisplayTrigger::Screens, quiet).map(|_| ())
+                } else {
+                    display_watch_reconcile(quiet, true)
+                };
+                if let Err(error) = result {
+                    eprintln!("niructl: display watch: {error}");
+                }
+            }
+            self.seen = DisplaySeen::read();
+            self.retry_next = if automatic {
+                display_retry_next()
+            } else {
+                None
+            };
+            return;
+        }
+        if now_seen.set != self.seen.set {
+            if automatic {
+                match display_auto_reconcile(DisplayTrigger::Screens, quiet) {
+                    Ok(done) => self.deferred = !done,
+                    Err(error) => eprintln!("niructl: display watch: {error}"),
+                }
+            } else if now_seen.legacy != self.seen.legacy {
+                let allow_startup = now_seen.connected != self.seen.connected;
+                if let Err(error) = display_watch_reconcile(quiet, allow_startup) {
+                    eprintln!("niructl: display watch: {error}");
+                }
+            }
+        } else if now_seen.layout != self.seen.layout {
+            if automatic {
+                if let Err(error) = display_auto_observe() {
+                    eprintln!("niructl: display watch: {error}");
+                }
+            } else if now_seen.legacy != self.seen.legacy {
+                // A manual change keeps the user's choice; it only re-homes
+                // windows, exactly as before the automation existed.
+                let allow_startup = now_seen.connected != self.seen.connected;
+                if let Err(error) = display_watch_reconcile(quiet, allow_startup) {
+                    eprintln!("niructl: display watch: {error}");
+                }
+            }
+            if !automatic {
+                let _ = display_auto_observe();
+            }
+        }
+        // Record the settled state, so our own change does not look like a
+        // new one when its RandR events arrive.
+        self.seen = DisplaySeen::read();
+        self.retry_next = if automatic {
+            display_retry_next()
+        } else {
+            None
+        };
+    }
+
+    fn status(&self) -> String {
+        if self.seen.lid_matters {
+            "watching RandR and hotplug events (reading the lid while docked)".into()
+        } else {
+            "watching RandR and hotplug events".into()
+        }
+    }
+}
+
+// ── Places ─────────────────────────────────────────────────────────────────
+
+struct PlaceWatch {
+    quiet: bool,
+    events: RouteEvents,
+    due: Option<Instant>,
+    nothing_since: Option<Instant>,
+    _pid: WatchPidFile,
+}
+
+const PLACE_SETTLE: Duration = Duration::from_millis(1500);
+
+impl PlaceWatch {
+    fn start(quiet: bool) -> Started<Self> {
+        let pid = match WatchPidFile::acquire(place_watch_pid_path(), std::process::id())
+            .map_err(|e| StartError::Failed(e.to_string()))?
+        {
+            Some(guard) => guard,
+            None => return Err(StartError::Busy("place watch is already running".into())),
+        };
+        let events = RouteEvents::open().ok_or("cannot listen for network changes")?;
+        // A new session: enter where the machine is now.
+        match place_evaluate() {
+            Ok((target, _)) => {
+                if let Err(error) = place_transition(target.as_ref(), true, quiet) {
+                    eprintln!("niructl: place watch: {error}");
+                }
+            }
+            Err(error) => return Err(StartError::Failed(error.to_string())),
+        }
+        Ok(Some(PlaceWatch {
+            quiet,
+            events,
+            due: None,
+            nothing_since: None,
+            _pid: pid,
+        }))
+    }
+
+    fn leave_after() -> Duration {
+        Duration::from_secs(place::LEAVE_AFTER_SECS)
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        [
+            self.due,
+            self.nothing_since.map(|at| at + Self::leave_after()),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    fn step(&mut self, route: bool) {
+        if route {
+            self.due = Some(Instant::now() + PLACE_SETTLE);
+            return;
+        }
+        let now = Instant::now();
+        let settle_done = self.due.is_some_and(|at| now >= at);
+        let leave_done = self
+            .nothing_since
+            .is_some_and(|at| now >= at + Self::leave_after());
+        if !settle_done && !leave_done {
+            return;
+        }
+        self.due = None;
+        let target = match place_evaluate() {
+            Ok((target, _)) => target,
+            Err(error) => {
+                eprintln!("niructl: place watch: {error}");
+                return;
+            }
+        };
+        let current = place_state().current;
+        if target.is_none() && current.is_some() {
+            // Not known for a moment: leave only when it stays that way.
+            match self.nothing_since {
+                Some(at) if now >= at + Self::leave_after() => self.nothing_since = None,
+                Some(_) => return,
+                None => {
+                    self.nothing_since = Some(now);
+                    return;
+                }
+            }
+        } else {
+            self.nothing_since = None;
+        }
+        if let Err(error) = place_transition(target.as_ref(), false, self.quiet) {
+            eprintln!("niructl: place watch: {error}");
+        }
+    }
+}
+
+// ── The X connection the parts share ───────────────────────────────────────
+
+struct X {
+    c: RustConnection,
+    root: Window,
+    studio_atom: Atom,
+    /// Root property events selected (only while studio mode matters).
+    watching_root: bool,
+}
+
+impl X {
+    fn open(randr: bool) -> Option<Self> {
+        std::env::var_os("DISPLAY")?;
+        let (c, screen) = x11rb::connect(None).ok()?;
+        let root = c.setup().roots[screen].root;
+        if randr {
+            let ok = c
+                .randr_query_version(1, 5)
+                .ok()
+                .and_then(|r| r.reply().ok());
+            if ok.is_some() {
+                let _ = c.randr_select_input(
+                    root,
+                    x11rb::protocol::randr::NotifyMask::SCREEN_CHANGE
+                        | x11rb::protocol::randr::NotifyMask::OUTPUT_CHANGE
+                        | x11rb::protocol::randr::NotifyMask::CRTC_CHANGE,
+                );
+            }
+        }
+        let studio_atom = atom_named(&c, studio::SWITCH).ok()?;
+        let _ = c.flush();
+        Some(X {
+            c,
+            root,
+            studio_atom,
+            watching_root: false,
+        })
+    }
+
+    fn studio_on(&self) -> bool {
+        self.c
+            .get_property(false, self.root, self.studio_atom, AtomEnum::ANY, 0, 16)
+            .ok()
+            .and_then(|r| r.reply().ok())
+            .is_some_and(|r| String::from_utf8_lossy(&r.value).trim() == "on")
+    }
+
+    /// Root property events cost a wake-up on every focus change, so they
+    /// are selected only while a part waits for studio mode to end.
+    fn watch_root(&mut self, on: bool) {
+        if on == self.watching_root {
+            return;
+        }
+        let mask = if on {
+            EventMask::PROPERTY_CHANGE
+        } else {
+            EventMask::NO_EVENT
+        };
+        let _ = self.c.change_window_attributes(
+            self.root,
+            &ChangeWindowAttributesAux::new().event_mask(mask),
+        );
+        let _ = self.c.flush();
+        self.watching_root = on;
+    }
+
+    fn drain(&self, w: &mut Wake) -> bool {
+        let mut alive = true;
+        loop {
+            match self.c.poll_for_event() {
+                Ok(Some(event)) => match event {
+                    x11rb::protocol::Event::RandrScreenChangeNotify(_)
+                    | x11rb::protocol::Event::RandrNotify(_) => w.randr = true,
+                    x11rb::protocol::Event::PropertyNotify(e)
+                        if e.window == self.root && e.atom == self.studio_atom =>
+                    {
+                        w.studio = true
+                    }
+                    _ => {}
+                },
+                Ok(None) => break,
+                Err(_) => {
+                    alive = false;
+                    break;
+                }
+            }
+        }
+        alive
+    }
+}
+
+use x11rb::rust_connection::RustConnection;
+
+// ── The daemon ─────────────────────────────────────────────────────────────
+
+pub(crate) struct Options {
+    pub parts: Vec<Part>,
+    pub quiet: bool,
+    /// Started as one of the old single-purpose commands: a part that cannot
+    /// run ends the command with its old message instead of a log line.
+    pub legacy: bool,
+}
+
+struct Daemon {
+    opts: Options,
+    x: Option<X>,
+    uevents: Option<DrmUevents>,
+    inotify: Option<Inotify>,
+    config_wd: Option<i32>,
+    config_parent_wd: Option<i32>,
+    supply_wds: Vec<i32>,
+    mono: Option<OwnedFd>,
+    real: Option<OwnedFd>,
+    source: String,
+    next_power_look: Option<Instant>,
+    nightlight: Option<Nightlight>,
+    power: Option<Power>,
+    display: Option<DisplayWatch>,
+    place: Option<PlaceWatch>,
+    sleep_lock: Option<SleepLock>,
+    frugal: Option<Frugal>,
+    /// Parts another process holds; tried again later.
+    waiting: Vec<Part>,
+    retry_parts_at: Option<Instant>,
+    status_written: String,
+}
+
+impl Daemon {
+    fn wants(&self, p: Part) -> bool {
+        self.opts.parts.contains(&p)
+    }
+
+    fn studio_on(&self) -> bool {
+        self.x.as_ref().is_some_and(X::studio_on)
+    }
+
+    /// Start one part. Err for one another process holds.
+    fn start_part(&mut self, p: Part) -> std::result::Result<(), StartError> {
+        let quiet = self.opts.quiet;
+        match p {
+            Part::Nightlight => self.nightlight = Nightlight::start()?,
+            Part::Power => {
+                let studio = self.studio_on();
+                self.power = Power::start(studio, &self.source)?;
+            }
+            Part::Display => self.display = DisplayWatch::start(quiet)?,
+            Part::Place => self.place = PlaceWatch::start(quiet)?,
+            Part::SleepLock => self.sleep_lock = SleepLock::start(),
+            Part::Frugal => {
+                if self.source != "unknown" {
+                    self.frugal = Frugal::start(self.x.as_ref());
+                    if let (Some(f), Some(x)) = (self.frugal.as_mut(), self.x.as_ref()) {
+                        let studio = x.studio_on();
+                        f.look(x, &self.source, studio, false);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn running(&self, p: Part) -> bool {
+        match p {
+            Part::Nightlight => self.nightlight.is_some(),
+            Part::Power => self.power.is_some(),
+            Part::Display => self.display.is_some(),
+            Part::Place => self.place.is_some(),
+            Part::SleepLock => self.sleep_lock.is_some(),
+            Part::Frugal => self.frugal.is_some(),
+        }
+    }
+
+    fn watch_config(&mut self) {
+        let Some(ino) = self.inotify.as_ref() else {
+            return;
+        };
+        if self.config_wd.is_none() {
+            self.config_wd = ino.watch(&config::directory(), CONFIG_MASK);
+        }
+        if self.config_wd.is_none() && self.config_parent_wd.is_none() {
+            // The directory does not exist yet: wait for it in its parent.
+            if let Some(parent) = config::directory().parent() {
+                self.config_parent_wd = ino.watch(parent, libc::IN_CREATE | libc::IN_MOVED_TO);
+            }
+        }
+    }
+
+    /// A test fixture's power supply is a normal directory, where file
+    /// changes come as inotify events instead of uevents. Not for /sys.
+    fn watch_supply(&mut self) {
+        let Some(ino) = self.inotify.as_ref() else {
+            return;
+        };
+        let root = power_supply_root();
+        if root.starts_with("/sys") {
+            return;
+        }
+        if let Some(wd) = ino.watch(&root, CONFIG_MASK) {
+            self.supply_wds.push(wd);
+        }
+        if let Ok(entries) = fs::read_dir(&root) {
+            for e in entries.flatten() {
+                if let Some(wd) = ino.watch(&e.path(), CONFIG_MASK | libc::IN_MODIFY) {
+                    self.supply_wds.push(wd);
+                }
+            }
+        }
+    }
+
+    fn write_status(&mut self) {
+        let mut lines = vec![format!("pid: {}", std::process::id())];
+        for p in Part::ALL {
+            if !self.wants(p) {
+                continue;
+            }
+            let text = match p {
+                Part::Nightlight => self.nightlight.as_ref().map(Nightlight::status),
+                Part::Power => self.power.as_ref().map(Power::status),
+                Part::Display => self.display.as_ref().map(DisplayWatch::status),
+                Part::Place => self
+                    .place
+                    .as_ref()
+                    .map(|_| "watching route changes".to_string()),
+                Part::SleepLock => self.sleep_lock.as_ref().map(SleepLock::status),
+                Part::Frugal => self.frugal.as_ref().map(|f| f.status(&self.source)),
+            };
+            let text = text.unwrap_or_else(|| {
+                if self.waiting.contains(&p) {
+                    "waiting: another process runs it".into()
+                } else {
+                    "not used here".into()
+                }
+            });
+            lines.push(format!("{}: {text}", p.name()));
+        }
+        let text = lines.join("\n") + "\n";
+        if text == self.status_written {
+            return;
+        }
+        let path = status_path();
+        let tmp = path.with_extension("tmp");
+        if fs::write(&tmp, &text).is_ok() && fs::rename(&tmp, &path).is_ok() {
+            self.status_written = text;
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        [
+            self.display.as_ref().and_then(DisplayWatch::deadline),
+            self.place.as_ref().and_then(PlaceWatch::deadline),
+            self.sleep_lock.as_ref().and_then(SleepLock::deadline),
+            self.next_power_look,
+            self.retry_parts_at,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    fn uses_power_source(&self) -> bool {
+        self.source != "unknown" && (self.power.is_some() || self.frugal.is_some())
+    }
+
+    fn run(&mut self) -> Result<()> {
+        loop {
+            if !Part::ALL.iter().any(|p| self.running(*p)) && self.waiting.is_empty() {
+                return Ok(());
+            }
+            // Root property events only while studio mode matters.
+            let want_root = self.power.as_ref().is_some_and(|p| p.pending)
+                || self.frugal.as_ref().is_some_and(|f| f.restore_waiting);
+            if let Some(x) = self.x.as_mut() {
+                x.watch_root(want_root);
+            }
+            self.write_status();
+            let deadline = self.deadline();
+            if let Some(mono) = &self.mono {
+                arm_relative(
+                    mono,
+                    deadline.map(|d| d.saturating_duration_since(Instant::now())),
+                );
+            }
+            if let Some(real) = &self.real {
+                arm_realtime(real, self.nightlight.as_ref().and_then(|n| n.next));
+            }
+            let fds = [
+                self.x.as_ref().map(|x| x.c.stream().as_raw_fd()),
+                self.uevents.as_ref().map(|u| u.fd),
+                self.place.as_ref().map(|p| p.events.fd),
+                self.inotify.as_ref().map(|i| i.fd.as_raw_fd()),
+                self.mono.as_ref().map(|t| t.as_raw_fd()),
+                self.real.as_ref().map(|t| t.as_raw_fd()),
+                self.sleep_lock.as_ref().and_then(SleepLock::fd),
+            ];
+            let mut pfds: Vec<libc::pollfd> = fds
+                .iter()
+                .map(|fd| libc::pollfd {
+                    fd: fd.unwrap_or(-1),
+                    events: libc::POLLIN,
+                    revents: 0,
+                })
+                .collect();
+            // Messages that already sit in a buffer do not make a socket
+            // readable again: look without sleeping then.
+            let buffered = self.sleep_lock.as_ref().is_some_and(SleepLock::has_pending);
+            let mut w = Wake::default();
+            if let Some(x) = self.x.as_ref() {
+                if !x.drain(&mut w) {
+                    return Err("the X connection was lost".into());
+                }
+            }
+            let timeout = if buffered || w.randr || w.studio {
+                0
+            } else if self.mono.is_some() {
+                -1
+            } else {
+                deadline.map_or(-1, |d| {
+                    d.saturating_duration_since(Instant::now())
+                        .as_millis()
+                        .min(i32::MAX as u128) as i32
+                })
+            };
+            // SAFETY: valid pollfd array; unused slots carry fd -1.
+            let n = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, timeout) };
+            if n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            let ready = |i: usize| pfds[i].fd >= 0 && pfds[i].revents != 0;
+            if ready(0) {
+                if let Some(x) = self.x.as_ref() {
+                    if !x.drain(&mut w) {
+                        return Err("the X connection was lost".into());
+                    }
+                }
+            }
+            if ready(1) {
+                if let Some(u) = self.uevents.as_ref() {
+                    let (drm, power) = drain_uevents(u);
+                    w.drm = drm;
+                    w.power_source = power;
+                }
+            }
+            if ready(2) {
+                w.route = self
+                    .place
+                    .as_ref()
+                    .is_some_and(|p| p.events.wait(Some(Duration::ZERO)));
+            }
+            if ready(3) {
+                let wds = self
+                    .inotify
+                    .as_ref()
+                    .map(Inotify::drain)
+                    .unwrap_or_default();
+                for wd in wds {
+                    if Some(wd) == self.config_wd {
+                        w.config = true;
+                    } else if Some(wd) == self.config_parent_wd {
+                        self.watch_config();
+                        w.config = true;
+                    } else if self.supply_wds.contains(&wd) {
+                        w.power_source = true;
+                    }
+                }
+            }
+            if ready(4) {
+                if let Some(t) = self.mono.as_ref() {
+                    drain_timer(t);
+                }
+            }
+            if ready(5) {
+                if let Some(t) = self.real.as_ref() {
+                    w.nightlight_timer = drain_timer(t);
+                }
+            }
+            if ready(6) || buffered {
+                if let Some(s) = self.sleep_lock.as_mut() {
+                    w.resumed |= s.read();
+                }
+            }
+            self.dispatch(w);
+        }
+    }
+
+    fn dispatch(&mut self, mut w: Wake) {
+        let now = Instant::now();
+        if let Some(s) = self.sleep_lock.as_mut() {
+            if s.retry_at.is_some_and(|at| now >= at) {
+                s.connect();
+            }
+        }
+        if self.retry_parts_at.is_some_and(|at| now >= at) {
+            self.retry_parts_at = None;
+            let waiting = std::mem::take(&mut self.waiting);
+            for p in waiting {
+                match self.start_part(p) {
+                    Ok(()) => {
+                        if self.running(p) {
+                            log(format!("{} started", p.name()));
+                        }
+                    }
+                    Err(StartError::Busy(_)) => self.waiting.push(p),
+                    Err(StartError::Failed(e)) => log(format!("{}: {e}", p.name())),
+                }
+            }
+            if !self.waiting.is_empty() {
+                self.retry_parts_at = Some(Instant::now() + PART_RETRY);
+            }
+        }
+        // The power source: on a uevent, a fixture change, a resume, or the
+        // slow safety look.
+        if self.uses_power_source() {
+            let safety = self.next_power_look.is_some_and(|at| now >= at);
+            if w.power_source || w.resumed || safety || w.studio {
+                let source = power_source();
+                if source != self.source {
+                    w.power_source = true;
+                }
+                self.source = source;
+                let studio = self.studio_on();
+                if let Some(p) = self.power.as_mut() {
+                    p.look(&self.source, studio);
+                }
+                if let (Some(f), Some(x)) = (self.frugal.as_mut(), self.x.as_ref()) {
+                    f.look(x, &self.source, studio, false);
+                }
+            }
+            if safety || self.next_power_look.is_none() {
+                self.next_power_look = Some(now + POWER_SAFETY);
+            }
+        }
+        if w.config {
+            if let (Some(f), Some(x)) = (self.frugal.as_mut(), self.x.as_ref()) {
+                let studio = x.studio_on();
+                f.look(x, &self.source, studio, true);
+            }
+        }
+        if let Some(n) = self.nightlight.as_mut() {
+            n.wake(&w);
+        }
+        if let Some(d) = self.display.as_mut() {
+            d.step(w.randr || w.drm);
+        }
+        if let Some(p) = self.place.as_mut() {
+            p.step(w.route);
+        }
+    }
+}
+
+/// Run the daemon (or one old watcher) until it is stopped.
+pub(crate) fn run(opts: Options) -> Result<()> {
+    // One daemon per display. The single-part commands rely on their own
+    // locks, as before.
+    let _session_guard = if opts.legacy {
+        None
+    } else {
+        match WatchPidFile::acquire(session_pid_path(), std::process::id())? {
+            Some(guard) => Some(guard),
+            None => {
+                if !opts.quiet {
+                    println!("a session daemon already runs for this display");
+                }
+                return Ok(());
+            }
+        }
+    };
+    let needs_x = opts
+        .parts
+        .iter()
+        .any(|p| matches!(p, Part::Display | Part::Frugal | Part::Power));
+    let x = if needs_x {
+        X::open(opts.parts.contains(&Part::Display))
+    } else {
+        None
+    };
+    let mut d = Daemon {
+        x,
+        uevents: None,
+        inotify: Inotify::open(),
+        config_wd: None,
+        config_parent_wd: None,
+        supply_wds: Vec::new(),
+        mono: timerfd(libc::CLOCK_MONOTONIC),
+        real: timerfd(libc::CLOCK_REALTIME),
+        source: power_source(),
+        next_power_look: None,
+        nightlight: None,
+        power: None,
+        display: None,
+        place: None,
+        sleep_lock: None,
+        frugal: None,
+        waiting: Vec::new(),
+        retry_parts_at: None,
+        status_written: String::new(),
+        opts,
+    };
+    if d.wants(Part::Display) && d.x.is_none() {
+        return Err("cannot connect to the X display".into());
+    }
+    if d.opts
+        .parts
+        .iter()
+        .any(|p| matches!(p, Part::Power | Part::Display | Part::Frugal))
+    {
+        d.uevents = DrmUevents::open();
+    }
+    d.watch_config();
+    let parts = d.opts.parts.clone();
+    for p in parts {
+        match d.start_part(p) {
+            Ok(()) => {}
+            Err(StartError::Busy(e)) if d.opts.legacy => {
+                if !d.opts.quiet || p == Part::Power {
+                    println!("{e}");
+                }
+                return Ok(());
+            }
+            Err(StartError::Failed(e)) if d.opts.legacy => return Err(e.into()),
+            Err(StartError::Busy(e)) => {
+                log(format!("{}: {e}; trying again later", p.name()));
+                d.waiting.push(p);
+                d.retry_parts_at = Some(Instant::now() + PART_RETRY);
+            }
+            Err(StartError::Failed(e)) => log(format!("{}: {e}", p.name())),
+        }
+    }
+    if d.uses_power_source() {
+        d.watch_supply();
+    }
+    if !d.opts.legacy {
+        let running: Vec<&str> = Part::ALL
+            .iter()
+            .filter(|p| d.running(**p))
+            .map(|p| p.name())
+            .collect();
+        log(format!("running: {}", running.join(", ")));
+    }
+    let result = d.run();
+    let _ = fs::remove_file(status_path());
+    result
+}
+
+/// `niructl session [run] [--quiet] [--no-sleep-lock] [--only a,b]` and
+/// `niructl session status`.
+pub(crate) fn command(args: &[String]) -> Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("run");
+    match sub {
+        "status" => {
+            let pid = fs::read_to_string(session_pid_path())
+                .ok()
+                .and_then(|t| t.trim().parse::<u32>().ok())
+                .filter(|pid| watcher_alive(*pid));
+            match pid {
+                Some(pid) => {
+                    println!("session daemon: running (pid {pid})");
+                    match fs::read_to_string(status_path()) {
+                        Ok(text) => {
+                            for line in text.lines().filter(|l| !l.starts_with("pid:")) {
+                                println!("  {line}");
+                            }
+                        }
+                        Err(_) => println!("  (no status yet)"),
+                    }
+                }
+                None => println!("session daemon: not running on this display"),
+            }
+            println!("frugal: {}", frugal_now());
+            Ok(())
+        }
+        "run" | "--quiet" | "--no-sleep-lock" | "--only" => {
+            let quiet = args.iter().any(|a| a == "--quiet");
+            let mut parts: Vec<Part> = Part::ALL.to_vec();
+            if let Some(at) = args.iter().position(|a| a == "--only") {
+                let list = args.get(at + 1).ok_or("--only needs a list of parts")?;
+                parts = Vec::new();
+                for name in list.split(',').filter(|n| !n.is_empty()) {
+                    parts.push(Part::parse(name).ok_or_else(|| {
+                        format!(
+                            "unknown part {name:?}: nightlight, power, display, place, sleep-lock or frugal"
+                        )
+                    })?);
+                }
+            }
+            if args.iter().any(|a| a == "--no-sleep-lock") {
+                parts.retain(|p| *p != Part::SleepLock);
+            }
+            run(Options {
+                parts,
+                quiet,
+                legacy: false,
+            })
+        }
+        _ => Err("usage: niructl session [run] [--quiet] [--no-sleep-lock] [--only PART,...] | session status".into()),
+    }
+}
+
+/// Frugal mode as the session sees it now.
+pub(crate) fn frugal_now() -> String {
+    let source = power_source();
+    let enabled = Config::load().map(|c| c.battery.frugal).unwrap_or(true);
+    let active = X::open(false)
+        .and_then(|x| root_text(&x.c, x.root, FRUGAL_PROPERTY))
+        .is_some_and(|v| v == b"1");
+    frugal_line(enabled, active, &source)
+}
+
+/// `niructl frugal [status]`.
+pub(crate) fn frugal_command(args: &[String]) -> Result<()> {
+    match args.first().map(String::as_str).unwrap_or("status") {
+        "status" => {
+            println!("frugal: {}", frugal_now());
+            Ok(())
+        }
+        _ => Err(
+            "usage: niructl frugal [status] (set [battery] frugal = true|false in config.toml)"
+                .into(),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frugal_is_only_on_battery_and_when_allowed() {
+        assert!(frugal_wanted(true, "battery"));
+        assert!(!frugal_wanted(true, "ac"));
+        assert!(!frugal_wanted(true, "unknown"));
+        assert!(!frugal_wanted(false, "battery"));
+        assert!(frugal_line(true, true, "battery").starts_with("on "));
+        assert!(frugal_line(true, false, "ac").starts_with("off (on ac"));
+        assert_eq!(
+            frugal_line(false, false, "battery"),
+            "off ([battery] frugal = false)"
+        );
+        assert_eq!(
+            frugal_line(true, false, "unknown"),
+            "off (no system battery)"
+        );
+    }
+
+    #[test]
+    fn parts_have_unique_names() {
+        for p in Part::ALL {
+            assert_eq!(Part::parse(p.name()), Some(p));
+        }
+        assert_eq!(Part::parse("nope"), None);
+    }
+
+    fn light(text: &str) -> NightLight {
+        NightLight::new(&Config::from_text(text).unwrap())
+    }
+
+    #[test]
+    fn the_night_light_sleeps_until_the_minute_before_a_fixed_change() {
+        let l = light("[nightlight]\nmode = \"fixed\"\non = \"19:00\"\noff = \"07:00\"\n");
+        let at = |s: &str| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap();
+        assert!(!l.scheduled_at(at("2026-12-10 18:59:00")).unwrap().1);
+        assert!(l.scheduled_at(at("2026-12-10 19:00:00")).unwrap().1);
+        assert!(l.scheduled_at(at("2026-12-11 06:59:59")).unwrap().1);
+        assert!(!l.scheduled_at(at("2026-12-11 07:00:00")).unwrap().1);
+        // Manual never wakes; solar keeps the old step.
+        assert_eq!(
+            light("[nightlight]\nmode = \"manual\"\n").next_change(),
+            None
+        );
+        assert_eq!(
+            light("[nightlight]\nmode = \"solar\"\n").next_change(),
+            Some(NIGHTLIGHT_STEP)
+        );
+    }
+}

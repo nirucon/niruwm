@@ -34,6 +34,8 @@ mod present;
 #[allow(dead_code)] // the lock tracker is niruidle's
 #[path = "../proximity.rs"]
 mod proximity;
+#[path = "../session_daemon.rs"]
+mod session_daemon;
 #[path = "../session_state.rs"]
 #[allow(dead_code)] // niructl reads the list, it never writes one
 mod session_state;
@@ -67,7 +69,7 @@ const USAGE: &str = "Usage: niructl status | tag N | movetotag N | \
 theme NAME | themes | theme-catalog | theme-import | theme-remove | theme-hide | theme-show | keys | monitors | reload | restart-bar | restart-wm [--check] | debug windows | session-dump | handoff-place [FILE|-] | autostart [list|snapshot|revive [--keep]] | bar top|bottom|hide|show|toggle|cycle|status | quit | save | save-session | \
 layout NAME|columns 1|2|toggle | layouts | \
 clear-session | brightness up|down|set N|status | nightlight on|off|toggle|status|temperature K|apply|watch | \
-compositor on|off|toggle|status | \
+compositor on|off|toggle|status | session [run] [--quiet] [--no-sleep-lock] [--only PARTS]|status | frugal [status] | \
 timing show|set KEY MINUTES | \
 wallpaper list|status|apply [--json]|set PATH|mode VALUE|rotation MINUTES|scale VALUE|follow-theme on|off|style art|signature|toggle | \
          output list|set NAME KEY VALUE|reset NAME | \
@@ -763,48 +765,18 @@ fn nightlight_initial_config() -> Config {
     }
 }
 
-/// 0.30.0: the watcher re-reads the config when the file changes (checked
-/// every 5 s) and applies the new settings at once; in manual mode it stays
-/// running but never touches the gamma, so switching back to a schedule
-/// needs no new login. A file with an error keeps the last good settings.
+/// 0.30.0: the watcher re-reads the config when the file changes and
+/// applies the new settings at once; in manual mode it stays running but
+/// never touches the gamma, so switching back to a schedule needs no new
+/// login. A file with an error keeps the last good settings. 0.40.0: the
+/// same code runs in `niructl session`; it waits for inotify and a timer at
+/// the schedule's next change instead of looking every 5 seconds.
 fn nightlight_watch() -> Result<()> {
-    let mut light = NightLight::new(&nightlight_initial_config());
-    let mut stamp = nightlight_config_stamp();
-    let mut due = true;
-    let mut last = Instant::now();
-    eprintln!("niructl: nightlight: watching, mode {}", light.nl.mode);
-    loop {
-        let now_stamp = nightlight_config_stamp();
-        if now_stamp != stamp {
-            stamp = now_stamp;
-            match Config::load() {
-                Ok(c) => {
-                    let next = NightLight::new(&c);
-                    if next.nl.mode != light.nl.mode {
-                        eprintln!(
-                            "niructl: nightlight: mode {} -> {}",
-                            light.nl.mode, next.nl.mode
-                        );
-                    }
-                    light = next;
-                    due = true;
-                }
-                Err(e) => eprintln!(
-                    "niructl: nightlight: config has an error, keeping the last good settings: {e}"
-                ),
-            }
-        }
-        if due || last.elapsed() >= Duration::from_secs(30) {
-            if light.nl.mode != "manual" {
-                if let Err(e) = light.reconcile() {
-                    eprintln!("niructl: nightlight: {e}");
-                }
-            }
-            due = false;
-            last = Instant::now();
-        }
-        std::thread::sleep(Duration::from_secs(5));
-    }
+    session_daemon::run(session_daemon::Options {
+        parts: vec![session_daemon::Part::Nightlight],
+        quiet: false,
+        legacy: true,
+    })
 }
 
 fn nightlight(args: &[String]) -> Result<()> {
@@ -3490,7 +3462,7 @@ fn is_watcher_cmdline(raw: &[u8]) -> bool {
     let named = Path::new(std::ffi::OsStr::from_bytes(program))
         .file_name()
         .is_some_and(|n| n == "niructl");
-    named && args.any(|a| a == b"watch")
+    named && args.any(|a| a == b"watch" || a == b"session")
 }
 
 impl WatchPidFile {
@@ -3597,7 +3569,6 @@ fn display_watch_reconcile(quiet: bool, allow_startup: bool) -> Result<()> {
 }
 
 fn display_watch(args: &[String]) -> Result<()> {
-    use std::os::fd::AsRawFd;
     let once = args.iter().any(|arg| arg == "--once");
     let quiet = args.iter().any(|arg| arg == "--quiet");
     if once {
@@ -3609,218 +3580,13 @@ fn display_watch(args: &[String]) -> Result<()> {
         }
         return Ok(());
     }
-    let _guard = match WatchPidFile::acquire(display_watch_pid_path(), std::process::id())? {
-        Some(guard) => guard,
-        None => {
-            if !quiet {
-                println!("display watch is already running for this display");
-            }
-            return Ok(());
-        }
-    };
-    // RandR tells us when screens, outputs or CRTCs change; nothing is
-    // polled. Only the lid has no event the session can read without root,
-    // so it is read once a second, and only while it can matter.
-    let (c, screen) = x11rb::connect(None)?;
-    let root = c.setup().roots[screen].root;
-    c.randr_query_version(1, 5)?.reply()?;
-    c.randr_select_input(
-        root,
-        x11rb::protocol::randr::NotifyMask::SCREEN_CHANGE
-            | x11rb::protocol::randr::NotifyMask::OUTPUT_CHANGE
-            | x11rb::protocol::randr::NotifyMask::CRTC_CHANGE,
-    )?;
-    c.flush()?;
-    let fd = c.stream().as_raw_fd();
-    let uevents = DrmUevents::open();
-    if !quiet {
-        println!("display watch: waiting for RandR events");
-    }
-    const SETTLE: Duration = Duration::from_millis(700);
-    let mut seen = DisplaySeen::read();
-    // The last lid state seen while it mattered, to lock on open -> closed.
-    let mut lid_was = seen.lid;
-    let mut pending: Option<Instant> = None;
-    // Waking from sleep: some GPUs (amdgpu does a full reset) bring the
-    // screens back in the server's default layout, without rotation. That
-    // is not the user's choice, so for a short while after a wake a layout
-    // change on the same screens restores the layout from before the sleep.
-    const AFTER_SLEEP: Duration = Duration::from_secs(45);
-    let mut slept = suspended_seconds();
-    let mut woke_at: Option<Instant> = None;
-    let mut deferred = false;
-    let mut retry_next: Option<u64> = None;
-    if display_read_file()
-        .map(|file| file.automatic)
-        .unwrap_or(false)
-    {
-        match display_auto_reconcile(DisplayTrigger::Start, quiet) {
-            Ok(done) => deferred = !done,
-            Err(error) => eprintln!("niructl: display watch: {error}"),
-        }
-        seen = DisplaySeen::read();
-        retry_next = display_retry_next();
-    }
-    loop {
-        let now = Instant::now();
-        let mut timeout: Option<Duration> = pending.map(|at| at.saturating_duration_since(now));
-        let mut tighten = |limit: Duration| {
-            timeout = Some(timeout.map_or(limit, |current| current.min(limit)));
-        };
-        if deferred || seen.lid_matters {
-            tighten(Duration::from_secs(1));
-        }
-        if let Some(next) = retry_next {
-            tighten(Duration::from_secs(next.saturating_sub(now_secs()).max(1)));
-        }
-        let mut events = false;
-        while let Some(event) = c.poll_for_event()? {
-            events |= matches!(
-                event,
-                x11rb::protocol::Event::RandrScreenChangeNotify(_)
-                    | x11rb::protocol::Event::RandrNotify(_)
-            );
-        }
-        if !events {
-            let mut pfds = [
-                libc::pollfd {
-                    fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-                libc::pollfd {
-                    fd: uevents.as_ref().map_or(-1, |u| u.fd),
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-            ];
-            let millis = timeout.map_or(-1, |t| t.as_millis().min(i32::MAX as u128) as i32);
-            unsafe { libc::poll(pfds.as_mut_ptr(), 2, millis) };
-            if uevents.as_ref().is_some_and(|u| u.drain()) {
-                events = true;
-            }
-            while let Some(event) = c.poll_for_event()? {
-                events |= matches!(
-                    event,
-                    x11rb::protocol::Event::RandrScreenChangeNotify(_)
-                        | x11rb::protocol::Event::RandrNotify(_)
-                );
-            }
-        }
-        let slept_now = suspended_seconds();
-        if woke_from_sleep(slept, slept_now) {
-            woke_at = Some(Instant::now());
-            events = true;
-        }
-        slept = slept_now;
-        if events {
-            pending = Some(Instant::now() + SETTLE);
-        }
-        let lid_now = if seen.lid_matters {
-            display_lid_closed()
-        } else {
-            None
-        };
-        if lid_closed_now(lid_was, lid_now) {
-            lock_on_docked_lid_close();
-        }
-        lid_was = lid_now;
-        if seen.lid_matters && pending.is_none() && display_lid_closed() != seen.lid {
-            pending = Some(Instant::now() + Duration::from_millis(300));
-        }
-        if deferred && pending.is_none() && display_preview_read().is_none() {
-            pending = Some(Instant::now());
-        }
-        // The file is read only when something is due, not on every lid poll.
-        let due = pending.is_some_and(|at| Instant::now() >= at)
-            || (pending.is_none() && retry_next.is_some_and(|next| now_secs() >= next));
-        if !due {
-            continue;
-        }
-        let automatic = display_read_file()
-            .map(|file| file.automatic)
-            .unwrap_or(false);
-        if automatic && pending.is_none() && retry_next.is_some_and(|next| now_secs() >= next) {
-            if let Err(error) = display_auto_reconcile(DisplayTrigger::Retry, quiet) {
-                eprintln!("niructl: display watch: {error}");
-            }
-            seen = DisplaySeen::read();
-            retry_next = display_retry_next();
-            continue;
-        }
-        if !pending.is_some_and(|at| Instant::now() >= at) {
-            continue;
-        }
-        pending = None;
-        let now_seen = DisplaySeen::read();
-        if display_preview_read().is_some() {
-            // Never act during a preview; look again when it has ended.
-            deferred = true;
-            continue;
-        }
-        deferred = false;
-        let after_sleep = woke_at.is_some_and(|at| at.elapsed() < AFTER_SLEEP);
-        if after_sleep && now_seen.set == seen.set && now_seen.layout != seen.layout {
-            let restored = display_restore_after_sleep(quiet).unwrap_or_else(|error| {
-                eprintln!("niructl: display watch: {error}");
-                false
-            });
-            if !restored {
-                let result = if automatic {
-                    display_auto_reconcile(DisplayTrigger::Screens, quiet).map(|_| ())
-                } else {
-                    display_watch_reconcile(quiet, true)
-                };
-                if let Err(error) = result {
-                    eprintln!("niructl: display watch: {error}");
-                }
-            }
-            seen = DisplaySeen::read();
-            retry_next = if automatic {
-                display_retry_next()
-            } else {
-                None
-            };
-            continue;
-        }
-        if now_seen.set != seen.set {
-            if automatic {
-                match display_auto_reconcile(DisplayTrigger::Screens, quiet) {
-                    Ok(done) => deferred = !done,
-                    Err(error) => eprintln!("niructl: display watch: {error}"),
-                }
-            } else if now_seen.legacy != seen.legacy {
-                let allow_startup = now_seen.connected != seen.connected;
-                if let Err(error) = display_watch_reconcile(quiet, allow_startup) {
-                    eprintln!("niructl: display watch: {error}");
-                }
-            }
-        } else if now_seen.layout != seen.layout {
-            if automatic {
-                if let Err(error) = display_auto_observe() {
-                    eprintln!("niructl: display watch: {error}");
-                }
-            } else if now_seen.legacy != seen.legacy {
-                // A manual change keeps the user's choice; it only re-homes
-                // windows, exactly as before the automation existed.
-                let allow_startup = now_seen.connected != seen.connected;
-                if let Err(error) = display_watch_reconcile(quiet, allow_startup) {
-                    eprintln!("niructl: display watch: {error}");
-                }
-            }
-            if !automatic {
-                let _ = display_auto_observe();
-            }
-        }
-        // Record the settled state, so our own change does not look like a
-        // new one when its RandR events arrive.
-        seen = DisplaySeen::read();
-        retry_next = if automatic {
-            display_retry_next()
-        } else {
-            None
-        };
-    }
+    // RandR and drm uevents tell us when screens, outputs or CRTCs change;
+    // nothing is polled. 0.40.0: the same part of `niructl session`.
+    session_daemon::run(session_daemon::Options {
+        parts: vec![session_daemon::Part::Display],
+        quiet,
+        legacy: true,
+    })
 }
 
 /// Kernel uevents for the drm subsystem. A real hotplug sends one; X reads
@@ -3860,31 +3626,6 @@ impl DrmUevents {
             return None;
         }
         Some(Self { fd })
-    }
-
-    /// Read every queued message; true when one was a drm change.
-    fn drain(&self) -> bool {
-        self.drain_matching(drm_uevent_is_hotplug)
-    }
-
-    /// Read every queued message; true when one matched `wanted`.
-    fn drain_matching(&self, wanted: fn(&[u8]) -> bool) -> bool {
-        let mut found = false;
-        let mut buffer = [0u8; 8192];
-        loop {
-            let read = unsafe {
-                libc::recv(
-                    self.fd,
-                    buffer.as_mut_ptr() as *mut libc::c_void,
-                    buffer.len(),
-                    0,
-                )
-            };
-            if read <= 0 {
-                return found;
-            }
-            found |= wanted(&buffer[..read as usize]);
-        }
     }
 }
 
@@ -6103,11 +5844,19 @@ fn power_step(
     PowerStep::Nothing
 }
 
-/// `niructl powerprofile watch`: started by the session on laptops. Applies
-/// the profile for the source at once, then on every plug or unplug (kernel
-/// uevents, and a look every 5 seconds in case one is missed). One watcher
-/// per display.
+/// `niructl powerprofile watch`: applies the profile for the source at once,
+/// then on every plug or unplug (kernel uevents, and a look every minute in
+/// case one is missed). One watcher per display. Since 0.40.0 the session
+/// runs this as part of `niructl session`; `--once` applies and returns.
 fn power_auto_watch(once: bool) -> Result<()> {
+    if !once {
+        // 0.40.0: the same part of `niructl session`, waiting for uevents.
+        return session_daemon::run(session_daemon::Options {
+            parts: vec![session_daemon::Part::Power],
+            quiet: false,
+            legacy: true,
+        });
+    }
     let cfg = Config::load().map(|c| c.battery).unwrap_or_default();
     if !cfg.auto_profile {
         println!("automatic power profile is off ([battery] auto_profile)");
@@ -6137,55 +5886,16 @@ fn power_auto_watch(once: bool) -> Result<()> {
             return Ok(());
         }
     };
-    let uevents = DrmUevents::open();
     let mut auto = power_auto_read();
     auto.hold = false;
-    let mut studio = studio_is_on();
-    let mut pending = false;
+    let studio = studio_is_on();
     let source = power_source();
     match power_auto_apply(&cfg, &source, studio, &mut auto) {
         Ok(line) => println!("{line}"),
         Err(e) => eprintln!("niructl powerprofile watch: {e}"),
     }
-    pending |= studio;
     let _ = power_auto_write(&auto);
-    if once {
-        return Ok(());
-    }
-    loop {
-        match &uevents {
-            Some(u) => {
-                let mut fds = [libc::pollfd {
-                    fd: u.fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                }];
-                unsafe { libc::poll(fds.as_mut_ptr(), 1, 5000) };
-                u.drain_matching(power_uevent);
-            }
-            None => std::thread::sleep(Duration::from_secs(5)),
-        }
-        let now = power_source();
-        let studio_now = studio_is_on();
-        let last = auto.source.clone();
-        if power_step(&last, &now, studio, studio_now, &mut pending) == PowerStep::Apply {
-            let cfg = Config::load().map(|c| c.battery).unwrap_or(cfg.clone());
-            let mut next = power_auto_read();
-            next.hold = false;
-            match power_auto_apply(&cfg, &now, studio_now, &mut next) {
-                Ok(line) => println!("{line}"),
-                Err(e) => eprintln!("niructl powerprofile watch: {e}"),
-            }
-            auto = next;
-            let _ = power_auto_write(&auto);
-        } else if now != last {
-            // Studio mode holds it: remember the source, apply later.
-            auto.source = now;
-            auto.hold = false;
-            let _ = power_auto_write(&auto);
-        }
-        studio = studio_now;
-    }
+    Ok(())
 }
 
 /// A kernel uevent of the power_supply subsystem.
@@ -9647,6 +9357,12 @@ fn offline(cmd: &str) -> Result<()> {
     if cmd == "nightlight" {
         return nightlight(&std::env::args().skip(2).collect::<Vec<_>>());
     }
+    if cmd == "session" {
+        return session_daemon::command(&std::env::args().skip(2).collect::<Vec<_>>());
+    }
+    if cmd == "frugal" {
+        return session_daemon::frugal_command(&std::env::args().skip(2).collect::<Vec<_>>());
+    }
     if cmd == "compositor" {
         return compositor(&std::env::args().skip(2).collect::<Vec<_>>());
     }
@@ -9974,6 +9690,8 @@ fn run() -> Result<()> {
             | "timing"
             | "proximity"
             | "place"
+            | "session"
+            | "frugal"
             | "monitors"
             | "storage"
             | "agent"
@@ -12015,67 +11733,12 @@ impl Drop for RouteEvents {
 }
 
 fn place_watch(quiet: bool) -> Result<()> {
-    let _pid = match WatchPidFile::acquire(place_watch_pid_path(), std::process::id())? {
-        Some(guard) => guard,
-        None => {
-            if !quiet {
-                println!("place watch is already running");
-            }
-            return Ok(());
-        }
-    };
-    let events = RouteEvents::open().ok_or("cannot listen for network changes")?;
-    const SETTLE: Duration = Duration::from_millis(1500);
-    let leave_after = Duration::from_secs(place::LEAVE_AFTER_SECS);
-    // A new session: enter where the machine is now.
-    let (target, _) = place_evaluate()?;
-    if let Err(error) = place_transition(target.as_ref(), true, quiet) {
-        eprintln!("niructl: place watch: {error}");
-    }
-    let mut due: Option<Instant> = None;
-    let mut nothing_since: Option<Instant> = None;
-    loop {
-        let wait = [due, nothing_since.map(|at| at + leave_after)]
-            .into_iter()
-            .flatten()
-            .min()
-            .map(|at| at.saturating_duration_since(Instant::now()));
-        if events.wait(wait) {
-            due = Some(Instant::now() + SETTLE);
-            continue;
-        }
-        let now = Instant::now();
-        let settle_done = due.is_some_and(|at| now >= at);
-        let leave_done = nothing_since.is_some_and(|at| now >= at + leave_after);
-        if !settle_done && !leave_done {
-            continue;
-        }
-        due = None;
-        let target = match place_evaluate() {
-            Ok((target, _)) => target,
-            Err(error) => {
-                eprintln!("niructl: place watch: {error}");
-                continue;
-            }
-        };
-        let current = place_state().current;
-        if target.is_none() && current.is_some() {
-            // Not known for a moment: leave only when it stays that way.
-            match nothing_since {
-                Some(at) if now >= at + leave_after => nothing_since = None,
-                Some(_) => continue,
-                None => {
-                    nothing_since = Some(now);
-                    continue;
-                }
-            }
-        } else {
-            nothing_since = None;
-        }
-        if let Err(error) = place_transition(target.as_ref(), false, quiet) {
-            eprintln!("niructl: place watch: {error}");
-        }
-    }
+    // 0.40.0: the same part of `niructl session`.
+    session_daemon::run(session_daemon::Options {
+        parts: vec![session_daemon::Part::Place],
+        quiet,
+        legacy: true,
+    })
 }
 
 fn place_find<'a>(file: &'a mut place::PlaceFile, name: &str) -> Result<&'a mut place::Place> {

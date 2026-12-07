@@ -243,18 +243,17 @@ mine() {
   # not end the test under set -e when none of the processes is ours.
   return 0
 }
-nightlight_watchers() { mine -f "niructl nightlight watch" | grep -c . || :; }
-[ "$(nightlight_watchers)" -eq 1 ] || fail "one night-light watcher at login, found $(nightlight_watchers)"
+session_daemons() { mine -f "niructl session" | grep -c . || :; }
+[ "$(session_daemons)" -eq 1 ] || fail "one session daemon at login, found $(session_daemons)"
 gen=A
 r=1
 while [ "$r" -le "$ROUNDS" ]; do
   if [ "$r" -eq 2 ]; then
-    # A helper that should run but does not (here: the night-light watcher,
-    # stopped; on a real host the config changed from manual to solar after
-    # the login) is started by the restart.
-    for pid in $(mine -f "niructl nightlight watch"); do kill "$pid"; done
+    # A helper that should run but does not (here: the session daemon,
+    # stopped) is started by the restart.
+    for pid in $(mine -f "niructl session"); do kill "$pid"; done
     sleep 0.3
-    [ "$(nightlight_watchers)" -eq 0 ] || fail "could not stop the night-light watcher"
+    [ "$(session_daemons)" -eq 0 ] || fail "could not stop the session daemon"
   fi
   if [ "$gen" = A ]; then gen=B; else gen=A; fi
   switch_to "$gen"
@@ -299,16 +298,16 @@ while [ "$r" -le "$ROUNDS" ]; do
   fi
   [ -n "$NEW_IDLE" ] && [ "$NEW_IDLE" != "$OLD_IDLE" ] || fail "round $r: niruidle changed but was not replaced"
   [ -z "$OLD_CLIP" ] || [ "$NEW_CLIP" = "$OLD_CLIP" ] || fail "round $r: niruclipboard did not change but was restarted"
-  [ "$(nightlight_watchers)" -eq 1 ] || fail "round $r: $(nightlight_watchers) night-light watchers instead of 1"
+  [ "$(session_daemons)" -eq 1 ] || fail "round $r: $(session_daemons) session daemons instead of 1"
   if [ "$r" -eq 2 ]; then
-    grep -q "started the missing helper: niructl nightlight watch" "$H/.local/state/niruwm/session.log" ||
-      fail "round 2: the missing night-light watcher was not started"
+    grep -q "started the missing helper: niructl session" "$H/.local/state/niruwm/session.log" ||
+      fail "round 2: the missing session daemon was not started"
   fi
   [ "$(mine -x niruidle | wc -l)" -eq 1 ] || fail "round $r: more than one niruidle: $(ps -o pid,ppid,stat,lstart,args -p "$(mine -x niruidle | tr "\n" "," | sed "s/,$//")")"
   # Every helper logs to the session log, also when a restart started it,
   # and PATH does not grow with the restarts.
   LOG_REAL=$(readlink -f "$H/.local/state/niruwm/session.log")
-  for pid in $(mine -x niruwm) $(mine -x niruidle) $(mine -x nirunotify) $(mine -f "niructl nightlight watch"); do
+  for pid in $(mine -x niruwm) $(mine -x niruidle) $(mine -x nirunotify) $(mine -f "niructl session"); do
     fd2=$(readlink "/proc/$pid/fd/2" 2>/dev/null || :)
     [ "$fd2" = "$LOG_REAL" ] || fail "round $r: $(tr '\0' ' ' < "/proc/$pid/cmdline") logs to '$fd2', not the session log"
   done
