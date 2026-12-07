@@ -74,7 +74,10 @@ fn hiding_bar_sends_term_before_forced_cleanup() {
     )
     .unwrap();
     let bar = dir.join("bin/nirubar");
-    std::fs::write(&bar, "#!/bin/sh\ntrap 'printf term > \"$BAR_TERM_TEST\"; exit 0' TERM\nprintf started > \"$BAR_START_TEST\"\nwhile :; do sleep 0.05; done\n").unwrap();
+    // The window manager asks the bar's version first (one process for
+    // every monitor needs NIRUBAR 0.37.0); then the bar records how it was
+    // started.
+    std::fs::write(&bar, "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'NIRUBAR 0.37.0'; exit 0; }\ntrap 'printf term > \"$BAR_TERM_TEST\"; exit 0' TERM\nprintf '%s' \"$*\" > \"$BAR_START_TEST\"\nwhile :; do sleep 0.05; done\n").unwrap();
     std::fs::set_permissions(&bar, std::fs::Permissions::from_mode(0o755)).unwrap();
     let started = dir.join("started");
     let stopped = dir.join("stopped");
@@ -94,7 +97,12 @@ fn hiding_bar_sends_term_before_forced_cleanup() {
     );
     let (c, screen) = x11rb::connect(None).unwrap();
     let root = c.setup().roots[screen].root;
-    wait(|| started.is_file());
+    wait(|| std::fs::read_to_string(&started).is_ok_and(|args| args.contains("--position")));
+    // One bar process for every monitor.
+    assert_eq!(
+        std::fs::read_to_string(&started).unwrap(),
+        "--all-monitors --position top"
+    );
     message(&c, root, root, "_NIRUWM_COMMAND", [12, 3, 0, 0, 0]);
     wait(|| stopped.is_file());
     assert_eq!(std::fs::read_to_string(&stopped).unwrap(), "term");

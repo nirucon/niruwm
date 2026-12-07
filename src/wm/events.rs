@@ -357,6 +357,9 @@ impl Wm {
                     let g = self.c.get_geometry(self.root)?.reply()?;
                     self.screen_w = g.width;
                     self.screen_h = g.height;
+                    // `xrandr --setmonitor` and `--delmonitor` announce a
+                    // RandR 1.5 monitor change this way only.
+                    self.refresh_monitors_if_changed()?;
                     self.arrange()?;
                 }
                 // A cable was plugged in or out, or a resolution changed.
@@ -367,6 +370,12 @@ impl Wm {
                     self.screen_w = g.width;
                     self.screen_h = g.height;
                     self.refresh_monitors()?;
+                }
+                // An output or CRTC changed (a hotplug sends a few of these,
+                // and the screen change after them): only a monitor list that
+                // really changed is applied.
+                Event::RandrNotify(_) => {
+                    self.refresh_monitors_if_changed()?;
                 }
                 Event::ClientMessage(e) => {
                     if !self.client_message(e)? {

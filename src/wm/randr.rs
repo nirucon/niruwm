@@ -29,7 +29,10 @@ pub fn read(
     if let Some(outputs) = emulated_monitors() {
         return monitor::build(outputs, cfg);
     }
-    let outputs = match read_randr(c, root) {
+    // RandR 1.5 monitors first: mirrored outputs are one monitor, and
+    // `xrandr --setmonitor` can split a wide output in two. A server without
+    // RandR 1.5 answers with its CRTCs, as before.
+    let outputs = match read_monitors(c, root).or_else(|| read_crtc_monitors(c, root)) {
         Some(o) if !o.is_empty() => o,
         _ => Vec::new(),
     };
@@ -50,6 +53,59 @@ pub fn read(
         return (m, many);
     }
     monitor::build(outputs, cfg)
+}
+
+/// The monitors of RandR 1.5 (`GetMonitors`), named after their outputs or
+/// as `xrandr --setmonitor` named them. `None` when the server has no RandR
+/// 1.5, or reports no monitors.
+fn read_monitors(
+    c: &RustConnection,
+    root: x11rb::protocol::xproto::Window,
+) -> Option<Vec<(String, Rect, bool)>> {
+    let version = c.randr_query_version(1, 5).ok()?.reply().ok()?;
+    if (version.major_version, version.minor_version) < (1, 5) {
+        return None;
+    }
+    let reply = c.randr_get_monitors(root, true).ok()?.reply().ok()?;
+    let cookies: Vec<_> = reply
+        .monitors
+        .iter()
+        .map(|m| x11rb::protocol::xproto::ConnectionExt::get_atom_name(c, m.name).ok())
+        .collect();
+    let mut out = Vec::new();
+    for (m, cookie) in reply.monitors.iter().zip(cookies) {
+        if m.width == 0 || m.height == 0 {
+            continue;
+        }
+        let Some(name) = cookie
+            .and_then(|cookie| cookie.reply().ok())
+            .map(|r| String::from_utf8_lossy(&r.name).into_owned())
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let rect = Rect {
+            x: m.x,
+            y: m.y,
+            w: m.width,
+            h: m.height,
+        };
+        add_unique(&mut out, name, rect, m.primary);
+    }
+    (!out.is_empty()).then(|| out.into_iter().map(|(n, r, _)| (n, r, true)).collect())
+}
+
+/// Add a screen unless another one covers the same rectangle: mirrored
+/// outputs are one screen with one set of workspaces, named after the
+/// primary output when either one is.
+fn add_unique(list: &mut Vec<(String, Rect, bool)>, name: String, rect: Rect, primary: bool) {
+    if let Some(existing) = list.iter_mut().find(|(_, r, _)| *r == rect) {
+        if primary && !existing.2 {
+            *existing = (name, rect, true);
+        }
+        return;
+    }
+    list.push((name, rect, primary));
 }
 
 fn read_randr(
@@ -93,6 +149,29 @@ fn read_randr(
         ));
     }
     Some(out)
+}
+
+/// The CRTC screens with mirrored ones merged, for the monitor list (the
+/// wallpaper keeps every output).
+fn read_crtc_monitors(
+    c: &RustConnection,
+    root: x11rb::protocol::xproto::Window,
+) -> Option<Vec<(String, Rect, bool)>> {
+    let primary = c
+        .randr_get_output_primary(root)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .map(|reply| reply.output);
+    let primary_name = primary.filter(|output| *output != 0).and_then(|output| {
+        let info = c.randr_get_output_info(output, 0).ok()?.reply().ok()?;
+        Some(String::from_utf8_lossy(&info.name).into_owned())
+    });
+    let mut out = Vec::new();
+    for (name, rect, _) in read_randr(c, root)? {
+        let is_primary = primary_name.as_deref() == Some(name.as_str());
+        add_unique(&mut out, name, rect, is_primary);
+    }
+    Some(out.into_iter().map(|(n, r, _)| (n, r, true)).collect())
 }
 
 /// The connected outputs with their real geometry, in the server's order.
