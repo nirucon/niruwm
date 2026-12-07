@@ -7383,13 +7383,13 @@ fn switch_tag(
     }
     let tag = workspace - 1;
     send(c, root, atom("_NIRUWM_COMMAND")?, [1, tag, 0, 0, 0])?;
-    for _ in 0..50 {
-        if current_tag(c, root, atom) == Some(tag) {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    let current = atom("_NET_CURRENT_DESKTOP")?;
+    match await_property(c, root, current, Duration::from_secs(1), |c| {
+        (current_tag(c, root, atom) == Some(tag)).then_some(())
+    })? {
+        Some(()) => Ok(()),
+        None => Err(format!("window manager did not switch to workspace {workspace}").into()),
     }
-    Err(format!("window manager did not switch to workspace {workspace}").into())
 }
 
 fn client_windows(
@@ -7443,13 +7443,13 @@ fn move_window_to_workspace(
         event,
     )?;
     c.flush()?;
-    for _ in 0..100 {
-        if property_u32(c, win, atom("_NET_WM_DESKTOP")?) == Some(desktop) {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    let wm_desktop = atom("_NET_WM_DESKTOP")?;
+    match await_property(c, win, wm_desktop, Duration::from_secs(2), |c| {
+        (property_u32(c, win, wm_desktop) == Some(desktop)).then_some(())
+    })? {
+        Some(()) => Ok(()),
+        None => Err(format!("window did not move to workspace {workspace}").into()),
     }
-    Err(format!("window did not move to workspace {workspace}").into())
 }
 
 #[derive(Clone, Debug)]
@@ -9725,20 +9725,14 @@ fn offline(cmd: &str) -> Result<()> {
                     }
                 };
                 send(&c, root, atom(CMD_ATOM)?, [11, value, 0, 0, 0])?;
-                let deadline = std::time::Instant::now() + Duration::from_millis(500);
-                loop {
-                    let shown =
-                        property_string(&c, root, atom("_NIRUWM_LAYOUT")?)?.unwrap_or_default();
-                    if shown.trim() == want {
-                        return Ok(());
-                    }
-                    if std::time::Instant::now() >= deadline {
-                        return Err(
-                            "the window manager did not apply the Scroll column mode".into()
-                        );
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
+                let layout = atom("_NIRUWM_LAYOUT")?;
+                return match await_property(&c, root, layout, Duration::from_millis(500), |c| {
+                    let shown = property_string(c, root, layout).ok()??;
+                    (shown.trim() == want).then_some(())
+                })? {
+                    Some(()) => Ok(()),
+                    None => Err("the window manager did not apply the Scroll column mode".into()),
+                };
             }
             // Any other word is a layout name. It goes through the same
             // command as Super+T and friends, so the two can never diverge.
@@ -9752,29 +9746,20 @@ fn offline(cmd: &str) -> Result<()> {
                 send(&c, root, atom(CMD_ATOM)?, [3, layout.code(), 0, 0, 0])?;
                 // Report the layout the manager now shows, once it has applied
                 // it; the published property is the confirmation.
-                let deadline = std::time::Instant::now() + Duration::from_millis(500);
-                loop {
+                let layout = atom("_NIRUWM_LAYOUT")?;
+                let utf8 = atom("UTF8_STRING")?;
+                return match await_property(&c, root, layout, Duration::from_millis(500), |c| {
                     let shown = c
-                        .get_property(
-                            false,
-                            root,
-                            atom("_NIRUWM_LAYOUT")?,
-                            atom("UTF8_STRING")?,
-                            0,
-                            64,
-                        )
+                        .get_property(false, root, layout, utf8, 0, 64)
                         .ok()
                         .and_then(|r| r.reply().ok())
                         .map(|r| String::from_utf8_lossy(&r.value).to_string())
                         .unwrap_or_default();
-                    if shown.split_whitespace().next() == Some(name) {
-                        return Ok(());
-                    }
-                    if std::time::Instant::now() >= deadline {
-                        return Err(format!("the window manager did not switch to {name}").into());
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
+                    (shown.split_whitespace().next() == Some(name)).then_some(())
+                })? {
+                    Some(()) => Ok(()),
+                    None => Err(format!("the window manager did not switch to {name}").into()),
+                };
             }
         }
     }
@@ -9939,16 +9924,13 @@ fn layout_save() -> Result<()> {
     c.flush()?;
     // The manager acknowledges, so the command reports what happened instead
     // of assuming it worked.
-    let deadline = std::time::Instant::now() + Duration::from_millis(500);
-    loop {
-        if property_u32(&c, root, atom("_NIRUWM_LAYOUT_SAVE_ACK")?) == Some(serial) {
+    let ack = ipc(&c)?.get(nirux_ipc::prop::WM_LAYOUT_SAVE_ACK);
+    match await_ack(&c, root, ack, Duration::from_millis(500), |v| v == serial)? {
+        Some(_) => {
             println!("saved the current workspace layouts");
-            return Ok(());
+            Ok(())
         }
-        if std::time::Instant::now() >= deadline {
-            return Err("the running NIRUWM did not save the layouts".into());
-        }
-        std::thread::sleep(Duration::from_millis(10));
+        None => Err("the running NIRUWM did not save the layouts".into()),
     }
 }
 
@@ -10124,11 +10106,9 @@ fn run() -> Result<()> {
         let serial = std::process::id();
         send(&c, root, atom(CMD_ATOM)?, [8, serial, 0, 0, 0])?;
         c.flush()?;
-        for _ in 0..100 {
-            if property_u32(&c, root, atom("_NIRUWM_BAR_RESTART_SERIAL")?) == Some(serial) {
-                return Ok(());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+        let restarted = atom("_NIRUWM_BAR_RESTART_SERIAL")?;
+        if await_ack(&c, root, restarted, Duration::from_secs(2), |v| v == serial)?.is_some() {
+            return Ok(());
         }
         return Err("window manager did not acknowledge bar restart".into());
     }
@@ -10396,7 +10376,7 @@ fn do_send(text: &str) -> Result<String> {
         &CreateWindowAux::new(),
     )?;
     let request = atom_named(&c, "_NIRUWM_DO")?;
-    let result = atom_named(&c, "_NIRUWM_DO_RESULT")?;
+    let result = ipc(&c)?.get(nirux_ipc::prop::WM_DO_RESULT);
     let utf8 = atom_named(&c, "UTF8_STRING")?;
     c.change_property8(PropMode::REPLACE, win, request, utf8, text.as_bytes())?;
     send(
@@ -10405,19 +10385,14 @@ fn do_send(text: &str) -> Result<String> {
         atom_named(&c, CMD_ATOM)?,
         [23, win, command_serial(), 0, 0],
     )?;
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let answer = loop {
+    let answer = await_property(&c, win, result, Duration::from_secs(3), |c| {
         let reply = c
-            .get_property(false, win, result, AtomEnum::ANY, 0, 1024)?
-            .reply()?;
-        if reply.type_ != 0 {
-            break Some(String::from_utf8_lossy(&reply.value).to_string());
-        }
-        if Instant::now() >= deadline {
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
+            .get_property(false, win, result, AtomEnum::ANY, 0, 1024)
+            .ok()?
+            .reply()
+            .ok()?;
+        (reply.type_ != 0).then(|| String::from_utf8_lossy(&reply.value).to_string())
+    })?;
     let _ = c.destroy_window(win);
     let _ = c.flush();
     answer.ok_or_else(|| "the window manager did not answer".into())
@@ -10450,26 +10425,21 @@ fn debug_command(
         0,
         &CreateWindowAux::new(),
     )?;
-    let result = atom_named(c, "_NIRUWM_DEBUG_RESULT")?;
+    let result = ipc(c)?.get(nirux_ipc::prop::WM_DEBUG_RESULT);
     send(
         c,
         root,
         atom_named(c, CMD_ATOM)?,
         [24, win, command_serial(), 0, 0],
     )?;
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let answer = loop {
+    let answer = await_property(c, win, result, Duration::from_secs(3), |c| {
         let reply = c
-            .get_property(false, win, result, AtomEnum::ANY, 0, 1 << 20)?
-            .reply()?;
-        if reply.type_ != 0 {
-            break Some(String::from_utf8_lossy(&reply.value).to_string());
-        }
-        if Instant::now() >= deadline {
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
+            .get_property(false, win, result, AtomEnum::ANY, 0, 1 << 20)
+            .ok()?
+            .reply()
+            .ok()?;
+        (reply.type_ != 0).then(|| String::from_utf8_lossy(&reply.value).to_string())
+    })?;
     let _ = c.destroy_window(win);
     let _ = c.flush();
     match answer {
@@ -10526,19 +10496,14 @@ fn handoff_exchange(
         atom_named(c, CMD_ATOM)?,
         [command, win, command_serial(), 0, 0],
     )?;
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let answer = loop {
+    let answer = await_property(c, win, result, Duration::from_secs(3), |c| {
         let reply = c
-            .get_property(false, win, result, AtomEnum::ANY, 0, 1 << 20)?
-            .reply()?;
-        if reply.type_ != 0 {
-            break Some(String::from_utf8_lossy(&reply.value).to_string());
-        }
-        if Instant::now() >= deadline {
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
+            .get_property(false, win, result, AtomEnum::ANY, 0, 1 << 20)
+            .ok()?
+            .reply()
+            .ok()?;
+        (reply.type_ != 0).then(|| String::from_utf8_lossy(&reply.value).to_string())
+    })?;
     let _ = c.destroy_window(win);
     let _ = c.flush();
     answer.ok_or_else(|| "the window manager did not answer".into())
@@ -10672,24 +10637,13 @@ fn restart_wm(
         }
     }
     let serial = command_serial() & 0x7fff_ffff;
-    let ack = atom_named(c, "_NIRUWM_RESTART_ACK")?;
+    let ack = ipc(c)?.get(nirux_ipc::prop::WM_RESTART_ACK);
     send(c, root, atom_named(c, CMD_ATOM)?, [22, serial, 0, 0, 0])?;
     c.flush()?;
-    let mut answer = None;
-    for _ in 0..250 {
-        match property_u32(c, root, ack) {
-            Some(v) if v == serial => {
-                answer = Some(true);
-                break;
-            }
-            Some(v) if v == serial | 0x8000_0000 => {
-                answer = Some(false);
-                break;
-            }
-            _ => {}
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let answer = await_ack(c, root, ack, Duration::from_secs(5), |v| {
+        v == serial || v == serial | 0x8000_0000
+    })?
+    .map(|v| v == serial);
     match answer {
         Some(true) => {}
         Some(false) => {
@@ -10717,7 +10671,16 @@ fn restart_wm(
                 return Ok(());
             }
         }
-        std::thread::sleep(Duration::from_millis(100));
+        // Woken when the new manager sets its check window; the 100 ms
+        // bound covers its pid arriving a moment later.
+        let check_atom = atom_named(c, "_NET_SUPPORTING_WM_CHECK")?;
+        await_property(
+            c,
+            root,
+            check_atom,
+            Duration::from_millis(100),
+            |_| None::<()>,
+        )?;
     }
     Err("the window manager stopped but no new one has started yet; see ~/.local/state/niruwm/session.log".into())
 }
@@ -11014,14 +10977,16 @@ fn swallow_command(
     };
     send(c, root, atom(CMD_ATOM)?, [21, code, 0, 0, 0])?;
     c.flush()?;
-    for _ in 0..100 {
-        if state()? == expected {
+    let swallow = ipc(c)?.get(nirux_ipc::prop::WM_SWALLOW);
+    match await_property(c, root, swallow, Duration::from_secs(2), |_| {
+        state().ok().filter(|s| *s == expected)
+    })? {
+        Some(_) => {
             println!("swallow {expected}");
-            return Ok(());
+            Ok(())
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        None => Err("the window manager did not confirm the swallow change".into()),
     }
-    Err("the window manager did not confirm the swallow change".into())
 }
 
 fn op_code(op: &str) -> u32 {
@@ -11098,16 +11063,18 @@ fn bar_command(
     };
     send(c, root, atom(CMD_ATOM)?, [12, code, 0, 0, 0])?;
     c.flush()?;
-    for _ in 0..200 {
-        if let Ok(state) = bar_state_from(c, root, atom) {
-            if expected.contains(&state.as_str()) {
-                println!("{state}");
-                return Ok(());
-            }
+    let bar_state = ipc(c)?.get(nirux_ipc::prop::WM_BAR_STATE);
+    match await_property(c, root, bar_state, Duration::from_secs(2), |c| {
+        bar_state_from(c, root, atom)
+            .ok()
+            .filter(|state| expected.contains(&state.as_str()))
+    })? {
+        Some(state) => {
+            println!("{state}");
+            Ok(())
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        None => Err("window manager did not apply the bar command".into()),
     }
-    Err("window manager did not apply the bar command".into())
 }
 
 /// A non-zero, 31-bit serial so the high bit stays free for "rejected".
@@ -11132,21 +11099,15 @@ fn wait_reload_ack(
     serial: u32,
 ) -> Result<()> {
     let ack = atom("_NIRUWM_CONFIG_ACK")?;
-    for _ in 0..200 {
-        if let Some(value) = property_u32(c, root, ack) {
-            if value & 0x7fff_ffff == serial {
-                if value & 0x8000_0000 != 0 {
-                    return Err(
-                        "window manager rejected the configuration; the previous state is still active"
-                            .into(),
-                    );
-                }
-                return Ok(());
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+    match await_ack(c, root, ack, Duration::from_secs(2), |v| {
+        v & 0x7fff_ffff == serial
+    })? {
+        Some(value) if value & 0x8000_0000 != 0 => Err(
+            "window manager rejected the configuration; the previous state is still active".into(),
+        ),
+        Some(_) => Ok(()),
+        None => Err("window manager did not acknowledge the reload".into()),
     }
-    Err("window manager did not acknowledge the reload".into())
 }
 
 /// Confirm that the theme in effect is the one that was requested.
@@ -11191,14 +11152,12 @@ fn wait_applied(
         std::thread::sleep(std::time::Duration::from_millis(30));
         return Ok(());
     };
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    for _ in 0..100 {
-        if property_u32(c, root, prop) == Some(want) {
-            return Ok(());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+    match await_property(c, root, prop, Duration::from_secs(1), |c| {
+        (property_u32(c, root, prop) == Some(want)).then_some(())
+    })? {
+        Some(()) => Ok(()),
+        None => Err("window manager did not apply the command".into()),
     }
-    Err("window manager did not apply the command".into())
 }
 
 /// Read the saved session, or forget it, without a window manager.
@@ -11277,6 +11236,31 @@ fn send(
 
 fn atom_named(c: &x11rb::rust_connection::RustConnection, name: &str) -> Result<Atom> {
     Ok(c.intern_atom(false, name.as_bytes())?.reply()?.atom)
+}
+
+/// Wait up to `timeout` until `check` answers, woken by PropertyNotify of
+/// `atom` on `window` instead of sleep-polling (nirux_ipc::wait_property).
+/// `Ok(None)` when the time ran out.
+fn await_property<T>(
+    c: &x11rb::rust_connection::RustConnection,
+    window: Window,
+    atom: Atom,
+    timeout: Duration,
+    mut check: impl FnMut(&x11rb::rust_connection::RustConnection) -> Option<T>,
+) -> Result<Option<T>> {
+    nirux_ipc::wait_property(c, window, atom, timeout, |c| Ok(check(c)))
+        .map_err(|e| e.to_string().into())
+}
+
+/// Wait for a CARDINAL acknowledgement that `accept`s (nirux_ipc::wait_ack).
+fn await_ack(
+    c: &x11rb::rust_connection::RustConnection,
+    window: Window,
+    atom: Atom,
+    timeout: Duration,
+    accept: impl FnMut(u32) -> bool,
+) -> Result<Option<u32>> {
+    nirux_ipc::wait_ack(c, window, atom, timeout, accept).map_err(|e| e.to_string().into())
 }
 
 fn property_u32(c: &x11rb::rust_connection::RustConnection, w: Window, atom: Atom) -> Option<u32> {
