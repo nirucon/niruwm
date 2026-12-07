@@ -14,6 +14,14 @@ export HOME="$2"
 export PATH="$BINDIR:$PATH"
 export XDG_CONFIG_HOME="$HOME/.config"
 export DISPLAY=${XVFB_DISPLAY:-:98}
+# The bars of this display only: a desktop or another test on the same
+# machine has its own nirubar, which this test must neither count nor kill.
+bars() {
+  for p in $(pgrep -x nirubar); do
+    tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "DISPLAY=$DISPLAY" && echo "$p"
+  done
+  return 0
+}
 
 Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
 XVFB=$!
@@ -89,21 +97,21 @@ ok "returned to tag 1"
 
 # Restart must replace the binary process, not merely reload settings. The
 # request is acknowledged by the WM, and exactly one bar must remain.
-OLD_BAR=$(pgrep -x nirubar)
+OLD_BAR=$(bars)
 niructl restart-bar || fail "bar restart was not acknowledged"
 i=0
 while [ "$i" -lt 100 ]; do
   BARID=$(xwininfo -root -tree | awk '/NIRUBAR/{print $1; exit}')
-  NEW_BAR=$(pgrep -x nirubar || true)
+  NEW_BAR=$(bars)
   if [ -n "$BARID" ] && [ -n "$NEW_BAR" ] && [ "$NEW_BAR" != "$OLD_BAR" ]; then break; fi
   i=$((i + 1)); sleep 0.05
 done
 [ -n "$BARID" ] && [ "$NEW_BAR" != "$OLD_BAR" ] || fail "restart did not replace the bar process"
-[ "$(pgrep -x nirubar | wc -l)" -eq 1 ] || fail "duplicate bars after restart"
+[ "$(bars | wc -l)" -eq 1 ] || fail "duplicate bars after restart"
 ok "bar restarted by its owner"
 
 # A crash is recovered by the same owner, without a second session supervisor.
-kill "$(pgrep -x nirubar)"
+kill $(bars)
 i=0
 while [ "$i" -lt 300 ]; do
   BARID=$(xwininfo -root -tree | awk '/NIRUBAR/{print $1; exit}')
@@ -146,8 +154,8 @@ ok "session exited on quit"
 # No leftover bar process. Match the program by its own name, not by a
 # command line containing the path: `pgrep -f` also matches this test script,
 # which mentions the path in its arguments.
-if pgrep -x nirubar >/dev/null 2>&1; then
-  echo "    left over: $(pgrep -x nirubar | tr '\n' ' ')"
+if [ -n "$(bars)" ]; then
+  echo "    left over: $(bars | tr '\n' ' ')"
   fail "nirubar left running"
 fi
 ok "no leftover processes"

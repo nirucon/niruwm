@@ -19,6 +19,9 @@ idle-friendly one and can ship on its own.
   state file, and the session inhibition root property. Once the ladder
   runs (screensaver, lock, display off, proximity) it keeps its quick look.
   The proximity thread waits while no device is configured.
+- Tests: `tests/session-smoke.sh` counts and stops only the bars of its
+  own display; on a machine with a desktop running it counted (and tried
+  to stop) the desktop's bar too.
 - Idle wakeups measured in a private Xvfb: niruwm about 1 per second down
   to almost none, niruidle 5 per second down to about 0.02.
 
