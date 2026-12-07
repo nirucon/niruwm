@@ -1262,7 +1262,7 @@ impl X {
                 );
             }
         }
-        let studio_atom = atom_named(&c, studio::SWITCH).ok()?;
+        let studio_atom = ipc(&c).ok()?.get(studio::SWITCH);
         let _ = c.flush();
         Some(X {
             c,
