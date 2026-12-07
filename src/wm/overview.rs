@@ -674,8 +674,12 @@ impl Wm {
             }
             Ok(DoRequest::Run(action)) => {
                 eprintln!("niruwm: niructl do {}", text.trim());
+                self.do_problem = None;
                 let keep = self.dispatch(action)?;
-                answer(self, "ok");
+                match self.do_problem.take() {
+                    Some(problem) => answer(self, &format!("error: {problem}")),
+                    None => answer(self, "ok"),
+                }
                 Ok(keep)
             }
         }

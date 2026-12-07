@@ -41,6 +41,8 @@ mod session_daemon;
 mod session_state;
 #[path = "../studio.rs"]
 mod studio;
+#[path = "../subscribe.rs"]
+mod subscribe;
 #[path = "../wallpaper.rs"]
 #[allow(dead_code)] // status resolves assets without applying a wallpaper.
 mod wallpaper;
@@ -82,6 +84,8 @@ urgent [list|--json|focus] | swallow on|off|toggle|status | studio on|off|toggle
 present on [--pid PID]|off|status | \
 powerprofile status|list|set NAME|next|auto|watch | \
 do ACTION [ARG...]|do goto MONITOR TAG [WINDOW]|do --list [--json] | \
+focus left|right|up|down | swap left|right|up|down | resize left|right|up|down | tag back | \
+mark set|goto|swap [X]|clear [X]|list [--json] | keymode NAME|default|status | subscribe [--json] [EVENT...] | \
 pip toggle|corner | \
 lock [--manual|--silent|--reason NAME] | screensaver | logout | suspend | reboot | shutdown | update-shutdown | update-reboot | dnd on|off|toggle|status | \
 audio status [--json]|outputs|sources [--json]|output ID|next|source ID|next|input ID|next|mute|mic-status [--json]|mic-mute [on|off|toggle]|mic-level up|down|set N|mic-test [SECONDS] [--json] [--keep]|volume up|down | \
@@ -9708,6 +9712,12 @@ fn run() -> Result<()> {
         let code = do_command(&args[1..]);
         std::process::exit(code);
     }
+    if cmd == "subscribe" {
+        return subscribe::run(&args[1..]);
+    }
+    if let Some(code) = power_user_command(&args) {
+        std::process::exit(code);
+    }
     if cmd == "pip" {
         // Picture-in-picture for the focused window (Super+Alt+P), or the
         // PiP window to the next corner (Super+Ctrl+P).
@@ -9996,6 +10006,133 @@ fn run() -> Result<()> {
         wait_applied(&c, root, &atom, action, value)?;
     }
     Ok(())
+}
+
+// ── Directional focus, marks and binding modes (NIRUWM 0.41) ────────────
+
+/// `niructl focus|swap|resize DIR`, `tag back`, `mark ...` and `keymode
+/// ...`: thin forms of `niructl do`, so a key, a script and the cheat sheet
+/// run the same action. `None` when `args` is none of these.
+fn power_user_command(args: &[String]) -> Option<i32> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let run = |action: String| -> i32 { do_command(&[action]) };
+    let fail = |message: &str| -> i32 {
+        eprintln!("niructl: {message}");
+        1
+    };
+    Some(match words.as_slice() {
+        ["focus", dir] | ["swap", dir] | ["resize", dir] => {
+            if bindings::Dir::parse(dir).is_none() {
+                return Some(fail(&format!("{} needs left, right, up or down", words[0])));
+            }
+            let verb = match words[0] {
+                "focus" => "focus_dir",
+                "swap" => "swap_dir",
+                _ => "resize",
+            };
+            run(format!("{verb} {dir}"))
+        }
+        ["tag", "back"] | ["workspace", "back"] => run("tag_back".into()),
+        ["mark", "list"] => mark_list(false),
+        ["mark", "list", "--json"] => mark_list(true),
+        ["mark", op @ ("set" | "goto" | "swap" | "clear")] => run(format!("mark_{op}")),
+        ["mark", op @ ("set" | "goto" | "swap" | "clear"), letter] => {
+            if bindings::mark_letter(letter).is_none() {
+                return Some(fail("a mark is one letter or digit"));
+            }
+            run(format!("mark_{op} {letter}"))
+        }
+        ["mark", ..] => fail("usage: niructl mark set|goto|swap [X] | clear [X] | list [--json]"),
+        ["keymode"] | ["keymode", "status"] => match keymode_status() {
+            Ok(mode) => {
+                println!("{mode}");
+                0
+            }
+            Err(e) => fail(&e.to_string()),
+        },
+        ["keymode", name] => run(format!("mode {name}")),
+        ["keymode", ..] => fail("usage: niructl keymode NAME|default|status"),
+        _ => return None,
+    })
+}
+
+/// The binding mode in effect: `_NIRUWM_MODE`, `default` when empty.
+fn keymode_status() -> Result<String> {
+    let (c, s) = x11rb::connect(None)?;
+    let root = c.setup().roots[s].root;
+    let mode = property_string(&c, root, atom_named(&c, "_NIRUWM_MODE")?)?.unwrap_or_default();
+    let mode = mode.trim();
+    Ok(if mode.is_empty() {
+        "default".into()
+    } else {
+        mode.to_string()
+    })
+}
+
+/// `niructl mark list [--json]`: every window with a mark, read from the
+/// windows' `_NIRUWM_MARK` (scratchpads included).
+fn mark_list(json: bool) -> i32 {
+    let list = || -> Result<Vec<(String, Window, String, String)>> {
+        let (c, s) = x11rb::connect(None)?;
+        let root = c.setup().roots[s].root;
+        let mark = atom_named(&c, "_NIRUWM_MARK")?;
+        let net_name = atom_named(&c, "_NET_WM_NAME")?;
+        let mut out = Vec::new();
+        for w in c.query_tree(root)?.reply()?.children {
+            let Some(letter) = property_string(&c, w, mark).ok().flatten() else {
+                continue;
+            };
+            let Some(letter) = bindings::mark_letter(&letter) else {
+                continue;
+            };
+            let title = property_string(&c, w, net_name)
+                .ok()
+                .flatten()
+                .filter(|t| !t.is_empty())
+                .or_else(|| property_string(&c, w, AtomEnum::WM_NAME.into()).ok().flatten())
+                .unwrap_or_default();
+            let class = c
+                .get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::ANY, 0, 256)
+                .ok()
+                .and_then(|r| r.reply().ok())
+                .map(|r| {
+                    r.value
+                        .split(|b| *b == 0)
+                        .nth(1)
+                        .map(|v| String::from_utf8_lossy(v).into_owned())
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
+            out.push((letter.to_string(), w, class, title));
+        }
+        out.sort();
+        Ok(out)
+    };
+    match list() {
+        Ok(marks) if json => {
+            let items: Vec<serde_json::Value> = marks
+                .iter()
+                .map(|(m, w, class, title)| {
+                    serde_json::json!({"mark": m, "window": w, "class": class, "title": title})
+                })
+                .collect();
+            println!("{}", serde_json::Value::Array(items));
+            0
+        }
+        Ok(marks) => {
+            if marks.is_empty() {
+                println!("No marks yet: mark a window with Super+Alt+M and a letter, or niructl mark set X");
+            }
+            for (m, w, class, title) in marks {
+                println!("{m}  0x{w:x}  {class}  {title}");
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("niructl mark list: {e}");
+            1
+        }
+    }
 }
 
 // ── niructl do: one named NIRUWM action (`_NIRUWM_COMMAND` 23) ─────────────

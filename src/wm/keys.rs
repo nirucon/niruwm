@@ -21,12 +21,19 @@ impl Wm {
         let by_sym = bindings::keysym_codes(setup.min_keycode, &rows);
 
         let raw: Vec<RawBinding> = self.cfg.effective_keys();
+        // What each key types without modifiers: chords and the mark prompt
+        // read keys with the keyboard grabbed.
+        self.keymap = rows.iter().map(|r| r.first().copied().unwrap_or(0)).collect();
+        self.mode_exit_codes = [0xff1b_u32, 0xff0d]
+            .iter()
+            .filter_map(|sym| by_sym.get(sym).map(|(code, _)| *code))
+            .collect();
 
         let mut list = Vec::with_capacity(raw.len());
         let mut names = Vec::with_capacity(raw.len());
         let mut levels = Vec::with_capacity(raw.len());
         for r in raw {
-            let (mods, key) = match bindings::parse_keys(&r.keys) {
+            let steps = match bindings::parse_sequence(&r.keys) {
                 Ok(v) => v,
                 Err(e) => {
                     eprintln!("niruwm: binding {:?}: {e}", r.keys);
@@ -43,24 +50,40 @@ impl Wm {
             if action == Action::Unbind {
                 continue;
             }
-            let Some(sym) = keysym_named(&key) else {
-                eprintln!("niruwm: unknown keysym {key:?}");
+            let mode = r.mode_name().to_string();
+            if !mode.is_empty() && steps.len() > 1 {
+                eprintln!("niruwm: binding {:?}: a key in a mode is one key, not a chord", r.keys);
                 continue;
-            };
-            let Some((code, level)) = by_sym.get(&sym).copied() else {
-                // Not on this keyboard layout; skip instead of failing the WM.
-                // Media keys are worth naming: when they are missing the user
-                // presses them and nothing happens, with nothing to explain it.
-                if key.starts_with("XF86") {
-                    eprintln!("niruwm: {key} is not on this keyboard layout");
-                }
+            }
+            // Every key of the sequence must be on this keyboard layout.
+            let mut resolved = Vec::with_capacity(steps.len());
+            for (mods, key) in &steps {
+                let Some(sym) = keysym_named(key) else {
+                    eprintln!("niruwm: unknown keysym {key:?}");
+                    break;
+                };
+                let Some((code, level)) = by_sym.get(&sym).copied() else {
+                    // Not on this keyboard layout; skip instead of failing the WM.
+                    // Media keys are worth naming: when they are missing the user
+                    // presses them and nothing happens, with nothing to explain it.
+                    if key.starts_with("XF86") {
+                        eprintln!("niruwm: {key} is not on this keyboard layout");
+                    }
+                    break;
+                };
+                resolved.push((*mods, sym, code, level));
+            }
+            if resolved.len() != steps.len() {
                 continue;
-            };
+            }
+            let (mods, sym, code, level) = resolved[0];
             list.push(Binding {
                 mods,
                 sym,
                 action,
                 code,
+                mode,
+                rest: resolved[1..].iter().map(|&(m, s, c, _)| (m, s, c)).collect(),
             });
             names.push(r.keys);
             levels.push(level);
@@ -68,56 +91,111 @@ impl Wm {
         // Two keysyms on one key with the same modifiers are one grab. The
         // binding for what the key types unshifted wins, so on a Swedish
         // layout Super+7 stays workspace 7 rather than becoming Super+/.
-        let resolved: Vec<(u8, u32, usize)> = list
-            .iter()
-            .zip(&levels)
-            .map(|(b, &l)| (b.code, b.mods, l))
-            .collect();
-        let (keep, dropped) = bindings::shadowed(&resolved);
-        for (d, k) in dropped {
-            eprintln!(
-                "niruwm: {} is the same key as {} on this keyboard layout; {} is used",
-                names[d], names[k], names[k]
-            );
+        // Keys of different modes never shadow each other, and chords that
+        // share a first key are told apart by the keys after it.
+        let mut keep: Vec<usize> = Vec::new();
+        let mut modes: Vec<&str> = list.iter().map(|b| b.mode.as_str()).collect();
+        modes.sort_unstable();
+        modes.dedup();
+        for mode in modes {
+            let singles: Vec<usize> = (0..list.len())
+                .filter(|&i| list[i].mode == mode && list[i].rest.is_empty())
+                .collect();
+            let resolved: Vec<(u8, u32, usize)> = singles
+                .iter()
+                .map(|&i| (list[i].code, list[i].mods, levels[i]))
+                .collect();
+            let (kept, dropped) = bindings::shadowed(&resolved);
+            for (d, k) in dropped {
+                let (d, k) = (singles[d], singles[k]);
+                eprintln!(
+                    "niruwm: {} is the same key as {} on this keyboard layout; {} is used",
+                    names[d], names[k], names[k]
+                );
+            }
+            keep.extend(kept.into_iter().map(|i| singles[i]));
+            // A chord whose first key is also a key of its own never runs.
+            for i in (0..list.len()).filter(|&i| list[i].mode == mode && !list[i].rest.is_empty()) {
+                let taken = keep.iter().find(|&&k| {
+                    list[k].rest.is_empty()
+                        && list[k].code == list[i].code
+                        && list[k].mods == list[i].mods
+                });
+                match taken {
+                    Some(&k) => eprintln!(
+                        "niruwm: chord {} starts with {}, which is bound on its own; the chord is not used",
+                        names[i], names[k]
+                    ),
+                    None => keep.push(i),
+                }
+            }
         }
+        keep.sort_unstable();
         let list: Vec<Binding> = keep.into_iter().map(|i| list[i].clone()).collect();
         self.bindings = list;
+        // A mode whose keys are all gone (a reload) leaves for the normal keys.
+        if !self.mode.is_empty() && !self.bindings.iter().any(|b| b.mode == self.mode) {
+            self.mode.clear();
+            self.publish_mode();
+        }
         Ok(())
     }
 
-    /// Grab every resolved binding, with Lock and NumLock tolerances.
+    /// Grab the keys of the binding mode in effect, with Lock and NumLock
+    /// tolerances. A mode other than the normal keys also grabs Escape and
+    /// Return to leave it, unless it binds them itself.
     pub(crate) fn grab(&self) -> Result<()> {
         self.c.ungrab_key(0, self.root, ModMask::ANY)?;
-        for b in &self.bindings {
+        let mut grabbed: Vec<(u8, u32)> = Vec::new();
+        let mut keys: Vec<(u8, u32)> = self
+            .bindings
+            .iter()
+            .filter(|b| b.mode == self.mode)
+            .map(|b| (b.code, b.mods))
+            .collect();
+        if !self.mode.is_empty() {
+            keys.extend(self.mode_exit_codes.iter().map(|&code| (code, 0)));
+        }
+        for (code, mods) in keys {
+            if grabbed.contains(&(code, mods)) {
+                continue;
+            }
+            grabbed.push((code, mods));
             for extra in [0u16, 2, 16, 18] {
-                let mods = ModMask::from(u16::try_from(b.mods | u32::from(extra)).unwrap_or(0));
-                self.c.grab_key(
-                    false,
-                    self.root,
-                    mods,
-                    b.code,
-                    GrabMode::ASYNC,
-                    GrabMode::ASYNC,
-                )?;
+                let mask = ModMask::from(u16::try_from(mods | u32::from(extra)).unwrap_or(0));
+                self.c
+                    .grab_key(false, self.root, mask, code, GrabMode::ASYNC, GrabMode::ASYNC)?;
             }
         }
         Ok(())
     }
 
     pub(super) fn key(&mut self, e: KeyPressEvent) -> Result<bool> {
+        // A chord or the mark prompt holds the keyboard: the key is theirs.
+        if self.pending.is_some() {
+            return self.pending_key(&e);
+        }
         // Compare only the modifier bits a binding can use. Lock (Caps) and
         // Mod2 (NumLock) change the state value but must not break matching;
         // mouse-button bits are irrelevant for a key press.
         const MEANINGFUL: u32 = 0x1 | 0x4 | 0x8 | 0x20 | 0x40;
         let state = u32::from(e.state.bits()) & MEANINGFUL;
-        let index = self
-            .bindings
-            .iter()
-            .position(|b| b.code == e.detail && (b.mods & MEANINGFUL) == state);
-        let Some(b) = index.map(|i| self.bindings[i].clone()) else {
-            // A grabbed key that matches no binding (layout changed under us).
+        let index = self.bindings.iter().position(|b| {
+            b.mode == self.mode && b.code == e.detail && (b.mods & MEANINGFUL) == state
+        });
+        let Some(i) = index else {
+            // Escape or Return leave a mode that does not bind them.
+            if !self.mode.is_empty() && state == 0 && self.mode_exit_codes.contains(&e.detail) {
+                self.set_mode("default")?;
+            }
+            // Otherwise a grabbed key that matches no binding (layout changed under us).
             return Ok(true);
         };
+        if !self.bindings[i].rest.is_empty() {
+            self.start_chord(i, e.time);
+            return Ok(true);
+        }
+        let b = self.bindings[i].clone();
         if matches!(b.action, Action::Quit) {
             // The session log must say why a session ended.
             eprintln!(
@@ -125,7 +203,10 @@ impl Wm {
                 e.detail, state
             );
         }
-        self.dispatch(b.action)
+        self.key_time = e.time;
+        let result = self.dispatch(b.action);
+        self.key_time = x11rb::CURRENT_TIME;
+        result
     }
 
     /// The action bound to `mods` + `sym`, to run as if the key were
@@ -141,7 +222,12 @@ impl Wm {
         let action = self
             .bindings
             .iter()
-            .find(|b| b.sym == sym && (b.mods & MEANINGFUL) == (mods & MEANINGFUL))
+            .find(|b| {
+                b.mode.is_empty()
+                    && b.rest.is_empty()
+                    && b.sym == sym
+                    && (b.mods & MEANINGFUL) == (mods & MEANINGFUL)
+            })
             .map(|b| b.action.clone())?;
         if matches!(action, Action::Quit) {
             eprintln!(
@@ -304,7 +390,7 @@ impl Wm {
             Action::Shell(cmd) => self.shell(&cmd),
             Action::FocusNext => self.focus_next(1)?,
             Action::FocusPrev => self.focus_next(-1)?,
-            Action::FocusTag(n) => self.view_tag(tag_index(n))?,
+            Action::FocusTag(n) => self.view_tag_or_back(tag_index(n))?,
             Action::NextTag(d) => {
                 self.next_tag(d)?;
                 // One line per step: when a replay goes the wrong way (a
@@ -315,7 +401,13 @@ impl Wm {
                     if d > 0 { "next" } else { "previous" }
                 );
             }
-            Action::ToggleTag(n) => self.toggle_tag(tag_index(n))?,
+            Action::ToggleTag(n) => {
+                if self.cfg.monitors.back_and_forth {
+                    self.view_tag_or_back(tag_index(n))?
+                } else {
+                    self.toggle_tag(tag_index(n))?
+                }
+            }
             Action::MoveToTag(n) => self.move_to_tag(tag_index(n), false)?,
             Action::ToggleMoveToTag(n) => self.move_to_tag(tag_index(n), true)?,
             // A layout belongs to one workspace: the one shown on the
@@ -463,6 +555,15 @@ impl Wm {
             }
             Action::FocusMonitor(d) => self.focus_monitor(d)?,
             Action::TagMonitor(d) => self.move_to_monitor(d)?,
+            Action::FocusDir(d) => self.focus_dir(d)?,
+            Action::SwapDir(d) => self.swap_dir(d)?,
+            Action::Resize(d) => self.resize_dir(d)?,
+            Action::TagBack => self.tag_back()?,
+            Action::Mark(op, letter) => {
+                let time = self.key_time;
+                self.mark(op, letter, time)?;
+            }
+            Action::Mode(name) => self.set_mode(&name)?,
         }
         self.arrange()?;
         Ok(true)

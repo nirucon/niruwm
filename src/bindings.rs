@@ -126,6 +126,93 @@ pub enum Action {
     StudioToggle,
     /// Every workspace with a thumbnail (`nirulauncher --overview`).
     Overview,
+    /// Focus the nearest window in a direction; at the edge of the screen
+    /// the nearest window on the neighbouring screen (`focus_dir left`).
+    FocusDir(Dir),
+    /// Swap the focused window with the nearest one in a direction; at the
+    /// edge of the screen it moves to the neighbouring screen.
+    SwapDir(Dir),
+    /// Resize in a direction: a floating window by 20 pixels, a tiled one
+    /// by the master ratio (`resize right` is wider).
+    Resize(Dir),
+    /// Go back to the workspace that had the focus before this one.
+    TagBack,
+    /// Marks: one letter or digit names one window. `None` reads the
+    /// letter from the next key press.
+    Mark(MarkOp, Option<char>),
+    /// Enter a binding mode (`mode resize`); `mode default` leaves it.
+    Mode(String),
+}
+
+/// A direction for focus, swap and resize.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Dir {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "left" | "l" | "west" => Some(Dir::Left),
+            "right" | "r" | "east" => Some(Dir::Right),
+            "up" | "u" | "north" => Some(Dir::Up),
+            "down" | "d" | "south" => Some(Dir::Down),
+            _ => None,
+        }
+    }
+
+    #[allow(dead_code)] // used by niructl, which shares this file
+    pub fn name(self) -> &'static str {
+        match self {
+            Dir::Left => "left",
+            Dir::Right => "right",
+            Dir::Up => "up",
+            Dir::Down => "down",
+        }
+    }
+}
+
+/// What a mark action does with its letter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkOp {
+    /// Give the focused window the mark (it leaves any other window).
+    Set,
+    /// Go to the marked window: its screen and workspace, or its scratchpad.
+    Goto,
+    /// Swap the focused window with the marked one.
+    Swap,
+    /// Remove the mark; without a letter, the focused window's mark.
+    Clear,
+}
+
+impl MarkOp {
+    pub fn name(self) -> &'static str {
+        match self {
+            MarkOp::Set => "set",
+            MarkOp::Goto => "goto",
+            MarkOp::Swap => "swap",
+            MarkOp::Clear => "clear",
+        }
+    }
+}
+
+/// A mark is one ASCII letter or digit; letters are not case sensitive.
+pub fn mark_letter(text: &str) -> Option<char> {
+    let mut chars = text.trim().chars();
+    let c = chars.next()?;
+    (chars.next().is_none() && c.is_ascii_alphanumeric()).then(|| c.to_ascii_lowercase())
+}
+
+/// A binding mode name: lower-case letters, digits, `-` and `_`.
+pub fn valid_mode_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -199,6 +286,11 @@ pub struct Binding {
     /// The keycode this symbol currently maps to.
     pub code: u8,
     pub action: Action,
+    /// The binding mode it belongs to; empty for the default mode.
+    pub mode: String,
+    /// A chord: the keys after the first one, as (modifiers, keysym,
+    /// keycode). Empty for a single key.
+    pub rest: Vec<(u32, u32, u8)>,
 }
 
 /// Raw form in the TOML file.
@@ -210,6 +302,20 @@ pub struct RawBinding {
     /// built-in description of the action is used without it.
     #[serde(default)]
     pub description: Option<String>,
+    /// The binding mode the key belongs to (`mode = "resize"`, NIRUWM
+    /// 0.41). Absent: the normal keys.
+    #[serde(default)]
+    pub mode: Option<String>,
+}
+
+impl RawBinding {
+    /// The mode name, empty for the default mode.
+    pub fn mode_name(&self) -> &str {
+        match self.mode.as_deref().map(str::trim) {
+            None | Some("default") => "",
+            Some(m) => m,
+        }
+    }
 }
 
 /// Parsed modifiers.
@@ -243,6 +349,45 @@ pub fn parse_keys(spec: &str) -> Result<(u32, String), String> {
     Ok((parse_mods(mods)?, key))
 }
 
+/// A key or a chord: `super+x t` is Super+X followed by T. Spaces around a
+/// `+` are allowed, as they were for single keys.
+pub fn parse_sequence(spec: &str) -> Result<Vec<(u32, String)>, String> {
+    let steps: Vec<(u32, String)> = sequence_tokens(spec)
+        .iter()
+        .map(|t| parse_keys(t))
+        .collect::<Result<_, _>>()?;
+    if steps.is_empty() {
+        return Err("empty key".into());
+    }
+    if steps.len() > 4 {
+        return Err(format!("{spec}: a chord has at most 4 keys"));
+    }
+    Ok(steps)
+}
+
+/// The keys of a sequence as written, one per step, without the spaces
+/// around a `+`.
+pub fn sequence_tokens(spec: &str) -> Vec<String> {
+    let mut compact = String::with_capacity(spec.len());
+    let mut pending_space = false;
+    for ch in spec.trim().chars() {
+        if ch.is_whitespace() {
+            pending_space = true;
+            continue;
+        }
+        if pending_space && ch != '+' && !compact.ends_with('+') && !compact.is_empty() {
+            compact.push(' ');
+        }
+        pending_space = false;
+        compact.push(ch);
+    }
+    compact
+        .split(' ')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// Human-friendly key names to X keysym names.
 fn expand_key(key: &str) -> Result<String, String> {
     let k = key.trim();
@@ -265,6 +410,10 @@ fn expand_key(key: &str) -> Result<String, String> {
         "slash" => "slash",
         "minus" => "minus",
         "equal" => "equal",
+        "backspace" => "BackSpace",
+        "delete" => "Delete",
+        "apostrophe" => "apostrophe",
+        "semicolon" => "semicolon",
         _ => {
             // Single character or an X keysym name such as F5 or XF86AudioMute.
             if k.chars().count() == 1 {
@@ -292,6 +441,7 @@ impl Action {
                 keys: keys.into(),
                 action: action.into(),
                 description: None,
+                mode: None,
             })
         };
 
@@ -470,6 +620,45 @@ impl Action {
         add("super+ctrl+shift+q", "quit");
         add("super+r", "reload");
         add("super+ctrl+shift+r", "reload");
+
+        // ── Added in NIRUWM 0.41, on keys that were free ─────────────────
+        // Super+arrows and Super+Shift+arrows keep their stack order
+        // meaning; Alt makes them spatial: the window on that side, and at
+        // the edge of the screen the next screen.
+        for dir in ["Left", "Right", "Up", "Down"] {
+            let word = dir.to_ascii_lowercase();
+            add(&format!("super+alt+{dir}"), &format!("focus_dir {word}"));
+            add(
+                &format!("super+alt+shift+{dir}"),
+                &format!("swap_dir {word}"),
+            );
+        }
+        // Back to the workspace used before this one.
+        add("super+BackSpace", "tag_back");
+        // Marks: the next key press is the letter.
+        add("super+alt+m", "mark_set");
+        add("super+alt+g", "mark_goto");
+        // The resize mode: arrows or H/J/K/L, Escape or Enter to leave.
+        add("super+alt+r", "mode resize");
+        let mut mode = |keys: &str, action: &str| {
+            b.push(RawBinding {
+                keys: keys.into(),
+                action: action.into(),
+                description: None,
+                mode: Some("resize".into()),
+            })
+        };
+        for (arrow, letter, dir) in [
+            ("Left", "h", "left"),
+            ("Down", "j", "down"),
+            ("Up", "k", "up"),
+            ("Right", "l", "right"),
+        ] {
+            mode(arrow, &format!("resize {dir}"));
+            mode(letter, &format!("resize {dir}"));
+        }
+        mode("Escape", "mode default");
+        mode("Return", "mode default");
         b
     }
 }
@@ -494,6 +683,11 @@ fn direction(spec: &str, name: &str) -> Result<(i16, i16), String> {
         .and_then(|r| r.ok())
         .ok_or(format!("{name}: left|right|up|down or dx dy"))?;
     Ok((dx, dy))
+}
+
+/// `left|right|up|down` for the directional actions.
+fn dir_arg(verb: &str, text: &str) -> Result<Dir, String> {
+    Dir::parse(text).ok_or_else(|| format!("{verb}: left, right, up or down, not {text:?}"))
 }
 
 /// A scratchpad slot: 1-9, the digit in Super+Alt+N.
@@ -625,6 +819,36 @@ pub fn parse_action(spec: &str) -> Result<Action, String> {
         "swap_prev" | "move_prev" => Action::SwapPrev,
         "rotate_next" | "rotatestack_next" => Action::RotateNext,
         "rotate_prev" | "rotatestack_prev" => Action::RotatePrev,
+        "focus_dir" | "focus" => Action::FocusDir(dir_arg(verb, arg()?)?),
+        "swap_dir" | "swap" => Action::SwapDir(dir_arg(verb, arg()?)?),
+        "resize" => Action::Resize(dir_arg(verb, arg()?)?),
+        "tag_back" | "workspace_back_and_forth" | "back_and_forth" => Action::TagBack,
+        "mark_set" | "mark_goto" | "mark_swap" | "mark_clear" => {
+            let op = match verb {
+                "mark_set" => MarkOp::Set,
+                "mark_goto" => MarkOp::Goto,
+                "mark_swap" => MarkOp::Swap,
+                _ => MarkOp::Clear,
+            };
+            let letter = if rest.is_empty() {
+                None
+            } else {
+                Some(
+                    mark_letter(rest)
+                        .ok_or_else(|| format!("{verb}: a mark is one letter or digit, got {rest:?}"))?,
+                )
+            };
+            Action::Mark(op, letter)
+        }
+        "mode" => {
+            let name = arg()?.trim();
+            if name != "default" && !valid_mode_name(name) {
+                return Err(format!(
+                    "mode: {name:?} is not a mode name (lower-case letters, digits, - and _)"
+                ));
+            }
+            Action::Mode(name.to_string())
+        }
         "move_float" => {
             let (dx, dy) = direction(arg()?, "move_float")?;
             Action::MoveFloat(dx, dy)
@@ -728,6 +952,35 @@ pub const DO_ACTIONS: &[(&str, &str, &str)] = &[
         "",
         "Go to the window that asked for attention",
     ),
+    (
+        "focus_dir",
+        "left|right|up|down",
+        "Focus the window in a direction, across screens",
+    ),
+    (
+        "swap_dir",
+        "left|right|up|down",
+        "Swap the window with the one in a direction, or move it to the next screen",
+    ),
+    (
+        "resize",
+        "left|right|up|down",
+        "Narrower, wider, shorter or taller (a floating window, or the master area)",
+    ),
+    ("tag_back", "", "Back to the workspace used before this one"),
+    (
+        "mark_set",
+        "[X]",
+        "Mark the focused window with a letter or digit (none: the next key)",
+    ),
+    ("mark_goto", "[X]", "Go to the window with mark X"),
+    ("mark_swap", "[X]", "Swap the focused window with the one marked X"),
+    (
+        "mark_clear",
+        "[X]",
+        "Remove mark X, or the focused window's mark",
+    ),
+    ("mode", "default|NAME", "Leave the binding mode, or enter mode NAME"),
     ("swap_next", "", "Move the window down the stack"),
     ("swap_prev", "", "Move the window up the stack"),
     ("rotate_next", "", "Rotate the stack down, the focus stays"),
@@ -931,6 +1184,7 @@ pub const GROUPS: &[&str] = &[
     "Focus and windows",
     "Workspaces",
     "Floating windows",
+    "Binding modes",
     "Screenshots and color",
     "Hardware keys",
     "Other",
@@ -1006,6 +1260,7 @@ pub fn describe_action(spec: &str) -> (&'static str, String) {
     let tags = "Workspaces";
     let float = "Floating windows";
     let hardware = "Hardware keys";
+    let modes = "Binding modes";
     match action {
         Action::Unbind => s("Other", "Not bound (released default)"),
         Action::Terminal => s(apps, "Open a terminal"),
@@ -1167,6 +1422,39 @@ pub fn describe_action(spec: &str) -> (&'static str, String) {
                 other => format!("Media key {other}"),
             },
         ),
+        Action::FocusDir(d) => (
+            focus,
+            format!("Focus the window {} (and the next screen)", toward(d)),
+        ),
+        Action::SwapDir(d) => (
+            focus,
+            format!("Swap the window with the one {} (or move it to the next screen)", toward(d)),
+        ),
+        Action::Resize(d) => (
+            float,
+            match d {
+                Dir::Left => "Narrower (a floating window, or the tiled column)".to_string(),
+                Dir::Right => "Wider (a floating window, or the tiled column)".to_string(),
+                Dir::Up => "Shorter (a floating window)".to_string(),
+                Dir::Down => "Taller (a floating window)".to_string(),
+            },
+        ),
+        Action::TagBack => s(tags, "Back to the workspace used before this one"),
+        Action::Mark(op, letter) => (
+            focus,
+            match (op, letter) {
+                (MarkOp::Set, None) => "Mark the window: press a letter or digit next".to_string(),
+                (MarkOp::Goto, None) => "Go to a marked window: press its letter next".to_string(),
+                (MarkOp::Swap, None) => "Swap with a marked window: press its letter next".to_string(),
+                (MarkOp::Clear, None) => "Remove the window's mark".to_string(),
+                (MarkOp::Set, Some(c)) => format!("Mark the window as {}", c.to_ascii_uppercase()),
+                (MarkOp::Goto, Some(c)) => format!("Go to the window marked {}", c.to_ascii_uppercase()),
+                (MarkOp::Swap, Some(c)) => format!("Swap with the window marked {}", c.to_ascii_uppercase()),
+                (MarkOp::Clear, Some(c)) => format!("Remove mark {}", c.to_ascii_uppercase()),
+            },
+        ),
+        Action::Mode(name) if name == "default" => s(modes, "Leave the binding mode"),
+        Action::Mode(name) => (modes, format!("Enter the {name} mode")),
         Action::BrightnessStep(step) => (
             hardware,
             format!(
@@ -1175,6 +1463,16 @@ pub fn describe_action(spec: &str) -> (&'static str, String) {
                 step.unsigned_abs()
             ),
         ),
+    }
+}
+
+#[allow(dead_code)] // used by niructl, which shares this file
+fn toward(d: Dir) -> &'static str {
+    match d {
+        Dir::Left => "to the left",
+        Dir::Right => "to the right",
+        Dir::Up => "above",
+        Dir::Down => "below",
     }
 }
 
@@ -1192,6 +1490,15 @@ fn arrow(dx: i16, dy: i16) -> &'static str {
 /// `super+shift+Return` as people write it: `Super+Shift+Enter`.
 #[allow(dead_code)] // used by niructl, which shares this file
 pub fn key_label(spec: &str) -> String {
+    if let Ok(steps) = parse_sequence(spec) {
+        if steps.len() > 1 {
+            return sequence_tokens(spec)
+                .iter()
+                .map(|t| key_label(t))
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+    }
     let Ok((mods, key)) = parse_keys(spec) else {
         return spec.to_string();
     };
@@ -1217,6 +1524,7 @@ pub fn key_label(spec: &str) -> String {
         "slash" => "/".to_string(),
         "minus" => "-".to_string(),
         "equal" => "=".to_string(),
+        "BackSpace" => "Backspace".to_string(),
         k if k.chars().count() == 1 => k.to_uppercase(),
         k => k.to_string(),
     };
@@ -1498,7 +1806,7 @@ mod tests {
         for (name, arg, description) in DO_ACTIONS {
             assert!(!description.is_empty());
             let sample = match *arg {
-                "" | "[N]" => name.to_string(),
+                "" | "[N]" | "[X]" => name.to_string(),
                 "N" => format!("{name} 3"),
                 "NAME" => format!("{name} nord"),
                 "KEYSYM" => format!("{name} XF86AudioMute"),

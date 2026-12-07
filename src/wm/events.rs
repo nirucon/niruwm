@@ -95,7 +95,13 @@ impl Wm {
             // longer than the wallpaper check interval, so rotation happens
             // without a second thread. `poll(2)` blocks in the kernel; this
             // does not spin.
-            wait_readable(self.c.stream().as_raw_fd(), ROTATION_TICK);
+            // A chord or mark prompt waiting for its key wakes at its
+            // deadline; otherwise the tick is unchanged.
+            wait_readable(
+                self.c.stream().as_raw_fd(),
+                self.pending_timeout_ms(ROTATION_TICK),
+            );
+            self.pending_tick();
             if self.wallpaper.tick() {
                 eprintln!("niruwm: wallpaper changed");
             }
@@ -350,6 +356,7 @@ impl Wm {
                 }
                 Event::KeyPress(e) => return self.key(e),
                 Event::MappingNotify(_) => {
+                    self.cancel_pending();
                     self.resolve_bindings()?;
                     self.grab()?;
                 }
@@ -569,7 +576,7 @@ impl Wm {
                 // user-facing `tag N` must mean workspace N on the focused
                 // screen, exactly like Super+N.
                 13 => {
-                    self.view_tag(d[1])?;
+                    self.view_tag_or_back(d[1])?;
                     None
                 }
                 14 => {
@@ -714,6 +721,9 @@ impl Wm {
             // A lock screen has taken the keyboard and asks for the key grabs
             // to be released. d[0] = 1 means "locked", 0 means "unlocked".
             if d[0] == 1 {
+                // A chord or mark prompt holding the keyboard lets go, and
+                // the screen unlocks to the normal keys.
+                self.reset_keys_for_lock();
                 self.keys_released = true;
                 // Screen content must not linger behind a lock.
                 self.overview_locked();

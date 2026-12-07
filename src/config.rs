@@ -877,6 +877,11 @@ pub struct MonitorsConfig {
     /// Master counts per workspace, written by NIRUWM.
     #[serde(default)]
     pub nmasters: Vec<usize>,
+    /// The key of the workspace already shown goes back to the workspace
+    /// used before it (i3's `workspace_auto_back_and_forth`). Off by
+    /// default (NIRUWM 0.41).
+    #[serde(default)]
+    pub back_and_forth: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -910,6 +915,7 @@ impl Default for MonitorsConfig {
             layouts: Vec::new(),
             master_ratios: Vec::new(),
             nmasters: Vec::new(),
+            back_and_forth: false,
         }
     }
 }
@@ -1537,22 +1543,25 @@ impl Config {
     /// binding that uses the same keys.
     #[allow(dead_code)] // used by the WM binary, shared with niructl
     pub fn effective_keys(&self) -> Vec<crate::bindings::RawBinding> {
-        use crate::bindings::{parse_keys, RawBinding};
+        use crate::bindings::{parse_sequence, RawBinding};
         // Overrides replace keys, not every other shortcut for the same action.
         // Use action="unbind" to explicitly release an unwanted default key.
         let mut table = crate::bindings::Action::defaults();
         for user in &self.keys {
+            // A key belongs to one mode: `h` in the resize mode is not `h`.
             table.retain(|b| {
-                !(b.keys.eq_ignore_ascii_case(&user.keys)
-                    || matches!(
-                        (parse_keys(&b.keys), parse_keys(&user.keys)),
-                        (Ok((m1, k1)), Ok((m2, k2))) if m1 == m2 && k1 == k2
-                    ))
+                b.mode_name() != user.mode_name()
+                    || !(b.keys.eq_ignore_ascii_case(&user.keys)
+                        || matches!(
+                            (parse_sequence(&b.keys), parse_sequence(&user.keys)),
+                            (Ok(a), Ok(z)) if a == z
+                        ))
             });
             table.push(RawBinding {
                 keys: user.keys.clone(),
                 action: user.action.clone(),
                 description: user.description.clone(),
+                mode: user.mode.clone(),
             });
         }
         table
@@ -1854,8 +1863,24 @@ impl Config {
             }
         }
         for binding in &self.keys {
-            crate::bindings::parse_keys(&binding.keys)?;
+            let steps = crate::bindings::parse_sequence(&binding.keys)?;
             crate::bindings::parse_action(&binding.action)?;
+            if let Some(mode) = binding.mode.as_deref() {
+                if mode != "default" && !crate::bindings::valid_mode_name(mode) {
+                    return Err(format!(
+                        "keys {:?}: mode {mode:?} must be lower-case letters, digits, - and _",
+                        binding.keys
+                    )
+                    .into());
+                }
+                if steps.len() > 1 {
+                    return Err(format!(
+                        "keys {:?}: a key in a mode is one key, not a chord",
+                        binding.keys
+                    )
+                    .into());
+                }
+            }
         }
         Ok(())
     }
@@ -3086,6 +3111,7 @@ mod tests {
                 keys: "super+Tab".into(),
                 action: "shell echo hi".into(),
                 description: None,
+                mode: None,
             }],
             ..Config::default()
         };
@@ -3105,6 +3131,7 @@ mod tests {
                 keys: "super+x".into(),
                 action: "focus_next".into(),
                 description: None,
+                mode: None,
             }],
             ..Config::default()
         };

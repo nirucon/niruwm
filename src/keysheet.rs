@@ -84,20 +84,38 @@ fn wm_entry(raw: &RawBinding, defaults: &[RawBinding]) -> Option<Entry> {
     if raw.action.trim() == "unbind" {
         return None;
     }
+    let mode = raw.mode_name();
+    let chord = bindings::parse_sequence(&raw.keys).is_ok_and(|s| s.len() > 1);
+    // A key of a binding mode or a chord is not a key the sheet can match
+    // or run on its own: no keysym, so Enter never sends it.
     let (mods, keysym) = match bindings::parse_keys(&raw.keys) {
-        Ok((mods, key)) => (mods, bindings::keysym_named(&key).unwrap_or(0)),
-        Err(_) => (0, 0),
+        Ok((mods, key)) if mode.is_empty() && !chord => {
+            (mods, bindings::keysym_named(&key).unwrap_or(0))
+        }
+        _ => (0, 0),
     };
-    let (group, text) = bindings::describe_action(&raw.action);
+    let (mut group, text) = bindings::describe_action(&raw.action);
+    let mut label = bindings::key_label(&raw.keys);
+    if !mode.is_empty() {
+        group = "Binding modes";
+        let mut name = mode.to_string();
+        if let Some(first) = name.get_mut(0..1) {
+            first.make_ascii_uppercase();
+        }
+        label = format!("{name} mode: {label}");
+    }
     let is_default = defaults
         .iter()
-        .any(|d| d.keys == raw.keys && d.action == raw.action);
+        .any(|d| d.keys == raw.keys && d.action == raw.action && d.mode == raw.mode);
+    // The launcher runs an entry with an action as a key press
+    // (`niructl keys run`); a mode key or a chord is shown, not run.
+    let runnable = mode.is_empty() && !chord;
     Some(Entry {
         keys: raw.keys.clone(),
-        label: bindings::key_label(&raw.keys),
+        label,
         mods,
         keysym,
-        action: Some(raw.action.clone()),
+        action: runnable.then(|| raw.action.clone()),
         run: None,
         description: raw
             .description
@@ -218,7 +236,9 @@ pub fn build(effective: &[RawBinding], defaults: &[RawBinding], dir: Option<&Pat
         if a.keysym != 0 && b.keysym != 0 {
             a.mods == b.mods && a.keysym == b.keysym
         } else {
-            a.keys.eq_ignore_ascii_case(&b.keys)
+            // The label carries a binding mode ("Resize mode: H"), so a
+            // mode key never clashes with the same key outside the mode.
+            a.label.eq_ignore_ascii_case(&b.label)
         }
     };
     let snapshot = entries.clone();
@@ -371,6 +391,7 @@ mod tests {
             keys: keys.into(),
             action: action.into(),
             description: None,
+            mode: None,
         }
     }
 
@@ -381,6 +402,11 @@ mod tests {
         assert_eq!(sheet.entries.len(), d.len());
         for e in &sheet.entries {
             assert_eq!(e.source, "niruwm");
+            if e.group == "Binding modes" && e.label.contains(" mode: ") {
+                assert_eq!(e.keysym, 0, "{}: a mode key never matches a press", e.label);
+                assert!(e.action.is_none());
+                continue;
+            }
             assert!(e.keysym != 0, "{} has no keysym", e.keys);
             assert!(e.conflicts.is_empty(), "{}: {:?}", e.keys, e.conflicts);
         }

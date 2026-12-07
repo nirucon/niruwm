@@ -102,6 +102,16 @@ Run `niructl keys --update-doc docs/KEYBINDINGS.md` after changing a default.
 | `Super+J` / `Super+Right` / `Super+Down` | Focus the next window |
 | `Super+K` / `Super+Left` / `Super+Up` | Focus the previous window |
 | `Super+Q` | Close the window |
+| `Super+Alt+Left` | Focus the window to the left (and the next screen) |
+| `Super+Alt+Shift+Left` | Swap the window with the one to the left (or move it to the next screen) |
+| `Super+Alt+Right` | Focus the window to the right (and the next screen) |
+| `Super+Alt+Shift+Right` | Swap the window with the one to the right (or move it to the next screen) |
+| `Super+Alt+Up` | Focus the window above (and the next screen) |
+| `Super+Alt+Shift+Up` | Swap the window with the one above (or move it to the next screen) |
+| `Super+Alt+Down` | Focus the window below (and the next screen) |
+| `Super+Alt+Shift+Down` | Swap the window with the one below (or move it to the next screen) |
+| `Super+Alt+M` | Mark the window: press a letter or digit next |
+| `Super+Alt+G` | Go to a marked window: press its letter next |
 
 ### Workspaces
 
@@ -114,6 +124,7 @@ Run `niructl keys --update-doc docs/KEYBINDINGS.md` after changing a default.
 | `Super+Shift+1…9` / `Super+Shift+0` | Move the window to workspace 1…9 / 10 |
 | `Super+Ctrl+1…9` / `Super+Ctrl+0` | Go to workspace 1…9 / 10 |
 | `Super+Ctrl+Shift+1…9` / `Super+Ctrl+Shift+0` | Move the window to workspace 1…9 / 10 and follow it |
+| `Super+Backspace` | Back to the workspace used before this one |
 
 ### Floating windows
 
@@ -127,6 +138,17 @@ Run `niructl keys --update-doc docs/KEYBINDINGS.md` after changing a default.
 | `Super+Ctrl+Shift+Right` | Grow a floating window horizontally |
 | `Super+Ctrl+Shift+Up` | Shrink a floating window vertically |
 | `Super+Ctrl+Shift+Down` | Grow a floating window vertically |
+
+### Binding modes
+
+| Keys | Action |
+|---|---|
+| `Super+Alt+R` | Enter the resize mode |
+| `Resize mode: Left` / `Resize mode: H` | Narrower (a floating window, or the tiled column) |
+| `Resize mode: Down` / `Resize mode: J` | Taller (a floating window) |
+| `Resize mode: Up` / `Resize mode: K` | Shorter (a floating window) |
+| `Resize mode: Right` / `Resize mode: L` | Wider (a floating window, or the tiled column) |
+| `Resize mode: Escape` / `Resize mode: Enter` | Leave the binding mode |
 
 ### Screenshots and color
 
