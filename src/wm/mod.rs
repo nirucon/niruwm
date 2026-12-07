@@ -4,7 +4,10 @@ mod debug;
 mod events;
 mod handoff;
 mod keys;
+mod marks;
+mod modes;
 mod mouse;
+mod navigate;
 mod overview;
 mod pip;
 mod scratch;
@@ -115,6 +118,9 @@ pub(crate) struct Client {
     /// (its transients: plugin and FX windows, mixer, dialogs), with
     /// `daw_opaque` on: drawn opaque, without shadow (`_NIRUWM_DAW`).
     daw: bool,
+    /// The window's mark (`niructl mark set X`), also kept in the window's
+    /// `_NIRUWM_MARK` property so a restart or crash keeps it.
+    mark: Option<char>,
 }
 
 impl Client {
@@ -418,6 +424,25 @@ pub(crate) struct Wm {
     pub(crate) overview: overview::Overview,
     /// `nirux whats-new` after login and `nirux resume-check` after sleep.
     pub(crate) session_hooks: session_hooks::SessionHooks,
+    /// The binding mode in effect (`modes.rs`); empty for the normal keys.
+    pub(crate) mode: String,
+    /// A chord or a mark letter waiting for its next key.
+    pub(crate) pending: Option<modes::Pending>,
+    /// The keysym each keycode types without modifiers, from
+    /// `min_keycode`, for the keys a chord or mark prompt reads.
+    pub(crate) keymap: Vec<u32>,
+    /// Keycodes of Escape and Return: they leave a binding mode.
+    pub(crate) mode_exit_codes: Vec<u8>,
+    /// The screen (by output name) and workspace that has the focus, and
+    /// the one before it (`tag_back`).
+    pub(crate) view_now: Option<(String, u32)>,
+    pub(crate) view_prev: Option<(String, u32)>,
+    /// Why the action `niructl do` just ran did nothing (a mark that no
+    /// window has), for its answer.
+    pub(crate) do_problem: Option<String>,
+    /// The time of the key press being handled, for a keyboard grab it
+    /// starts (the mark prompt); `CURRENT_TIME` otherwise.
+    pub(crate) key_time: u32,
 }
 
 impl Wm {
@@ -589,6 +614,8 @@ impl Wm {
             "_NIRUWM_PLACE",
             "_NIRUWM_PLACE_RESULT",
             "_NIRUWM_HANDOFF_CONTROL",
+            modes::MODE_PROPERTY,
+            marks::MARK_PROPERTY,
         ] {
             atoms.insert(n, c.intern_atom(false, n.as_bytes())?.reply()?.atom);
         }
@@ -666,6 +693,14 @@ impl Wm {
             restart_saved: HashMap::new(),
             overview: overview::Overview::default(),
             session_hooks: session_hooks::SessionHooks::default(),
+            mode: String::new(),
+            pending: None,
+            keymap: Vec::new(),
+            mode_exit_codes: Vec::new(),
+            view_now: None,
+            view_prev: None,
+            do_problem: None,
+            key_time: x11rb::CURRENT_TIME,
         };
         let (monitors, multi) = randr::read(&wm.c, root, screen_w, screen_h, &wm.monitor_cfg);
         wm.wallpaper.set_outputs(randr::outputs(&wm.c, root));
@@ -861,6 +896,15 @@ impl Wm {
         self.publish_theme()?;
         self.publish_layout_readonly()?;
         self.publish_swallow();
+        // A manager started again (or after a crash) starts in the normal
+        // keys: clear a mode the previous one left on the root.
+        self.c.change_property8(
+            PropMode::REPLACE,
+            self.root,
+            self.atom(modes::MODE_PROPERTY),
+            self.atom("UTF8_STRING"),
+            b"",
+        )?;
         Ok(())
     }
 

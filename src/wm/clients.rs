@@ -888,6 +888,7 @@ impl Wm {
             keep_mapped,
             pip: None,
             daw,
+            mark: self.adopted_mark(w),
         };
         let mut client = client;
         if let Some((_, _, _, _, true, geom)) = swallowed {
@@ -1870,7 +1871,7 @@ impl Wm {
         }
     }
 
-    fn screen_area(&self) -> Rect {
+    pub(crate) fn screen_area(&self) -> Rect {
         Rect {
             x: 0,
             y: 0,
@@ -1960,6 +1961,7 @@ impl Wm {
             self.overview_log_switch(started);
         }
         self.overview_after_arrange();
+        self.note_view();
         result
     }
 
@@ -2970,6 +2972,22 @@ impl Wm {
             return Ok(());
         };
         let target = (self.focused_monitor as i32 + delta).rem_euclid(count as i32) as usize;
+        self.move_window_to_monitor(w, target, None)
+    }
+
+    /// Move `w` and its dialogs to the workspace shown on screen `target`
+    /// and focus that screen. With `entering`, the window becomes the
+    /// first tile on the side it comes in at (moving right: the left-most
+    /// tile); without it, it keeps its place in the stack order.
+    pub(crate) fn move_window_to_monitor(
+        &mut self,
+        w: Window,
+        target: usize,
+        entering: Option<crate::bindings::Dir>,
+    ) -> Result<()> {
+        if target >= self.monitors.len() {
+            return Ok(());
+        }
         let monitor_name = self.monitor_name(target);
         let tag = self.monitors[target].active as u32;
         let mut family = vec![w];
@@ -2999,6 +3017,31 @@ impl Wm {
                     c.geom.x = c.geom.x.saturating_add(shift.0);
                     c.geom.y = c.geom.y.saturating_add(shift.1);
                 }
+            }
+        }
+        if let Some(dir) = entering {
+            // The stack order is the client list order: put the window
+            // before the first tile there (coming in from the left or
+            // above) or after the last one.
+            if let Some(from) = self.clients.iter().position(|c| c.win == w) {
+                let moved = self.clients.remove(from);
+                let there: Vec<usize> = self
+                    .clients
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| tiles(c, target, tag, &self.withdrawn))
+                    .map(|(i, _)| i)
+                    .collect();
+                let at = match dir {
+                    crate::bindings::Dir::Right | crate::bindings::Dir::Down => {
+                        there.first().copied()
+                    }
+                    crate::bindings::Dir::Left | crate::bindings::Dir::Up => {
+                        there.last().map(|i| i + 1)
+                    }
+                }
+                .unwrap_or(self.clients.len());
+                self.clients.insert(at, moved);
             }
         }
         self.focused_monitor = target;
@@ -3177,6 +3220,7 @@ mod tests {
             keep_mapped: false,
             pip: None,
             daw: false,
+            mark: None,
         }
     }
 

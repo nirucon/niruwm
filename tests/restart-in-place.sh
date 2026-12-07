@@ -215,14 +215,18 @@ snapshot() {
   echo "monitors $(prop _NIRUWM_MONITORS)"
   echo "scratch $(prop _NIRUWM_SCRATCHPADS | tr '\n' ' ')"
   echo "presenting $(prop _NIRUWM_PRESENTING) $(ctl present status)"
+  echo "marks $(ctl mark list | awk '{print $1, $3}' | tr '\n' ' ')"
 }
 # Presenting, watching a process, outlives every restart below.
 sleep 100000 &
 PRESENTER=$!
 ctl present on --pid "$PRESENTER" --quiet || fail "present on failed"
 
+# A mark on the focused window outlives every restart (NIRUWM 0.41).
+ctl mark set a || fail "mark set failed"
 BEFORE=$(snapshot)
 printf '%s\n' "$BEFORE" > "$T/before"
+printf '%s\n' "$BEFORE" | grep -q "^marks a L3b $" || fail "mark a should be on L3b"
 printf '%s\n' "$BEFORE" | grep -q "^S2 .*IsUnMapped" || fail "S2 should start hidden"
 printf '%s\n' "$BEFORE" | grep -q "^S3 .*IsViewable" || fail "S3 should start shown"
 printf '%s\n' "$BEFORE" | grep -q "^SW .*IsUnMapped" || fail "SW should start swallowed"
@@ -262,6 +266,10 @@ while [ "$r" -le "$ROUNDS" ]; do
   OLD_CLIP=$(mine -f "niruclipboard daemon")
   OLD_NOTIFY=$(mine -x nirunotify)
   # Every MapNotify on the root during the restart.
+  # A binding mode in effect at the restart: the new manager starts in
+  # the normal keys, never stuck in the old mode.
+  ctl keymode resize >/dev/null || fail "round $r: keymode resize failed"
+  [ "$(ctl keymode)" = resize ] || fail "round $r: not in the resize mode"
   run xev -root -event substructure > "$T/xev.$r" 2>&1 &
   XEV=$!
   sleep 0.3
@@ -279,6 +287,13 @@ while [ "$r" -le "$ROUNDS" ]; do
     diff "$T/before" "$T/after" || :
     fail "round $r: window state changed"
   fi
+  [ "$(ctl keymode)" = default ] || fail "round $r: the new manager kept binding mode $(ctl keymode)"
+  ctl mark goto a || fail "round $r: the new manager does not know mark a"
+  # The mode keys work after the restart: Super+Alt+R in, Escape out.
+  run xdotool key --clearmodifiers super+alt+r
+  i=0; until [ "$(ctl keymode)" = resize ]; do i=$((i + 1)); [ "$i" -lt 40 ] || fail "round $r: Super+Alt+R did not enter the resize mode"; sleep 0.05; done
+  run xdotool key Escape
+  i=0; until [ "$(ctl keymode)" = default ]; do i=$((i + 1)); [ "$i" -lt 40 ] || fail "round $r: Escape did not leave the resize mode"; sleep 0.05; done
   # No hidden window may have been mapped.
   for class in $HIDDEN; do
     id=$(win "$class")

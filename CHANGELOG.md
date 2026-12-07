@@ -59,6 +59,57 @@ NIRULAUNCHER as 0.40.0 and can ship on its own.
   wake, that a failing locker gives the critical notice, and reports that
   Void's `zzz` bypasses elogind (no lock before it). Runs on a KVM host
   without root; see the script's header.
+## Unreleased (p5-wm)
+
+Goes with NIRUBAR 0.38.0 for the mode in the bar; works with NIRUBAR 0.37.0
+(the bar then does not show the mode). No earlier key, command, config key
+or file format changed.
+
+- **Focus and swap by direction.** `focus_dir` and `swap_dir` (`niructl
+  focus|swap left|right|up|down`) go to the nearest window in that
+  direction and respect the layout: tiled windows by their place on the
+  screen, monocle and Scroll by the window order, floating windows among
+  themselves first (two floating windows trade positions). At the edge of
+  a screen the focus goes on to the neighbouring screen, and a swap moves
+  the window there. New default keys Super+Alt+arrow (focus) and
+  Super+Alt+Shift+arrow (swap), free before.
+- **Back to the previous workspace.** `tag_back` (`niructl tag back`,
+  Super+Backspace, free before) shows the workspace shown before, on any
+  screen. `[monitors] back_and_forth = true` (default `false`) makes the
+  key of the workspace already shown go back, as i3's
+  `workspace_auto_back_and_forth`.
+- **Marks.** `mark_set|mark_goto|mark_swap|mark_clear X` and `niructl mark
+  set|goto|swap|clear X`, `niructl mark list [--json]`. Without a letter the
+  next key press gives it: Super+Alt+K then a letter marks, Super+Alt+G then
+  a letter goes there (both free before). Marks are stored on the window
+  (`_NIRUWM_MARK`) and survive `niructl restart-wm` and a crash.
+- **Binding modes and chords.** `[[keys]]` entries take `mode = "NAME"`;
+  `mode NAME` and `mode default` enter and leave a mode, Escape and Return
+  always leave it, and only the mode's keys are grabbed meanwhile. A
+  built-in `resize` mode (Super+Alt+R, free before) resizes with the arrows
+  or H/J/K/L. `keys = "super+x t"` is a chord of up to four keys with two
+  seconds for each next key. `niructl keymode NAME|default|status`. The
+  mode is published in the root property `_NIRUWM_MODE`; a restart and the
+  lock screen go back to the normal keys. Note: an older NIRUWM ignores
+  `mode` and would bind a mode's keys (such as H) globally, so a config
+  with your own mode keys should not be used with NIRUWM 0.40 or earlier.
+- **resize** action (`niructl resize DIR`): a floating window 20 px at a
+  time, the master and stack border on tiled layouts.
+- **`niructl subscribe --json [EVENT...]`**: workspace, focus, window (new,
+  close, title), monitor, layout, mode, lock, studio, frugal and present
+  events as line-delimited JSON. Event driven from root and window
+  properties: no polling, and no work in the window manager.
+- `niructl do` answers `error: ...` when a mark action fails (a mark nobody
+  has), so the command exits 1.
+- A default key never shadows a key of yours: besides a `[[keys]]` entry
+  on the same keys (which replaced the default before too), your chord now
+  also replaces a default single key on its first key, and your single key
+  a default chord that starts with it. Until now the default single key won
+  and your chord was not used. A unit test keeps the new default keys off
+  every key NIRUX writes into `config.toml` (Super+Alt+M is NIRUX's meeting
+  check, so marks are on Super+Alt+K).
+- The cheat sheet (Super+/) and `docs/KEYBINDINGS.md` list the new keys, the
+  resize mode under "Binding modes" and chords as "Super+X, T".
 
 ## 0.40.0 (2026-12-07)
 

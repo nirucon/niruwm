@@ -877,6 +877,11 @@ pub struct MonitorsConfig {
     /// Master counts per workspace, written by NIRUWM.
     #[serde(default)]
     pub nmasters: Vec<usize>,
+    /// The key of the workspace already shown goes back to the workspace
+    /// used before it (i3's `workspace_auto_back_and_forth`). Off by
+    /// default (NIRUWM 0.41).
+    #[serde(default)]
+    pub back_and_forth: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -910,6 +915,7 @@ impl Default for MonitorsConfig {
             layouts: Vec::new(),
             master_ratios: Vec::new(),
             nmasters: Vec::new(),
+            back_and_forth: false,
         }
     }
 }
@@ -1537,22 +1543,46 @@ impl Config {
     /// binding that uses the same keys.
     #[allow(dead_code)] // used by the WM binary, shared with niructl
     pub fn effective_keys(&self) -> Vec<crate::bindings::RawBinding> {
-        use crate::bindings::{parse_keys, RawBinding};
+        use crate::bindings::{parse_sequence, RawBinding};
         // Overrides replace keys, not every other shortcut for the same action.
         // Use action="unbind" to explicitly release an unwanted default key.
         let mut table = crate::bindings::Action::defaults();
+        // The defaults stay the front of the table; user entries are pushed
+        // after them.
+        let mut defaults = table.len();
         for user in &self.keys {
+            let theirs = parse_sequence(&user.keys).ok();
+            let mut index = 0;
+            // A key belongs to one mode: `h` in the resize mode is not `h`.
+            // The same keys replace any earlier entry (the last one wins). A
+            // default also gives way when it would shadow the user's key: a
+            // default single key on the first key of the user's chord (the
+            // chord would not be used), or a default chord that starts with
+            // the user's single key.
             table.retain(|b| {
-                !(b.keys.eq_ignore_ascii_case(&user.keys)
-                    || matches!(
-                        (parse_keys(&b.keys), parse_keys(&user.keys)),
-                        (Ok((m1, k1)), Ok((m2, k2))) if m1 == m2 && k1 == k2
-                    ))
+                let is_default = index < defaults;
+                index += 1;
+                let keep = b.mode_name() != user.mode_name()
+                    || !(b.keys.eq_ignore_ascii_case(&user.keys)
+                        || match (parse_sequence(&b.keys), theirs.as_ref()) {
+                            (Ok(ours), Some(theirs)) => {
+                                ours == *theirs
+                                    || (is_default
+                                        && ours[0] == theirs[0]
+                                        && (ours.len() == 1 || theirs.len() == 1))
+                            }
+                            _ => false,
+                        });
+                if !keep && is_default {
+                    defaults -= 1;
+                }
+                keep
             });
             table.push(RawBinding {
                 keys: user.keys.clone(),
                 action: user.action.clone(),
                 description: user.description.clone(),
+                mode: user.mode.clone(),
             });
         }
         table
@@ -1854,8 +1884,24 @@ impl Config {
             }
         }
         for binding in &self.keys {
-            crate::bindings::parse_keys(&binding.keys)?;
+            let steps = crate::bindings::parse_sequence(&binding.keys)?;
             crate::bindings::parse_action(&binding.action)?;
+            if let Some(mode) = binding.mode.as_deref() {
+                if mode != "default" && !crate::bindings::valid_mode_name(mode) {
+                    return Err(format!(
+                        "keys {:?}: mode {mode:?} must be lower-case letters, digits, - and _",
+                        binding.keys
+                    )
+                    .into());
+                }
+                if steps.len() > 1 {
+                    return Err(format!(
+                        "keys {:?}: a key in a mode is one key, not a chord",
+                        binding.keys
+                    )
+                    .into());
+                }
+            }
         }
         Ok(())
     }
@@ -3086,6 +3132,7 @@ mod tests {
                 keys: "super+Tab".into(),
                 action: "shell echo hi".into(),
                 description: None,
+                mode: None,
             }],
             ..Config::default()
         };
@@ -3099,12 +3146,115 @@ mod tests {
     }
 
     #[test]
+    fn a_default_never_shadows_or_doubles_a_users_key() {
+        let mode_key = |keys: &str, action: &str| crate::bindings::RawBinding {
+            keys: keys.into(),
+            action: action.into(),
+            description: None,
+            mode: None,
+        };
+        let c = Config {
+            keys: vec![
+                // The same combination as the mark default, written otherwise.
+                mode_key("alt+super+k", "shell nirux meet-check --notify"),
+                // A chord on the first key of a default (Super+Alt+G marks).
+                mode_key("super+alt+g t", "terminal"),
+                // A user's own single key and chord on one key: both kept,
+                // NIRUWM's key resolution then says which is used.
+                mode_key("super+alt+y", "browser"),
+                mode_key("super+alt+y t", "terminal"),
+            ],
+            ..Config::default()
+        };
+        let table = c.effective_keys();
+        let on = |spec: &str| {
+            let want = crate::bindings::parse_sequence(spec).unwrap();
+            table
+                .iter()
+                .filter(|b| crate::bindings::parse_sequence(&b.keys).ok().as_ref() == Some(&want))
+                .map(|b| b.action.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(on("super+alt+k"), vec!["shell nirux meet-check --notify"]);
+        assert_eq!(on("super+alt+g"), Vec::<&str>::new());
+        assert_eq!(on("super+alt+g t"), vec!["terminal"]);
+        assert_eq!(on("super+alt+y"), vec!["browser"]);
+        assert_eq!(on("super+alt+y t"), vec!["terminal"]);
+        // Every other default is still there.
+        assert_eq!(on("super+alt+r"), vec!["mode resize"]);
+        assert_eq!(
+            table.len(),
+            crate::bindings::Action::defaults().len() - 2 + 4
+        );
+    }
+
+    #[test]
+    fn a_key_in_a_mode_replaces_only_that_modes_key() {
+        let mode_key = |keys: &str, action: &str, mode: Option<&str>| crate::bindings::RawBinding {
+            keys: keys.into(),
+            action: action.into(),
+            description: None,
+            mode: mode.map(str::to_string),
+        };
+        let c = Config {
+            keys: vec![
+                mode_key("h", "resize up", Some("resize")),
+                mode_key("super+x t", "terminal", None),
+                mode_key("q", "close", Some("windows")),
+            ],
+            ..Config::default()
+        };
+        assert!(c.validate().is_ok());
+        let table = c.effective_keys();
+        let h: Vec<_> = table.iter().filter(|b| b.keys == "h").collect();
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].action, "resize up");
+        // The resize mode's other keys and the normal keys are untouched.
+        assert!(table
+            .iter()
+            .any(|b| b.keys == "l" && b.mode_name() == "resize"));
+        assert!(table
+            .iter()
+            .any(|b| b.keys == "super+j" && b.mode_name().is_empty()));
+        assert!(table
+            .iter()
+            .any(|b| b.keys == "q" && b.mode_name() == "windows"));
+        // A bad mode name or a chord inside a mode is refused.
+        for bad in [
+            mode_key("h", "close", Some("Big Mode")),
+            mode_key("super+x t", "close", Some("resize")),
+            mode_key("super+x zz", "close", None),
+        ] {
+            let c = Config {
+                keys: vec![bad],
+                ..Config::default()
+            };
+            assert!(c.validate().is_err());
+        }
+        // `mode = "default"` is the normal keys.
+        let c = Config {
+            keys: vec![mode_key("super+Tab", "close", Some("default"))],
+            ..Config::default()
+        };
+        let table = c.effective_keys();
+        assert_eq!(table.iter().filter(|b| b.keys == "super+Tab").count(), 1);
+    }
+
+    #[test]
+    fn back_and_forth_is_off_unless_the_file_says_so() {
+        assert!(!Config::default().monitors.back_and_forth);
+        let c: Config = toml::from_str("[monitors]\nback_and_forth = true\n").unwrap();
+        assert!(c.monitors.back_and_forth);
+    }
+
+    #[test]
     fn adding_an_action_does_not_remove_its_other_shortcuts() {
         let c = Config {
             keys: vec![crate::bindings::RawBinding {
                 keys: "super+x".into(),
                 action: "focus_next".into(),
                 description: None,
+                mode: None,
             }],
             ..Config::default()
         };

@@ -46,6 +46,14 @@ niructl do tag 3               # any key action by name, like [[keys]] action
 niructl do goto 1 2 0x1a00007  # screen 1 (from 0), workspace 2, that window
 niructl do --list [--json]     # the actions niructl do accepts
 niructl powerprofile auto      # the profile for the power source, now
+niructl focus left|right|up|down   # by direction, across screens (Super+Alt+arrow)
+niructl swap left|right|up|down    # trade places by direction (Super+Alt+Shift+arrow)
+niructl resize left|right|up|down
+niructl tag back               # the previous workspace (Super+Backspace)
+niructl mark set|goto|swap|clear X # marks (Super+Alt+K, Super+Alt+G)
+niructl mark list [--json]
+niructl keymode resize|default # binding modes (Super+Alt+R); keymode alone prints it
+niructl subscribe --json [EVENT...]  # line-delimited JSON events
 ```
 
 `niructl do ACTION [ARG...]` runs one NIRUWM action with the names and
@@ -454,6 +462,182 @@ together with `planned` (what each screen will show) and `rendered` (what the
 running session actually set, or `null` when no window manager is running).
 NIRUWM publishes the rendered result on `_NIRUWM_WALLPAPER_STATE`, so a
 configuration is never reported as a displayed picture.
+
+## Directions, back-and-forth, marks and binding modes
+
+These came in NIRUWM 0.41. Every one is a `[[keys]]` action, a
+`niructl do` action and a short `niructl` command. None of them changed an
+earlier key: the new default keys below were free before.
+
+### Focus and swap by direction
+
+`niructl focus left|right|up|down` (action `focus_dir DIR`) moves the focus to
+the nearest window in that direction on the screen; `niructl swap DIR`
+(action `swap_dir DIR`) makes the focused window trade places with it. The
+nearest window is the one whose rectangle overlaps the focused window across
+the direction and is closest along it; the centre distance breaks ties.
+
+- Tiled layouts go by what is on the screen: from the master, right is the
+  stack; in the stack, up and down go through it.
+- Monocle and Scroll go by the window order: left and right step through
+  the windows, up and down do the same. Swap moves the window one place.
+- Floating windows: from a floating window the floating windows come first.
+  Two floating windows that swap trade their positions and keep their
+  sizes.
+- At the edge of a screen the focus goes to the neighbouring screen in that
+  direction: to its fullscreen window or shown scratchpad if there is one,
+  else the window nearest the edge it comes in at (in monocle: the window
+  shown there). Swap at the edge moves the window to that screen, as the
+  first tile when it comes in from the left or top and the last from the
+  right or bottom, and the focus goes with it.
+- Scratchpads, picture-in-picture, fullscreen and hidden windows are never
+  reached by direction.
+
+`niructl resize DIR` (action `resize DIR`) makes a floating window 20 px
+narrower, wider, shorter or taller; on a tiled layout left and right move the
+border between master and stack by 0.05. It does nothing in monocle and
+Scroll.
+
+Default keys (free before 0.41): Super+Alt+arrow focuses, Super+Alt+Shift+arrow
+swaps. Arrows are used because Super+H/J/K/L already have their meanings.
+
+### Back to the previous workspace
+
+`niructl tag back` (also `workspace back`, action `tag_back`, default key
+Super+Backspace) shows the workspace that was shown before, on whichever
+screen it is, and focuses that screen. Pressed again it goes back.
+
+With `[monitors] back_and_forth = true` (default `false`) the key of the
+workspace already shown goes back to the previous one, as i3's
+`workspace_auto_back_and_forth`: Super+3 twice is a quick switch. This also
+holds for `niructl tag N` and the bar's workspace cells.
+
+### Marks
+
+A mark is one letter or digit (`a` to `z`, `0` to `9`) on one window, as in
+vim and i3.
+
+```sh
+niructl mark set a        # the focused window gets mark a (taken from any other)
+niructl mark goto a       # go to it: its screen, its workspace, the focus
+niructl mark swap a       # it trades places with the focused window
+niructl mark clear a      # remove mark a; without a letter: the focused window's
+niructl mark list [--json]
+```
+
+The actions are `mark_set X`, `mark_goto X`, `mark_swap X` and `mark_clear X`.
+Without a letter, `mark_set`, `mark_goto` and `mark_swap` read it from the
+next key: Super+Alt+K then a letter marks the focused window, Super+Alt+G then
+a letter goes to it. While NIRUWM waits for the letter the bar's layout module
+shows `[mark set]` or `[mark goto]`; Escape, any other key or four seconds end
+the wait. `goto` or `swap` of a mark nobody has fails (`niructl` exits 1).
+
+The mark is stored on the window in the `_NIRUWM_MARK` property (UTF8_STRING),
+so `niructl restart-wm` and a crash keep every mark. A swap refuses
+scratchpad, picture-in-picture and fullscreen windows; dialogs go with their
+window.
+
+### Binding modes
+
+A binding mode is a set of keys that is in effect instead of the normal
+ones until you leave it, as in i3. Escape or Return always leave a mode. The
+built-in `resize` mode (Super+Alt+R) has:
+
+| Key | Action |
+| --- | --- |
+| Left or H | `resize left` |
+| Right or L | `resize right` |
+| Up or K | `resize up` |
+| Down or J | `resize down` |
+| Escape, Return | `mode default` |
+
+A key belongs to a mode with `mode = "NAME"` in `[[keys]]` (lowercase letters,
+digits, `-` and `_`, at most 32 characters). `action = "mode NAME"` enters
+it, `action = "mode default"` leaves it. A mode exists when at least one key
+is bound in it; entering a mode without keys is refused.
+
+```toml
+[[keys]]
+keys = "super+alt+w"
+action = "mode windows"
+
+[[keys]]
+keys = "n"
+action = "tag_next"
+mode = "windows"
+
+[[keys]]
+keys = "q"
+action = "mode default"
+mode = "windows"
+```
+
+An entry with the same keys and the same mode replaces a default, so
+`mode = "resize"` with `keys = "h"` changes only the resize mode's H.
+`niructl keymode NAME|default` sets the mode, `niructl keymode` prints the
+current one. In a mode only that mode's keys are grabbed: the normal keys
+reach the focused program. Locking the screen and restarting NIRUWM (in
+place or after a crash) go back to the normal keys.
+
+The current mode is in the root property `_NIRUWM_MODE` (UTF8_STRING): empty
+for the normal keys, else the mode's name, or what NIRUWM waits for
+(`chord`, `resize chord`, `mark set`, `mark goto`, `mark swap`). NIRUBAR 0.38
+shows it after the layout (`tile [resize]`).
+
+### Chords
+
+A key can be a sequence of up to four keys separated by spaces:
+
+```toml
+[[keys]]
+keys = "super+x t"
+action = "terminal"
+
+[[keys]]
+keys = "super+x b"
+action = "browser"
+```
+
+After the first key NIRUWM takes the keyboard for the next one (the bar
+shows `[chord]`). A key that continues no chord ends it and does nothing;
+after two seconds without a key the chord ends too. A chord of yours that
+starts with a default key replaces that default, and a single key of yours
+replaces default chords that start with it, so a default never shadows
+your keys. A chord that starts with another single-key binding of your own
+is not used (the log says which). Chords are for the normal keys only, not inside a mode. NIRUWM
+releases before 0.41 skip a chord entry with a warning.
+
+## Event stream: niructl subscribe
+
+`niructl subscribe --json [EVENT...]` writes the desktop's events to
+standard output, one JSON object per line, until it is stopped or the X
+session ends. With event names it writes only those (`niructl subscribe
+--json workspace focus`). It starts with the current state, then writes one
+line per change.
+
+It polls nothing: it waits for the X server to report a change of the root
+properties NIRUWM publishes and of the windows' titles. An idle subscriber
+sleeps in one blocking read and the window manager does no extra work.
+
+| `event` | Other fields |
+| --- | --- |
+| `workspace` | `monitor` (screen name), `workspace` (from 1 on that screen), `name`, `desktop` (global, from 0), `focused` (the focused screen) |
+| `focus` | `window` (number, or `null`), `class`, `title` |
+| `window` | `change`: `new` (with `window`, `class`, `title`, `monitor`, `workspace`), `close` (`window`) or `title` (`window`, `title`) |
+| `monitor` | `monitors`: list of `name`, `x`, `y`, `width`, `height`, `workspaces` |
+| `layout` | `monitor`, `layout` (`tile`, `monocle`, `scroll 2`, ...) |
+| `mode` | `mode`: `default`, a binding mode, or what NIRUWM waits for (see above) |
+| `lock` | `locked` (true or false) |
+| `studio`, `frugal`, `present` | `on` (true or false) |
+
+```sh
+niructl subscribe --json workspace | while read -r line; do
+  printf '%s\n' "$line" | jq -r '"\(.monitor): \(.workspace)"'
+done
+```
+
+Window ids are decimal numbers, as `_NET_ACTIVE_WINDOW` holds them. New
+fields may be added; existing ones keep their meaning.
 
 ## Layouts per workspace
 

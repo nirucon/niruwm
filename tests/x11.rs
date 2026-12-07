@@ -5732,3 +5732,579 @@ fn a_killed_lockers_ready_marker_is_cleared() {
     wait(|| values(&c, root, "_NIRU_LOCK_READY").is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ── NIRUWM 0.41: directions, back-and-forth, marks, modes, subscribe ────────
+
+/// A NIRUWM on two emulated screens, LEFT and RIGHT, each half the root.
+fn two_screen_wm(dir: &std::path::Path, extra: &str) -> (Process, u16, u16) {
+    std::fs::create_dir_all(dir.join("niruwm")).unwrap();
+    std::fs::write(
+        dir.join("niruwm/config.toml"),
+        format!("[bar]\nenabled = false\n[wallpaper]\nenabled = false\n{extra}"),
+    )
+    .unwrap();
+    let (c, s) = x11rb::connect(None).unwrap();
+    let w = c.setup().roots[s].width_in_pixels;
+    let h = c.setup().roots[s].height_in_pixels;
+    let left = w / 2;
+    let screens = dir.join("screens.txt");
+    std::fs::write(
+        &screens,
+        format!("LEFT {left}x{h}+0+0\nRIGHT {}x{h}+{left}+0\n", w - left),
+    )
+    .unwrap();
+    let wm = Process(
+        Command::new(env!("CARGO_BIN_EXE_niruwm"))
+            .env("XDG_CONFIG_HOME", dir)
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("NIRU_RANDR_EMU", &screens)
+            .env("PATH", "/nonexistent")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let root = c.setup().roots[s].root;
+    wait(|| {
+        let m = text(&c, root, "_NIRUWM_MONITORS");
+        m.contains("LEFT") && m.contains("RIGHT")
+    });
+    (wm, left, h)
+}
+
+/// `niructl ARGS` against the test's configuration: (success, stdout).
+fn niructl(dir: &std::path::Path, args: &[&str]) -> (bool, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_niructl"))
+        .args(args)
+        .env("XDG_CONFIG_HOME", dir)
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("PATH", "/nonexistent")
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).trim().to_string(),
+    )
+}
+
+fn active(c: &RustConnection, root: Window) -> Option<Window> {
+    values(c, root, "_NET_ACTIVE_WINDOW").first().copied()
+}
+
+fn activate(c: &RustConnection, root: Window, w: Window) {
+    message(c, root, w, "_NET_ACTIVE_WINDOW", [2, 0, 0, 0, 0]);
+    wait(|| active(c, root) == Some(w));
+}
+
+fn xdotool(args: &[&str]) {
+    assert!(Command::new("xdotool")
+        .args(args)
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[test]
+#[ignore = "requires isolated X server"]
+fn directional_focus_and_swap_follow_the_layout_and_cross_screens() {
+    let dir = std::env::temp_dir().join(format!("niruwm-direction-{}", std::process::id()));
+    let (mut wm, left_w, h) = two_screen_wm(&dir, "");
+    let (c, s) = x11rb::connect(None).unwrap();
+    let root = c.setup().roots[s].root;
+    // The pointer rests on the left screen's top edge, so new windows open
+    // there and pointer crossings never decide the focus below.
+    warp(&c, root, 5, 2);
+    let ctl = |args: &[&str]| assert!(niructl(&dir, args).0, "niructl {args:?} failed");
+    let mut windows = Vec::new();
+    for _ in 0..3 {
+        let w = create(&c, root, b"dir\0Dir\0");
+        wait(|| values(&c, root, "_NET_CLIENT_LIST").contains(&w));
+        windows.push(w);
+    }
+    wait(|| windows.iter().all(|w| geometry(&c, *w).2 > 10));
+    thread::sleep(Duration::from_millis(150));
+    // Tile: the master is the one on the left, the stack on the right.
+    let by_geometry = |c: &RustConnection| {
+        let mut list: Vec<(Window, (i16, i16, u16, u16))> =
+            windows.iter().map(|w| (*w, geometry(c, *w))).collect();
+        list.sort_by_key(|(_, g)| (g.0, g.1));
+        list
+    };
+    let tiles = by_geometry(&c);
+    let (master, top, bottom) = (tiles[0].0, tiles[1].0, tiles[2].0);
+    assert!(tiles[1].1 .0 > tiles[0].1 .0 && tiles[1].1 .1 < tiles[2].1 .1);
+    activate(&c, root, master);
+    ctl(&["focus", "right"]);
+    wait(|| matches!(active(&c, root), Some(w) if w == top || w == bottom));
+    activate(&c, root, top);
+    ctl(&["focus", "down"]);
+    wait(|| active(&c, root) == Some(bottom));
+    ctl(&["focus", "up"]);
+    wait(|| active(&c, root) == Some(top));
+    ctl(&["focus", "left"]);
+    wait(|| active(&c, root) == Some(master));
+    // Nothing above the master and no screen there: the focus stays.
+    ctl(&["focus", "up"]);
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(active(&c, root), Some(master));
+
+    // A window on the right screen.
+    ctl(&["do", "focusmon", "1"]);
+    wait(|| values(&c, root, "_NET_CURRENT_DESKTOP") == vec![10]);
+    warp(&c, root, (left_w + 5) as i16, 2);
+    let far = create(&c, root, b"far\0Far\0");
+    wait(|| values(&c, far, "_NET_WM_DESKTOP") == vec![10]);
+    warp(&c, root, 5, 2);
+    activate(&c, root, bottom);
+    // From the stack (the right edge of LEFT) right is the other screen.
+    ctl(&["focus", "right"]);
+    wait(|| active(&c, root) == Some(far));
+    assert_eq!(values(&c, root, "_NET_CURRENT_DESKTOP"), vec![10]);
+    // And back: the stack window nearest the edge it comes in at.
+    ctl(&["focus", "left"]);
+    wait(|| matches!(active(&c, root), Some(w) if w == top || w == bottom));
+    assert_eq!(values(&c, root, "_NET_CURRENT_DESKTOP"), vec![0]);
+
+    // Swap: the master trades places with the stack window to its right
+    // and keeps the focus.
+    activate(&c, root, master);
+    let master_rect = geometry(&c, master);
+    ctl(&["swap", "right"]);
+    wait(|| geometry(&c, master).0 > master_rect.0);
+    assert_eq!(active(&c, root), Some(master));
+    // At the right edge the window moves to the right screen, first tile.
+    ctl(&["swap", "right"]);
+    wait(|| values(&c, master, "_NET_WM_DESKTOP") == vec![10]);
+    assert_eq!(active(&c, root), Some(master));
+    assert_eq!(values(&c, root, "_NET_CURRENT_DESKTOP"), vec![10]);
+    wait(|| geometry(&c, master).0 < geometry(&c, far).0);
+
+    // Monocle goes by the stack order, then to the next screen.
+    ctl(&["layout", "monocle"]);
+    ctl(&["focus", "right"]);
+    wait(|| active(&c, root) == Some(far));
+    ctl(&["focus", "left"]);
+    wait(|| active(&c, root) == Some(master));
+    ctl(&["focus", "left"]);
+    wait(|| values(&c, root, "_NET_CURRENT_DESKTOP") == vec![0]);
+
+    // Floating: two floating windows trade positions; sizes stay.
+    let (a, b) = (top, bottom);
+    for w in [a, b] {
+        activate(&c, root, w);
+        ctl(&["do", "toggle_float"]);
+    }
+    c.configure_window(
+        a,
+        &ConfigureWindowAux::new()
+            .x(20)
+            .y(100)
+            .width(200)
+            .height(150),
+    )
+    .unwrap();
+    c.configure_window(
+        b,
+        &ConfigureWindowAux::new()
+            .x(300)
+            .y(120)
+            .width(180)
+            .height(120),
+    )
+    .unwrap();
+    c.flush().unwrap();
+    wait(|| geometry(&c, a).0 == 20 && geometry(&c, b).0 == 300);
+    activate(&c, root, a);
+    ctl(&["focus", "right"]);
+    wait(|| active(&c, root) == Some(b));
+    ctl(&["swap", "left"]);
+    wait(|| geometry(&c, b).0 == 20 && geometry(&c, a).0 == 300);
+    assert_eq!((geometry(&c, b).2, geometry(&c, a).2), (180, 200));
+    assert_eq!(active(&c, root), Some(b));
+    // A resize grows the floating window.
+    ctl(&["resize", "right"]);
+    wait(|| geometry(&c, b).2 == 200);
+    let _ = h;
+
+    for w in windows.into_iter().chain([far]) {
+        c.destroy_window(w).unwrap();
+    }
+    c.flush().unwrap();
+    quit_wm(&c, root, &mut wm);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires isolated X server and xdotool"]
+fn back_and_forth_goes_to_the_previous_workspace_and_is_opt_in_for_the_same_key() {
+    let dir = std::env::temp_dir().join(format!("niruwm-back-{}", std::process::id()));
+    let (mut wm, left_w, _) = two_screen_wm(&dir, "");
+    let (c, s) = x11rb::connect(None).unwrap();
+    let root = c.setup().roots[s].root;
+    let desktop = |c: &RustConnection| values(c, root, "_NET_CURRENT_DESKTOP");
+    let ctl = |args: &[&str]| assert!(niructl(&dir, args).0, "niructl {args:?} failed");
+    warp(&c, root, 5, 2);
+    ctl(&["tag", "1"]);
+    ctl(&["tag", "3"]);
+    wait(|| desktop(&c) == vec![2]);
+    ctl(&["tag", "back"]);
+    wait(|| desktop(&c) == vec![0]);
+    ctl(&["tag", "back"]);
+    wait(|| desktop(&c) == vec![2]);
+    // Off by default: the key of the shown workspace stays there.
+    ctl(&["tag", "3"]);
+    thread::sleep(Duration::from_millis(150));
+    assert_eq!(desktop(&c), vec![2]);
+    // Across screens: the right screen's workspace 2, then back.
+    ctl(&["do", "focusmon", "1"]);
+    ctl(&["tag", "2"]);
+    wait(|| desktop(&c) == vec![11]);
+    ctl(&["do", "tag_back"]);
+    wait(|| desktop(&c) == vec![10]);
+    ctl(&["do", "tag_back"]);
+    wait(|| desktop(&c) == vec![11]);
+    ctl(&["do", "focusmon", "-1"]);
+    wait(|| desktop(&c) == vec![2]);
+    ctl(&["do", "tag_back"]);
+    wait(|| desktop(&c) == vec![11]);
+    let _ = left_w;
+
+    // `[monitors] back_and_forth = true`: Super+N on the shown workspace
+    // goes back, as i3's workspace_auto_back_and_forth.
+    std::fs::write(
+        dir.join("niruwm/config.toml"),
+        "[bar]\nenabled = false\n[wallpaper]\nenabled = false\n[monitors]\nback_and_forth = true\n",
+    )
+    .unwrap();
+    ctl(&["reload"]);
+    ctl(&["do", "focusmon", "-1"]);
+    wait(|| desktop(&c) == vec![2]);
+    ctl(&["tag", "5"]);
+    wait(|| desktop(&c) == vec![4]);
+    ctl(&["tag", "5"]);
+    wait(|| desktop(&c) == vec![2]);
+    xdotool(&["key", "--clearmodifiers", "super+3"]);
+    wait(|| desktop(&c) == vec![4]);
+    quit_wm(&c, root, &mut wm);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires isolated X server and xdotool"]
+fn marks_go_swap_read_a_key_and_survive_a_crash() {
+    let dir = std::env::temp_dir().join(format!("niruwm-marks-{}", std::process::id()));
+    let mut wm = scratch_wm(&dir, "");
+    let (c, s) = x11rb::connect(None).unwrap();
+    let root = c.setup().roots[s].root;
+    wait(|| !values(&c, root, "_NET_SUPPORTING_WM_CHECK").is_empty());
+    let ctl = |args: &[&str]| niructl(&dir, args);
+    let desktop = |c: &RustConnection| values(c, root, "_NET_CURRENT_DESKTOP");
+    warp(&c, root, 5, 2);
+    assert!(ctl(&["tag", "1"]).0);
+    let a = create(&c, root, b"marka\0MarkA\0");
+    wait(|| active(&c, root) == Some(a));
+    assert!(ctl(&["mark", "set", "a"]).0);
+    assert_eq!(text(&c, a, "_NIRUWM_MARK"), "a");
+    assert!(ctl(&["tag", "2"]).0);
+    let b = create(&c, root, b"markb\0MarkB\0");
+    wait(|| active(&c, root) == Some(b));
+    // The mark prompt: Super+Alt+K, then the letter.
+    xdotool(&["key", "--clearmodifiers", "super+alt+k"]);
+    wait(|| text(&c, root, "_NIRUWM_MODE") == "mark set");
+    xdotool(&["key", "b"]);
+    wait(|| text(&c, b, "_NIRUWM_MARK") == "b");
+    assert_eq!(text(&c, root, "_NIRUWM_MODE"), "");
+    // Go to a mark on another workspace.
+    assert!(ctl(&["mark", "goto", "a"]).0);
+    wait(|| desktop(&c) == vec![0] && active(&c, root) == Some(a));
+    // A mark nobody has is an error, not a silent success.
+    assert!(!ctl(&["mark", "goto", "z"]).0);
+    // Setting a used mark moves it.
+    activate(&c, root, a);
+    assert!(ctl(&["mark", "set", "b"]).0);
+    assert_eq!(text(&c, a, "_NIRUWM_MARK"), "b");
+    assert_eq!(text(&c, b, "_NIRUWM_MARK"), "");
+    assert!(ctl(&["mark", "set", "c"]).0);
+    activate(&c, root, a);
+    assert!(ctl(&["do", "goto", "0", "2"]).0);
+    wait(|| active(&c, root) == Some(b));
+    assert!(ctl(&["mark", "set", "m"]).0);
+    // Swap: on workspace 1, fetch the window marked m (on workspace 2).
+    assert!(ctl(&["tag", "1"]).0);
+    wait(|| active(&c, root) == Some(a));
+    assert!(ctl(&["mark", "swap", "m"]).0);
+    wait(|| values(&c, b, "_NET_WM_DESKTOP") == vec![0]);
+    assert_eq!(values(&c, a, "_NET_WM_DESKTOP"), vec![1]);
+    wait(|| active(&c, root) == Some(b));
+    let (ok, list) = ctl(&["mark", "list"]);
+    assert!(ok);
+    assert!(list.contains("c ") && list.contains("m "), "{list}");
+
+    // A crash: the next manager keeps every mark and starts in the
+    // normal keys, even though a mode was in effect.
+    xdotool(&["key", "--clearmodifiers", "super+alt+r"]);
+    wait(|| text(&c, root, "_NIRUWM_MODE") == "resize");
+    let _ = wm.0.kill();
+    let _ = wm.0.wait();
+    std::fs::create_dir_all(dir.join("state")).unwrap();
+    let mut wm = Process(
+        Command::new(env!("CARGO_BIN_EXE_niruwm"))
+            .env("XDG_CONFIG_HOME", &dir)
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("NIRUWM_RESTARTED", "1")
+            .env("PATH", "/nonexistent")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait(|| text(&c, root, "_NIRUWM_MODE").is_empty());
+    wait(|| values(&c, root, "_NET_CLIENT_LIST").len() == 2);
+    assert!(ctl(&["mark", "goto", "c"]).0);
+    wait(|| active(&c, root) == Some(a));
+    assert!(ctl(&["mark", "goto", "m"]).0);
+    wait(|| active(&c, root) == Some(b));
+    assert_eq!(ctl(&["keymode"]).1, "default");
+    c.destroy_window(a).unwrap();
+    c.destroy_window(b).unwrap();
+    c.flush().unwrap();
+    quit_wm(&c, root, &mut wm);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Whether another client can take the keyboard now (nobody holds it).
+fn keyboard_free(c: &RustConnection, root: Window) -> bool {
+    let status = c
+        .grab_keyboard(
+            false,
+            root,
+            x11rb::CURRENT_TIME,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+        )
+        .unwrap()
+        .reply()
+        .unwrap()
+        .status;
+    c.ungrab_keyboard(x11rb::CURRENT_TIME).unwrap();
+    c.flush().unwrap();
+    status == GrabStatus::SUCCESS
+}
+
+#[test]
+#[ignore = "requires isolated X server and xdotool"]
+fn binding_modes_and_chords_grab_only_while_they_last() {
+    let dir = std::env::temp_dir().join(format!("niruwm-modes-{}", std::process::id()));
+    let mut wm = scratch_wm(
+        &dir,
+        "[[keys]]\nkeys = \"super+x t\"\naction = \"tag 3\"\n\
+         [[keys]]\nkeys = \"super+x g g\"\naction = \"tag 4\"\n\
+         [[keys]]\nkeys = \"super+alt+w\"\naction = \"mode windows\"\n\
+         [[keys]]\nkeys = \"n\"\naction = \"tag_next\"\nmode = \"windows\"\n",
+    );
+    let (c, s) = x11rb::connect(None).unwrap();
+    let root = c.setup().roots[s].root;
+    wait(|| !values(&c, root, "_NET_SUPPORTING_WM_CHECK").is_empty());
+    let desktop = |c: &RustConnection| values(c, root, "_NET_CURRENT_DESKTOP");
+    let mode = |c: &RustConnection| text(c, root, "_NIRUWM_MODE");
+    let ctl = |args: &[&str]| niructl(&dir, args);
+    warp(&c, root, 5, 2);
+    assert!(ctl(&["tag", "1"]).0);
+    wait(|| desktop(&c) == vec![0]);
+    let w = create(&c, root, b"modes\0Modes\0");
+    let w2 = create(&c, root, b"modes\0Modes\0");
+    wait(|| values(&c, root, "_NET_CLIENT_LIST").len() == 2);
+    activate(&c, root, w);
+    wait(|| geometry(&c, w).2 > 10 && geometry(&c, w2).2 > 10);
+
+    // A chord: Super+X, then T.
+    xdotool(&["key", "--clearmodifiers", "super+x"]);
+    wait(|| mode(&c) == "chord");
+    xdotool(&["key", "t"]);
+    wait(|| desktop(&c) == vec![2]);
+    assert_eq!(mode(&c), "");
+    assert!(keyboard_free(&c, root));
+    // Three keys.
+    xdotool(&["key", "--clearmodifiers", "super+x", "g", "g"]);
+    wait(|| desktop(&c) == vec![3]);
+    // A key that continues no chord ends it, and does nothing.
+    xdotool(&["key", "--clearmodifiers", "super+x", "q"]);
+    wait(|| mode(&c).is_empty());
+    assert_eq!(desktop(&c), vec![3]);
+    assert!(keyboard_free(&c, root));
+    // The time runs out: the keyboard is free again after two seconds.
+    xdotool(&["key", "--clearmodifiers", "super+x"]);
+    wait(|| mode(&c) == "chord");
+    assert!(!keyboard_free(&c, root), "the chord holds the keyboard");
+    thread::sleep(Duration::from_millis(2300));
+    assert_eq!(mode(&c), "");
+    assert!(keyboard_free(&c, root));
+
+    // The resize mode: Super+Alt+R, L widens the master, Escape leaves.
+    assert!(ctl(&["tag", "1"]).0);
+    wait(|| desktop(&c) == vec![0]);
+    activate(&c, root, w);
+    let before = geometry(&c, w).2;
+    xdotool(&["key", "--clearmodifiers", "super+alt+r"]);
+    wait(|| mode(&c) == "resize");
+    assert_eq!(ctl(&["keymode"]).1, "resize");
+    xdotool(&["key", "l"]);
+    wait(|| geometry(&c, w).2 > before);
+    // The normal keys are not grabbed in a mode: Super+2 does nothing.
+    xdotool(&["key", "--clearmodifiers", "super+2"]);
+    thread::sleep(Duration::from_millis(150));
+    assert_eq!(desktop(&c), vec![0]);
+    xdotool(&["key", "Escape"]);
+    wait(|| mode(&c).is_empty());
+    xdotool(&["key", "--clearmodifiers", "super+2"]);
+    wait(|| desktop(&c) == vec![1]);
+
+    // A mode of the config file, and a lock screen leaving every mode.
+    xdotool(&["key", "--clearmodifiers", "super+alt+w"]);
+    wait(|| mode(&c) == "windows");
+    xdotool(&["key", "n"]);
+    wait(|| desktop(&c) == vec![2]);
+    let check = values(&c, root, "_NET_SUPPORTING_WM_CHECK")[0];
+    message(&c, root, check, "_NIRUWM_LOCK", [1, 0, 0, 0, 0]);
+    wait(|| mode(&c).is_empty());
+    message(&c, root, check, "_NIRUWM_LOCK", [0, 0, 0, 0, 0]);
+    // An unknown mode is refused.
+    assert!(!ctl(&["keymode", "nosuchmode"]).0);
+    assert!(ctl(&["keymode", "windows"]).0);
+    assert_eq!(mode(&c), "windows");
+    assert!(ctl(&["keymode", "default"]).0);
+    assert!(mode(&c).is_empty());
+
+    c.destroy_window(w).unwrap();
+    c.destroy_window(w2).unwrap();
+    c.flush().unwrap();
+    quit_wm(&c, root, &mut wm);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Voluntary plus involuntary context switches of a process so far.
+fn context_switches(pid: u32) -> u64 {
+    std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains("ctxt_switches"))
+        .filter_map(|l| l.split(':').nth(1)?.trim().parse::<u64>().ok())
+        .sum()
+}
+
+#[test]
+#[ignore = "requires isolated X server"]
+fn subscribe_streams_desktop_events_and_sleeps_between_them() {
+    use std::io::BufRead;
+    let dir = std::env::temp_dir().join(format!("niruwm-subscribe-{}", std::process::id()));
+    let mut wm = scratch_wm(&dir, "");
+    let (c, s) = x11rb::connect(None).unwrap();
+    let root = c.setup().roots[s].root;
+    wait(|| !values(&c, root, "_NET_SUPPORTING_WM_CHECK").is_empty());
+    warp(&c, root, 5, 2);
+    assert!(niructl(&dir, &["tag", "1"]).0);
+    let mut sub = Command::new(env!("CARGO_BIN_EXE_niructl"))
+        .args(["subscribe", "--json"])
+        .env("XDG_CONFIG_HOME", &dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = sub.id();
+    let (tx, rx) = std::sync::mpsc::channel::<serde_json::Value>();
+    let stdout = sub.stdout.take().unwrap();
+    thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            let value: serde_json::Value =
+                serde_json::from_str(&line).expect("one JSON object a line");
+            if tx.send(value).is_err() {
+                break;
+            }
+        }
+    });
+    // Events that came but were not asked for yet: the order of two events
+    // from one change (a new window and its focus) is not part of the
+    // contract.
+    let seen = std::cell::RefCell::new(Vec::<serde_json::Value>::new());
+    let next = |want: &dyn Fn(&serde_json::Value) -> bool| -> serde_json::Value {
+        let found = seen.borrow().iter().position(want);
+        if let Some(i) = found {
+            return seen.borrow_mut().remove(i);
+        }
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let v = rx.recv_timeout(left).expect("the event did not come");
+            if want(&v) {
+                return v;
+            }
+            seen.borrow_mut().push(v);
+        }
+    };
+    // The current state first.
+    let first = next(&|v| v["event"] == "workspace");
+    assert_eq!(first["workspace"], 1);
+    next(&|v| v["event"] == "mode" && v["mode"] == "default");
+    next(&|v| v["event"] == "frugal");
+
+    // Idle: no events, no wake-ups.
+    thread::sleep(Duration::from_millis(300));
+    while rx.try_recv().is_ok() {}
+    seen.borrow_mut().clear();
+    let before = context_switches(pid);
+    thread::sleep(Duration::from_secs(2));
+    let idle = context_switches(pid) - before;
+    assert!(idle <= 1, "subscribe woke {idle} times in 2 s of quiet");
+
+    assert!(niructl(&dir, &["tag", "2"]).0);
+    let e = next(&|v| v["event"] == "workspace");
+    assert_eq!(
+        (e["workspace"].as_u64(), e["focused"].as_bool()),
+        (Some(2), Some(true))
+    );
+    let w = create(&c, root, b"subs\0Subs\0");
+    let e = next(&|v| v["event"] == "window" && v["change"] == "new");
+    assert_eq!(e["window"], w);
+    assert_eq!(e["class"], "Subs");
+    assert_eq!(e["workspace"], 2);
+    let e = next(&|v| v["event"] == "focus");
+    assert_eq!(e["window"], w);
+    c.change_property8(
+        PropMode::REPLACE,
+        w,
+        atom(&c, "_NET_WM_NAME"),
+        atom(&c, "UTF8_STRING"),
+        "Hello, world".as_bytes(),
+    )
+    .unwrap();
+    c.flush().unwrap();
+    let e = next(&|v| v["event"] == "window" && v["change"] == "title");
+    assert_eq!(e["title"], "Hello, world");
+    assert!(niructl(&dir, &["layout", "monocle"]).0);
+    let e = next(&|v| v["event"] == "layout");
+    assert_eq!(e["layout"], "monocle");
+    assert!(niructl(&dir, &["keymode", "resize"]).0);
+    next(&|v| v["event"] == "mode" && v["mode"] == "resize");
+    assert!(niructl(&dir, &["keymode", "default"]).0);
+    next(&|v| v["event"] == "mode" && v["mode"] == "default");
+    c.destroy_window(w).unwrap();
+    c.flush().unwrap();
+    let e = next(&|v| v["event"] == "window" && v["change"] == "close");
+    assert_eq!(e["window"], w);
+    // Only the events asked for.
+    let filtered = Command::new(env!("CARGO_BIN_EXE_niructl"))
+        .args(["subscribe", "nosuch"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!filtered.success());
+
+    let _ = sub.kill();
+    let _ = sub.wait();
+    assert!(niructl(&dir, &["layout", "tile"]).0);
+    quit_wm(&c, root, &mut wm);
+    std::fs::remove_dir_all(dir).unwrap();
+}

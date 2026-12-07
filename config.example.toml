@@ -290,6 +290,10 @@ workspaces = 10
 # here, so it is back after the next login. The list may be shorter than the
 # workspace count.
 # layouts = ["tile", "monocle", "centered", "tile"]
+# The key of the workspace already shown goes back to the previous one, as
+# i3's workspace_auto_back_and_forth (Super+3 twice). Super+Backspace and
+# `niructl tag back` go back either way.
+# back_and_forth = false
 
 # [[monitors.profiles]]
 # name = "HDMI-1"
@@ -639,6 +643,29 @@ hide_on_focus_loss = false
 #   close, quit, reload, toggle_gaps, theme NAME,
 #   scratchpad (the default), scratchpad N, scratchpad_send N, unscratch   (N = 1-9),
 #   focusmon N, tagmon N   (relative monitor step: -1 or 1)
+#   focus_dir DIR, swap_dir DIR, resize DIR   (DIR = left|right|up|down; at the
+#     edge of a screen focus and swap go on to the next screen)
+#   tag_back (the previous workspace),
+#   mark_set X, mark_goto X, mark_swap X, mark_clear X   (X = a letter or digit;
+#     without X the next key press gives it)
+#   mode NAME, mode default   (binding modes, see below)
+#
+# Binding modes: a [[keys]] entry with mode = "NAME" is in effect only in that
+# mode, entered with action = "mode NAME". Escape and Return always leave a
+# mode. The built-in "resize" mode (Super+Alt+R) has arrows and H/J/K/L.
+#   [[keys]]
+#   keys = "super+alt+w"
+#   action = "mode windows"
+#   [[keys]]
+#   keys = "n"
+#   action = "tag_next"
+#   mode = "windows"
+#
+# Chords: keys = "super+x t" is Super+X, then T (up to four keys, two seconds
+# for each next key). Not inside a mode.
+#   [[keys]]
+#   keys = "super+x t"
+#   action = "terminal"
 
 [[keys]]
 keys = "super+Return"
@@ -1005,6 +1032,114 @@ action = "shell nirushot --region"
 [[keys]]
 keys = "super+shift+Print"
 action = "shell nirushot --window"
+
+# Focus and swap by direction (NIRUWM 0.41). At the edge of a screen they go
+# on to the neighbouring screen. Super+H/J/K/L keep their meanings.
+[[keys]]
+keys = "super+alt+Left"
+action = "focus_dir left"
+
+[[keys]]
+keys = "super+alt+Right"
+action = "focus_dir right"
+
+[[keys]]
+keys = "super+alt+Up"
+action = "focus_dir up"
+
+[[keys]]
+keys = "super+alt+Down"
+action = "focus_dir down"
+
+[[keys]]
+keys = "super+alt+shift+Left"
+action = "swap_dir left"
+
+[[keys]]
+keys = "super+alt+shift+Right"
+action = "swap_dir right"
+
+[[keys]]
+keys = "super+alt+shift+Up"
+action = "swap_dir up"
+
+[[keys]]
+keys = "super+alt+shift+Down"
+action = "swap_dir down"
+
+# The previous workspace, on whichever screen it is.
+[[keys]]
+keys = "super+BackSpace"
+action = "tag_back"
+
+# Marks: Super+Alt+K then a letter marks the focused window; Super+Alt+G then
+# the letter goes back to it.
+[[keys]]
+keys = "super+alt+k"
+action = "mark_set"
+
+[[keys]]
+keys = "super+alt+g"
+action = "mark_goto"
+
+# The resize mode: arrows or H/J/K/L resize, Escape or Return leave.
+[[keys]]
+keys = "super+alt+r"
+action = "mode resize"
+
+# The resize mode's own keys are built in. They are shown here commented out:
+# NIRUWM 0.40 and earlier do not know `mode` and would bind H/J/K/L,
+# Escape and Return everywhere, so copy them only for NIRUWM 0.41 or later.
+
+# [[keys]]
+# keys = "Left"
+# action = "resize left"
+# mode = "resize"
+
+# [[keys]]
+# keys = "h"
+# action = "resize left"
+# mode = "resize"
+
+# [[keys]]
+# keys = "Down"
+# action = "resize down"
+# mode = "resize"
+
+# [[keys]]
+# keys = "j"
+# action = "resize down"
+# mode = "resize"
+
+# [[keys]]
+# keys = "Up"
+# action = "resize up"
+# mode = "resize"
+
+# [[keys]]
+# keys = "k"
+# action = "resize up"
+# mode = "resize"
+
+# [[keys]]
+# keys = "Right"
+# action = "resize right"
+# mode = "resize"
+
+# [[keys]]
+# keys = "l"
+# action = "resize right"
+# mode = "resize"
+
+# [[keys]]
+# keys = "Escape"
+# action = "mode default"
+# mode = "resize"
+
+# [[keys]]
+# keys = "Return"
+# action = "mode default"
+# mode = "resize"
 
 # ── Picture-in-picture ──────────────────────────────────────────────────────
 # Super+Alt+P makes the focused window small and floating in a corner of its

@@ -124,6 +124,8 @@ impl Wm {
             .present_watching
             .then(|| self.present_checked + Duration::from_secs(1)));
         at(self.session_hooks.next_due());
+        // A chord or mark prompt waiting for its key.
+        at(self.pending.as_ref().map(|p| p.deadline));
         at(self.log_checked.map(|t| t + IDLE_TICK));
         due
     }
@@ -171,6 +173,9 @@ impl Wm {
                 self.present_recheck();
             }
 
+            // A chord or mark prompt whose key did not come in time lets
+            // the keyboard go (its deadline is in `next_wake`).
+            self.pending_tick();
             if self.wallpaper.tick() {
                 eprintln!("niruwm: wallpaper changed");
             }
@@ -469,6 +474,7 @@ impl Wm {
                 }
                 Event::KeyPress(e) => return self.key(e),
                 Event::MappingNotify(_) => {
+                    self.cancel_pending();
                     self.resolve_bindings()?;
                     self.grab()?;
                 }
@@ -688,7 +694,7 @@ impl Wm {
                 // user-facing `tag N` must mean workspace N on the focused
                 // screen, exactly like Super+N.
                 13 => {
-                    self.view_tag(d[1])?;
+                    self.view_tag_or_back(d[1])?;
                     None
                 }
                 14 => {
@@ -833,6 +839,9 @@ impl Wm {
             // A lock screen has taken the keyboard and asks for the key grabs
             // to be released. d[0] = 1 means "locked", 0 means "unlocked".
             if d[0] == 1 {
+                // A chord or mark prompt holding the keyboard lets go, and
+                // the screen unlocks to the normal keys.
+                self.reset_keys_for_lock();
                 self.keys_released = true;
                 // Screen content must not linger behind a lock.
                 self.overview_locked();
