@@ -2,10 +2,12 @@
 
 Earlier versions are described in their release notes and commit messages.
 
-## Unreleased (p45-idle)
+## 0.41.0 (2026-12-07)
 
-Version 0.41.0. Works with NIRUBAR 0.37.0 and later; NIRUBAR 0.38.0 is the
-idle-friendly one and can ship on its own.
+Bundles NIRUBAR 0.38.0 (idle-friendly, and shows the binding mode); works
+with NIRUBAR 0.37.0 and later, which then does not show the mode. Works with
+the same NIRULOCK, NIRUNOTIFY and NIRULAUNCHER as 0.40.0. No earlier key,
+command, config key or file format changed.
 
 - **An idle desktop sleeps.** The window manager no longer wakes every
   second: it sleeps until the X server, a child that exits, a clock change
@@ -32,11 +34,6 @@ idle-friendly one and can ship on its own.
   when the filter is refused, the kernel's broadcast is read unfiltered as
   before. `NIRU_UEVENT_KERNEL=1` forces that. The code is `src/uevent.rs`,
   the same file in NIRUBAR, NIRUNOTIFY and NIRUWM.
-## Unreleased (p45-sleep)
-
-Version 0.41.0. Works with the same NIRUBAR, NIRULOCK, NIRUNOTIFY and
-NIRULAUNCHER as 0.40.0 and can ship on its own.
-
 - **Lock before sleep is guarded again at once after an elogind wake.**
   elogind sends `PrepareForSleep(false)` before it ends the sleep and turns
   down new sleep inhibitors for a moment. The session daemon took that for
@@ -59,12 +56,6 @@ NIRULAUNCHER as 0.40.0 and can ship on its own.
   wake, that a failing locker gives the critical notice, and reports that
   Void's `zzz` bypasses elogind (no lock before it). Runs on a KVM host
   without root; see the script's header.
-## Unreleased (p5-wm)
-
-Goes with NIRUBAR 0.38.0 for the mode in the bar; works with NIRUBAR 0.37.0
-(the bar then does not show the mode). No earlier key, command, config key
-or file format changed.
-
 - **Focus and swap by direction.** `focus_dir` and `swap_dir` (`niructl
   focus|swap left|right|up|down`) go to the nearest window in that
   direction and respect the layout: tiled windows by their place on the
@@ -110,6 +101,17 @@ or file format changed.
   check, so marks are on Super+Alt+K).
 - The cheat sheet (Super+/) and `docs/KEYBINDINGS.md` list the new keys, the
   resize mode under "Binding modes" and chords as "Super+X, T".
+- **Automatic rollback hooks for NIRUX** (session script 0.32.0). When
+  `nirux-core` is installed (NIRUX 0.12.431 or later), the session counts
+  every login early with `nirux-core session begin` and marks it healthy
+  with `nirux-core session ok` once NIRUWM has run for `SESSION_OK_AFTER`
+  seconds (30 by default, settable in `session.conf`) or was quit or logged
+  out on purpose. When two logins in a row never got that far, NIRUX goes
+  back to the previous program generation (with the configuration from
+  before that update) before the third one starts, and the session then
+  starts from the restored generation's script. Without `nirux-core` the
+  session behaves exactly as before; NIRUX without this session script
+  never rolls back on its own.
 
 ## 0.40.0 (2026-12-07)
 

@@ -181,3 +181,65 @@ done
 [ -f "$L.3" ] && [ ! -f "$L.4" ] || { echo "FAIL expected exactly three old copies"; exit 1; }
 [ "$(head -c 1 "$L.3")" = 2 ] || { echo "FAIL old copies out of order"; exit 1; }
 printf 'PASS: session log is rotated and capped with three old copies\n'
+
+# NIRUX automatic rollback: every login is counted with `nirux-core session
+# begin`; a WM quit on purpose, or one that runs long enough, marks the
+# generation healthy with `session ok`. A crash does not.
+cp "$TEST/niruwm.plain" "$TEST/bin/niruwm"
+cat > "$TEST/bin/nirux-core" <<'CORE'
+#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/core-args"
+case "$*" in
+  'session begin')
+    if [ -n "${CORE_SWITCH_TO:-}" ]; then ln -sfn "$CORE_SWITCH_TO" "$CORE_SWITCH_LINK"; echo gen-B; else echo gen-A; fi ;;
+esac
+CORE
+chmod +x "$TEST/bin/nirux-core"
+rm -f "$HOME/core-args"
+"$TEST/bin/niruwm-session"
+[ "$(grep -c '^session begin$' "$HOME/core-args")" = 1 ] || { echo "FAIL begin not run once: $(cat "$HOME/core-args")"; exit 1; }
+grep -qx 'session ok --generation gen-A' "$HOME/core-args" || { echo "FAIL a deliberate quit was not marked healthy"; exit 1; }
+printf 'PASS: a login is counted and a deliberate quit marks it healthy\n'
+
+rm -f "$HOME/core-args"
+status=0
+TEST_WM_EXIT=42 "$TEST/bin/niruwm-session" || status=$?
+grep -q '^session begin$' "$HOME/core-args" && ! grep -q 'session ok' "$HOME/core-args" ||
+  { echo "FAIL a crashed login was marked healthy: $(cat "$HOME/core-args")"; exit 1; }
+printf 'PASS: a crashed login is not marked healthy\n'
+
+# The healthy mark after SESSION_OK_AFTER seconds while NIRUWM runs.
+cat > "$TEST/bin/pgrep" <<'PG'
+#!/bin/sh
+case "$*" in *"-P "*" -x niruwm"*) exit 0 ;; esac
+exit 1
+PG
+cat > "$TEST/bin/niruwm" <<'WM'
+#!/bin/sh
+i=0; while [ "$i" -lt 30 ] && ! grep -q -- '--notify' "$HOME/core-args" 2>/dev/null; do /bin/sleep 0.1; i=$((i + 1)); done
+exit 42
+WM
+chmod +x "$TEST/bin/pgrep" "$TEST/bin/niruwm"
+rm -f "$HOME/core-args"
+TEST_WM_EXIT=42 SESSION_OK_AFTER=0 "$TEST/bin/niruwm-session" || :
+grep -qx 'session ok --generation gen-A --notify' "$HOME/core-args" ||
+  { echo "FAIL no healthy mark while NIRUWM ran: $(cat "$HOME/core-args")"; exit 1; }
+printf 'PASS: a login whose NIRUWM keeps running is marked healthy\n'
+
+# After a rollback at begin, the session starts again from the restored
+# generation's script, and counts nothing twice.
+cp "$TEST/niruwm.plain" "$TEST/bin/niruwm"
+printf '#!/bin/sh\nexit 1\n' > "$TEST/bin/pgrep"
+mkdir -p "$TEST/gen-A" "$TEST/gen-B"
+cp "$TEST/bin/niruwm-session" "$TEST/gen-A/niruwm-session"
+sed '2i : > "$HOME/ran-from-b"' "$TEST/bin/niruwm-session" > "$TEST/gen-B/niruwm-session"
+chmod +x "$TEST/gen-A/niruwm-session" "$TEST/gen-B/niruwm-session"
+ln -sfn "$TEST/gen-A/niruwm-session" "$TEST/bin/niruwm-session.link"
+rm -f "$HOME/core-args" "$HOME/ran-from-b"
+CORE_SWITCH_TO="$TEST/gen-B/niruwm-session" CORE_SWITCH_LINK="$TEST/bin/niruwm-session.link" \
+  "$TEST/bin/niruwm-session.link"
+[ -f "$HOME/ran-from-b" ] || { echo "FAIL the restored generation's session did not start"; exit 1; }
+[ "$(grep -c '^session begin$' "$HOME/core-args")" = 1 ] || { echo "FAIL begin ran twice"; exit 1; }
+grep -q 'NIRUX went back to generation gen-B' "$XDG_STATE_HOME/niruwm/session.log"
+printf 'PASS: after a rollback the restored session script runs\n'
+rm -f "$TEST/bin/nirux-core" "$TEST/bin/niruwm-session.link"
