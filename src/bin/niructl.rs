@@ -41,10 +41,10 @@ mod session_daemon;
 mod session_state;
 #[path = "../studio.rs"]
 mod studio;
-#[path = "../uevent.rs"]
-mod uevent;
 #[path = "../subscribe.rs"]
 mod subscribe;
+#[path = "../uevent.rs"]
+mod uevent;
 #[path = "../wallpaper.rs"]
 #[allow(dead_code)] // status resolves assets without applying a wallpaper.
 mod wallpaper;
