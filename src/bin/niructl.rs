@@ -64,7 +64,7 @@ use x11rb::{
 };
 
 const USAGE: &str = "Usage: niructl status | tag N | movetotag N | \
-theme NAME | themes | theme-catalog | theme-import | theme-remove | theme-hide | theme-show | keys | monitors | reload | restart-bar | restart-wm [--check] | debug windows | autostart [list|snapshot|revive [--keep]] | bar top|bottom|hide|show|toggle|cycle|status | quit | save | save-session | \
+theme NAME | themes | theme-catalog | theme-import | theme-remove | theme-hide | theme-show | keys | monitors | reload | restart-bar | restart-wm [--check] | debug windows | session-dump | handoff-place [FILE|-] | autostart [list|snapshot|revive [--keep]] | bar top|bottom|hide|show|toggle|cycle|status | quit | save | save-session | \
 layout NAME|columns 1|2|toggle | layouts | \
 clear-session | brightness up|down|set N|status | nightlight on|off|toggle|status|temperature K|apply|watch | \
 compositor on|off|toggle|status | \
@@ -10075,6 +10075,39 @@ fn run() -> Result<()> {
         return debug_command(&c, root, &args[1..]);
     }
 
+    if cmd == "session-dump" {
+        if args.len() != 1 {
+            return Err("usage: niructl session-dump".into());
+        }
+        let text = handoff_exchange(&c, root, 25, None, "_NIRUWM_SESSION_DUMP")?;
+        println!("{text}");
+        return Ok(());
+    }
+
+    if cmd == "handoff-place" {
+        let request = match args.get(1).map(String::as_str) {
+            None | Some("-") => {
+                let mut text = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
+                text
+            }
+            Some(path) if args.len() == 2 => std::fs::read_to_string(path)?,
+            Some(_) => return Err("usage: niructl handoff-place [FILE|-]".into()),
+        };
+        let answer = handoff_exchange(
+            &c,
+            root,
+            26,
+            Some(("_NIRUWM_PLACE", request.as_bytes())),
+            "_NIRUWM_PLACE_RESULT",
+        )?;
+        if let Some(error) = answer.strip_prefix("error: ") {
+            return Err(error.to_string().into());
+        }
+        println!("{answer}");
+        return Ok(());
+    }
+
     if cmd == "restart-bar" {
         let owner = property_u32(&c, root, atom("_NET_SUPPORTING_WM_CHECK")?)
             .ok_or("no window manager is running")?;
@@ -10444,6 +10477,67 @@ fn debug_command(
             "the window manager did not answer; debug windows needs NIRUWM 0.37.17 or later".into(),
         ),
     }
+}
+
+/// `niructl session-dump` and `niructl handoff-place`: the handoff requests of
+/// NIRUWM 0.39 (`_NIRUWM_COMMAND` 25 and 26). The request, if any, travels
+/// in a property of a window of our own; the answer comes back in `result`
+/// on the same window.
+fn handoff_exchange(
+    c: &x11rb::rust_connection::RustConnection,
+    root: Window,
+    command: u32,
+    request: Option<(&str, &[u8])>,
+    result: &str,
+) -> Result<String> {
+    let check = property_u32(c, root, atom_named(c, "_NET_SUPPORTING_WM_CHECK")?)
+        .ok_or("no window manager is running")?;
+    if property_u32(c, check, atom_named(c, "_NIRUWM_HANDOFF_CONTROL")?).unwrap_or(0) < 1 {
+        return Err(
+            "the running window manager has no session-dump (NIRUWM 0.39); log out and in".into(),
+        );
+    }
+    let win = c.generate_id()?;
+    c.create_window(
+        0,
+        win,
+        root,
+        -1,
+        -1,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        0,
+        &CreateWindowAux::new(),
+    )?;
+    if let Some((name, bytes)) = request {
+        let utf8 = atom_named(c, "UTF8_STRING")?;
+        c.change_property8(PropMode::REPLACE, win, atom_named(c, name)?, utf8, bytes)?;
+    }
+    let result = atom_named(c, result)?;
+    send(
+        c,
+        root,
+        atom_named(c, CMD_ATOM)?,
+        [command, win, command_serial(), 0, 0],
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let answer = loop {
+        let reply = c
+            .get_property(false, win, result, AtomEnum::ANY, 0, 1 << 20)?
+            .reply()?;
+        if reply.type_ != 0 {
+            break Some(String::from_utf8_lossy(&reply.value).to_string());
+        }
+        if Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let _ = c.destroy_window(win);
+    let _ = c.flush();
+    answer.ok_or_else(|| "the window manager did not answer".into())
 }
 
 /// Exit status of `niructl restart-wm` when the running manager or session

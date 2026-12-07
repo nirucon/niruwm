@@ -628,6 +628,9 @@ impl Wm {
                         monitor: e.monitor,
                         floating: e.floating,
                         focused: e.focused,
+                        geom: None,
+                        fullscreen: false,
+                        handoff: false,
                     })
                     .collect(),
             });

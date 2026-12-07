@@ -15,6 +15,8 @@ niructl restart-bar
 niructl restart-wm             # run the installed NIRUWM now; windows stay
 niructl restart-wm --check     # exit 0 when the running session can do that
 niructl debug windows          # what the WM tracks about every window
+niructl session-dump           # the session layout as JSON (NIRULINK handoff)
+niructl handoff-place FILE     # windows about to open go where FILE says
 niructl bar top|bottom|hide|show|toggle|cycle|status
 niructl theme niru-nord
 niructl themes                 # catalogue, origin and active marker
@@ -340,6 +342,44 @@ with no output in the session:
   notices off the lock screen.
 
 Without `nirux` nothing is started and nothing is reported.
+
+### Session handoff (NIRULINK)
+
+`nirux handoff HOST` (NIRULINK) rebuilds the session of another machine
+here. NIRUWM gives it two requests (`_NIRUWM_COMMAND` 25 and 26, announced by
+`_NIRUWM_HANDOFF_CONTROL` = 1 on the check window, NIRUWM 0.39.0):
+
+- `niructl session-dump` prints the session as JSON (`"v": 1`): every screen
+  (name, rectangle, shown workspace, layout, master ratio and count per
+  workspace), the focused screen and window, and every window that is a
+  program of its own (not a scratchpad, dialog, swallowed terminal or
+  withdrawn window) with its class, instance, title, process id, command
+  line, executable, `.desktop` id where the launcher set
+  `GIO_LAUNCHED_DESKTOP_FILE`, screen, workspace, floating, fullscreen,
+  sticky, focus, rectangle relative to its screen and its order on the
+  workspace.
+- `niructl handoff-place FILE` (or `-` for standard input) registers pending
+  placements:
+
+  ```json
+  {"v":1,"timeout_ms":10000,
+   "placements":[{"pid":4242,"class":"XTerm","instance":"xterm","monitor":0,
+                  "tag":2,"floating":true,"fullscreen":false,
+                  "geometry":{"x":100,"y":120,"w":400,"h":300},"focused":false}],
+   "view":[{"monitor":0,"tag":2}],"focus_monitor":0}
+  ```
+
+  A window that maps takes the placement with its `_NET_WM_PID`, or else the
+  oldest one whose class (any case) and instance match. It opens directly on
+  that screen and workspace, floating at that rectangle (kept on the screen)
+  or fullscreen, without a move after mapping. Dialogs and scratchpads never
+  take a placement. When the last placement is used, or after the timeout
+  (10 s by default, at most 60 s), the `view` workspaces are shown and the
+  window marked `focused` gets the focus. Unknown fields are ignored. The
+  answer is `ok N` (placements accepted) or an error.
+
+With no placement pending, nothing changes: a window opens as it always did,
+and the expiry check rides on the existing one-second tick.
 
 ## Theme wallpapers
 

@@ -109,6 +109,8 @@ impl Wm {
             // A restored program may open fewer windows than it did when the
             // session was saved. Stop waiting after the deadline.
             self.finish_restore_if_due()?;
+            // Handoff placements expire on the same tick.
+            self.finish_placements_if_due()?;
             self.studio_tick();
             self.present_tick();
             self.session_hooks_tick();
@@ -504,6 +506,18 @@ impl Wm {
                     report.as_bytes(),
                 );
                 self.c.flush()?;
+                return Ok(true);
+            }
+            if d[0] == 25 {
+                // `nirulink` / `niructl session-dump`: d[1] is the caller's
+                // window, which gets the session as JSON.
+                self.session_dump_request(d[1])?;
+                return Ok(true);
+            }
+            if d[0] == 26 {
+                // `nirulink` / `niructl handoff-place`: placements for windows that
+                // are about to map, read from the caller's window d[1].
+                self.place_request(d[1])?;
                 return Ok(true);
             }
             if d[0] == 22 {

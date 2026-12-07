@@ -2,6 +2,7 @@ mod attention;
 mod clients;
 mod debug;
 mod events;
+mod handoff;
 mod keys;
 mod mouse;
 mod overview;
@@ -189,6 +190,12 @@ pub(crate) struct PendingWindow {
     pub(crate) monitor: usize,
     pub(crate) floating: bool,
     pub(crate) focused: bool,
+    /// Handoff only: the floating rectangle, already on its monitor.
+    pub(crate) geom: Option<Rect>,
+    /// Handoff only: the window was fullscreen on the source.
+    pub(crate) fullscreen: bool,
+    /// The record came from a handoff placement, not a session restore.
+    pub(crate) handoff: bool,
 }
 
 /// Bounded, coalescing pool for short-lived hardware helpers.
@@ -383,6 +390,16 @@ pub(crate) struct Wm {
     pub(crate) restore_remaining: usize,
     /// When to stop waiting for programs that open fewer windows than saved.
     pub(crate) restore_deadline: Option<std::time::Instant>,
+    /// Handoff placements (`handoff.rs`) waiting for their windows.
+    pub(crate) pending_placements: Vec<handoff::Placement>,
+    /// When to stop waiting for placed windows; `None` when none is pending.
+    pub(crate) placement_deadline: Option<std::time::Instant>,
+    /// Workspaces to show once the placements have settled.
+    pub(crate) placement_view: Vec<handoff::View>,
+    /// Screen to focus once the placements have settled.
+    pub(crate) placement_focus_monitor: Option<usize>,
+    /// Placed window to focus once the placements have settled.
+    pub(crate) placement_focus: Option<Window>,
     /// `niructl restart-wm` was accepted: exit with `RESTART_STATUS`.
     pub(crate) restart_requested: bool,
     /// Windows the previous manager saved before a restart in place.
@@ -550,6 +567,10 @@ impl Wm {
             "_NIRUWM_DO",
             "_NIRUWM_DO_RESULT",
             "_NIRUWM_DO_CONTROL",
+            "_NIRUWM_SESSION_DUMP",
+            "_NIRUWM_PLACE",
+            "_NIRUWM_PLACE_RESULT",
+            "_NIRUWM_HANDOFF_CONTROL",
         ] {
             atoms.insert(n, c.intern_atom(false, n.as_bytes())?.reply()?.atom);
         }
@@ -615,6 +636,11 @@ impl Wm {
             last_focus: HashMap::new(),
             restore_remaining: 0,
             restore_deadline: None,
+            pending_placements: Vec::new(),
+            placement_deadline: None,
+            placement_view: Vec::new(),
+            placement_focus_monitor: None,
+            placement_focus: None,
             restart_requested: false,
             restart_saved: HashMap::new(),
             overview: overview::Overview::default(),
@@ -743,6 +769,14 @@ impl Wm {
         )?;
         // `niructl do` (NIRUWM 0.26) checks this before sending a request.
         self.prop(check, "_NIRUWM_DO_CONTROL", AtomEnum::CARDINAL.into(), &[1])?;
+        // `nirulink` (session handoff) checks this, the protocol version of
+        // `session-dump` and placements, before sending either.
+        self.prop(
+            check,
+            "_NIRUWM_HANDOFF_CONTROL",
+            AtomEnum::CARDINAL.into(),
+            &[handoff::VERSION],
+        )?;
         // Which process owns the check window: `niructl restart-wm` waits for
         // a different one. The window id alone can repeat, because the X
         // server may give the next client the same id range.

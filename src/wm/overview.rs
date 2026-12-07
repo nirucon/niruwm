@@ -447,7 +447,7 @@ impl Wm {
         delete_thumbnails();
     }
 
-    fn window_title(&self, w: Window) -> String {
+    pub(crate) fn window_title(&self, w: Window) -> String {
         for (name, ty) in [("_NET_WM_NAME", "UTF8_STRING"), ("WM_NAME", "STRING")] {
             let reply = self
                 .c

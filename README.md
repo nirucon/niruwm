@@ -58,6 +58,9 @@ the same commands, the same history file and the same gestures.
   program's popup, and a dialog it opens from there shows (Qt programs such
   as the Nextcloud client included). `niructl debug windows` shows what the
   window manager knows about every window when one does not appear.
+- Session handoff: `niructl session-dump` describes the open windows and
+  workspaces as JSON, and pending placements put windows that are about to
+  open exactly there. NIRULINK uses both for `nirux handoff HOST`.
 - Update without logging out: `niructl restart-wm` runs the installed NIRUWM
   in the same session. Every window keeps its screen, workspace, floating or
   tiled state, place in the layout and focus; each workspace keeps its layout;

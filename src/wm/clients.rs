@@ -722,7 +722,10 @@ impl Wm {
         // happens after the scratchpad check so a terminal that happens to be
         // the scratchpad never consumes a normal session record.
         let pid = self.values(w, "_NET_WM_PID").first().copied();
-        let restored = self.take_restored(pid, is_scratchpad);
+        let restored = self.take_restored(pid, is_scratchpad).or_else(|| {
+            // A handoff placement, only while one is pending.
+            self.take_placement(pid, &class, is_scratchpad || transient.is_some())
+        });
         let sticky = rule.as_ref().and_then(|r| r.sticky).unwrap_or(false);
         let floating = dialog_floating
             || suite_settings
@@ -966,7 +969,10 @@ impl Wm {
             .find(|c| c.win == w)
             .map(|c| (c.monitor, c.tag))
             .unwrap_or((monitor, tag));
-        if restored.as_ref().is_some_and(|r| r.focused) {
+        if let Some(r) = restored.as_ref().filter(|r| r.handoff) {
+            // Placed by a handoff: its rectangle, fullscreen and focus.
+            self.apply_placement(w, r)?;
+        } else if restored.as_ref().is_some_and(|r| r.focused) {
             // Remember the window that had focus last time; switching to its
             // workspace waits until the other restored windows have mapped.
             self.restore_focus = Some((w, monitor, tag));
@@ -1177,6 +1183,9 @@ impl Wm {
         if self.restore_remaining == 0 && self.restore_deadline.is_some() {
             self.finish_restore()?;
         }
+        if self.pending_placements.is_empty() && self.placement_deadline.is_some() {
+            self.finish_placements()?;
+        }
         Ok(())
     }
 
@@ -1210,6 +1219,9 @@ impl Wm {
         }
         if self.restore_focus.map(|(window, _, _)| window) == Some(w) {
             self.restore_focus = None;
+        }
+        if self.placement_focus == Some(w) {
+            self.placement_focus = None;
         }
         if self.scratch_return == Some(w) {
             self.scratch_return = None;

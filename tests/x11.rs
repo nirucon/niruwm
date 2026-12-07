@@ -5392,3 +5392,243 @@ fn plugin_windows_of_a_fullscreen_daw_stay_shown_in_the_scroll_layout() {
     quit_wm(&c, root, &mut wm);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Send a handoff request (`_NIRUWM_COMMAND` 25 or 26) the way `nirulink`
+/// does and return the answer from the caller's window.
+fn handoff_request(
+    c: &RustConnection,
+    root: Window,
+    command: u32,
+    request: Option<&str>,
+    result: &str,
+) -> String {
+    let win = c.generate_id().unwrap();
+    c.create_window(
+        0,
+        win,
+        root,
+        -1,
+        -1,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        0,
+        &CreateWindowAux::new(),
+    )
+    .unwrap();
+    if let Some(text) = request {
+        c.change_property8(
+            PropMode::REPLACE,
+            win,
+            atom(c, "_NIRUWM_PLACE"),
+            atom(c, "UTF8_STRING"),
+            text.as_bytes(),
+        )
+        .unwrap();
+    }
+    message(c, root, root, "_NIRUWM_COMMAND", [command, win, 0, 0, 0]);
+    let mut answer = String::new();
+    wait(|| {
+        let reply = c
+            .get_property(false, win, atom(c, result), AtomEnum::ANY, 0, 1 << 20)
+            .unwrap()
+            .reply()
+            .unwrap();
+        answer = String::from_utf8_lossy(&reply.value).to_string();
+        reply.type_ != 0
+    });
+    c.destroy_window(win).unwrap();
+    c.flush().unwrap();
+    answer
+}
+
+#[test]
+#[ignore = "requires isolated X server and xterm"]
+fn session_dump_and_handoff_placements_put_windows_back() {
+    let dir = std::env::temp_dir().join(format!("niruwm-handoff-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("niruwm")).unwrap();
+    std::fs::write(
+        dir.join("niruwm/config.toml"),
+        "theme = \"niru-noir\"\n[bar]\nenabled = false\n[wallpaper]\nenabled = false\n",
+    )
+    .unwrap();
+    let (c, s) = x11rb::connect(None).unwrap();
+    let root = c.setup().roots[s].root;
+    let mut wm = Process(
+        Command::new(env!("CARGO_BIN_EXE_niruwm"))
+            .env("XDG_CONFIG_HOME", &dir)
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("PATH", "/usr/bin:/bin")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    // The check window of a previous test's manager may linger on the root
+    // of a server that is not reset, and windows may go while we look:
+    // read without failing on a window that is gone.
+    let read = |w: Window, name: &str| -> Option<x11rb::protocol::xproto::GetPropertyReply> {
+        c.get_property(false, w, atom(&c, name), AtomEnum::ANY, 0, 1024)
+            .ok()?
+            .reply()
+            .ok()
+    };
+    wait(|| {
+        values(&c, root, "_NET_SUPPORTING_WM_CHECK")
+            .first()
+            .and_then(|check| read(*check, "_NIRUWM_HANDOFF_CONTROL"))
+            .and_then(|r| r.value32().and_then(|mut v| v.next()))
+            == Some(1)
+    });
+    let by_instance = |name: &str| -> Option<Window> {
+        values(&c, root, "_NET_CLIENT_LIST")
+            .into_iter()
+            .find(|w| read(*w, "WM_CLASS").is_some_and(|r| r.value.starts_with(name.as_bytes())))
+    };
+    let xterm = |name: &str| {
+        Command::new("xterm")
+            .args(["-name", name, "-e", "sleep", "60"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let outer = |w: Window| {
+        let g = c.get_geometry(w).unwrap().reply().unwrap();
+        let b = 2 * g.border_width;
+        (g.x, g.y, g.width + b, g.height + b)
+    };
+
+    // Register, then start: the windows open where the placements say.
+    let first = r#"{"v":1,"placements":[
+        {"instance":"hoA","tag":2,"floating":true,"geometry":{"x":100,"y":120,"w":400,"h":300}},
+        {"instance":"hoB","tag":4,"focused":true,"unknown":"ignored"}
+    ],"view":[{"monitor":0,"tag":4}]}"#;
+    assert_eq!(
+        handoff_request(&c, root, 26, Some(first), "_NIRUWM_PLACE_RESULT"),
+        "ok 2"
+    );
+    let mut a = xterm("hoA");
+    let mut b = xterm("hoB");
+    wait(|| by_instance("hoA").is_some() && by_instance("hoB").is_some());
+    let wa = by_instance("hoA").unwrap();
+    let wb = by_instance("hoB").unwrap();
+    assert_eq!(values(&c, wa, "_NET_WM_DESKTOP"), vec![2]);
+    assert_eq!(values(&c, wb, "_NET_WM_DESKTOP"), vec![4]);
+    wait(|| values(&c, root, "_NET_CURRENT_DESKTOP") == vec![4]);
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![wb]);
+
+    // The dump describes both windows as they are.
+    let dump: serde_json::Value =
+        serde_json::from_str(&handoff_request(&c, root, 25, None, "_NIRUWM_SESSION_DUMP")).unwrap();
+    assert_eq!(dump["v"], 1);
+    assert_eq!(dump["monitors"][0]["active_tag"], 4);
+    assert_eq!(dump["monitors"][0]["tags"][0]["layout"], "tile");
+    let windows = dump["windows"].as_array().unwrap().clone();
+    assert_eq!(windows.len(), 2, "{dump}");
+    let find = |name: &str| {
+        windows
+            .iter()
+            .find(|w| w["instance"] == name)
+            .cloned()
+            .unwrap()
+    };
+    let da = find("hoA");
+    let db = find("hoB");
+    assert_eq!(da["class"], "XTerm");
+    assert_eq!(da["tag"], 2);
+    assert_eq!(da["floating"], true);
+    assert_eq!(
+        da["geometry"],
+        serde_json::json!({"x":100,"y":120,"w":400,"h":300})
+    );
+    assert_eq!(db["tag"], 4);
+    assert_eq!(db["floating"], false);
+    assert_eq!(db["focused"], true);
+    assert_eq!(da["command"][0], "xterm");
+    assert!(da["title"].is_string());
+
+    // Close both, look elsewhere, and rebuild them from the dump.
+    let _ = a.kill();
+    let _ = b.kill();
+    let _ = a.wait();
+    let _ = b.wait();
+    wait(|| values(&c, root, "_NET_CLIENT_LIST").is_empty());
+    message(&c, root, root, "_NIRUWM_COMMAND", [13, 0, 0, 0, 0]);
+    wait(|| values(&c, root, "_NET_CURRENT_DESKTOP") == vec![0]);
+    let placements: Vec<serde_json::Value> = windows
+        .iter()
+        .map(|w| {
+            serde_json::json!({
+                "class": w["class"], "instance": w["instance"], "monitor": w["monitor"],
+                "tag": w["tag"], "floating": w["floating"], "fullscreen": w["fullscreen"],
+                "geometry": w["geometry"], "focused": w["focused"],
+            })
+        })
+        .collect();
+    let request = serde_json::json!({
+        "v": 1,
+        "placements": placements,
+        "view": [{"monitor": 0, "tag": dump["monitors"][0]["active_tag"]}],
+    });
+    assert_eq!(
+        handoff_request(
+            &c,
+            root,
+            26,
+            Some(&request.to_string()),
+            "_NIRUWM_PLACE_RESULT"
+        ),
+        "ok 2"
+    );
+    let mut relaunched: Vec<_> = windows
+        .iter()
+        .map(|w| {
+            let argv: Vec<String> = w["command"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a.as_str().unwrap().to_string())
+                .collect();
+            Command::new(&argv[0])
+                .args(&argv[1..])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    wait(|| by_instance("hoA").is_some() && by_instance("hoB").is_some());
+    let wa = by_instance("hoA").unwrap();
+    let wb = by_instance("hoB").unwrap();
+    assert_eq!(values(&c, wa, "_NET_WM_DESKTOP"), vec![2]);
+    assert_eq!(values(&c, wb, "_NET_WM_DESKTOP"), vec![4]);
+    wait(|| values(&c, root, "_NET_CURRENT_DESKTOP") == vec![4]);
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![wb]);
+    // The floating window is where it was once its workspace is shown.
+    message(&c, root, root, "_NIRUWM_COMMAND", [13, 2, 0, 0, 0]);
+    wait(|| values(&c, root, "_NET_CURRENT_DESKTOP") == vec![2]);
+    wait(|| outer(wa) == (100, 120, 400, 300));
+    message(&c, root, root, "_NIRUWM_COMMAND", [13, 4, 0, 0, 0]);
+    wait(|| values(&c, root, "_NET_CURRENT_DESKTOP") == vec![4]);
+
+    // With nothing pending, a new window opens on the current workspace as
+    // always: the placements were used up.
+    let mut plain = xterm("hoA");
+    wait(|| values(&c, root, "_NET_CLIENT_LIST").len() == 3);
+    let newest = *values(&c, root, "_NET_CLIENT_LIST").last().unwrap();
+    assert_eq!(values(&c, newest, "_NET_WM_DESKTOP"), vec![4]);
+
+    // A broken request is answered, not fatal.
+    assert!(
+        handoff_request(&c, root, 26, Some("nope"), "_NIRUWM_PLACE_RESULT").starts_with("error: ")
+    );
+
+    for child in relaunched.iter_mut().chain(std::iter::once(&mut plain)) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    quit_wm(&c, root, &mut wm);
+    std::fs::remove_dir_all(dir).unwrap();
+}
