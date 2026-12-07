@@ -18,12 +18,11 @@
 
 use crate::config::Result;
 use std::path::PathBuf;
-use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode, Window};
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Window};
 use x11rb::rust_connection::RustConnection;
-use x11rb::wrapper::ConnectionExt as _;
 
 /// Root property: CARDINAL 1 while presenting.
-pub const PROPERTY: &str = "_NIRUWM_PRESENTING";
+pub const PROPERTY: &str = nirux_ipc::prop::PRESENTING.name;
 /// Client property: CARDINAL 1 keeps the window mapped while it is hidden.
 pub const KEEP_MAPPED: &str = "_NIRUWM_KEEP_MAPPED";
 
@@ -229,25 +228,38 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn atom(c: &RustConnection, name: &str) -> Result<u32> {
-    Ok(c.intern_atom(false, name.as_bytes())?.reply()?.atom)
+/// The registry atoms (`_NIRUWM_PRESENTING`), interned once per process.
+fn atoms(c: &RustConnection) -> Result<&'static nirux_ipc::Atoms> {
+    nirux_ipc::Atoms::shared(c).map_err(|e| e.to_string().into())
 }
 
 /// Whether the root property says presenting.
 pub fn is_on(c: &RustConnection, root: Window) -> Result<bool> {
     let reply = c
-        .get_property(false, root, atom(c, PROPERTY)?, AtomEnum::CARDINAL, 0, 1)?
+        .get_property(
+            false,
+            root,
+            atoms(c)?.get(nirux_ipc::prop::PRESENTING),
+            AtomEnum::CARDINAL,
+            0,
+            1,
+        )?
         .reply()?;
     let values: Vec<u32> = reply.value32().map(|v| v.collect()).unwrap_or_default();
     Ok(parse_property(&values))
 }
 
 fn set_property(c: &RustConnection, root: Window, on: bool) -> Result<()> {
-    let a = atom(c, PROPERTY)?;
+    let atoms = atoms(c)?;
+    let presenting = nirux_ipc::prop::PRESENTING;
     if on {
-        c.change_property32(PropMode::REPLACE, root, a, AtomEnum::CARDINAL, &[1])?;
+        atoms
+            .write_cardinal(c, root, presenting, 1)
+            .map_err(|e| e.to_string())?;
     } else {
-        c.delete_property(root, a)?;
+        atoms
+            .delete(c, root, presenting)
+            .map_err(|e| e.to_string())?;
     }
     // Applied before this process exits: a reader right after us must see it.
     c.get_input_focus()?.reply()?;

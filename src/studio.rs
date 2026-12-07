@@ -27,19 +27,20 @@
 //! power profile back.
 
 use crate::config::{Config, Result, StudioConfig};
+use nirux_ipc::{prop, Prop};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode, Window};
+use x11rb::protocol::xproto::{ConnectionExt as _, Window};
 use x11rb::rust_connection::RustConnection;
-use x11rb::wrapper::ConnectionExt as _;
 
-pub const SWITCH: &str = "_NIRUWM_STUDIO";
-pub const SAVED: &str = "_NIRUWM_STUDIO_SAVED";
+// The names come from the NIRUX registry (nirux-ipc); they never change.
+pub const SWITCH: Prop = prop::STUDIO;
+pub const SAVED: Prop = prop::STUDIO_SAVED;
 /// Session-scoped idle inhibition read by NIRUIDLE 0.20; the value names who
 /// holds it.
-pub const IDLE_INHIBIT: &str = "_NIRU_IDLE_INHIBIT";
+pub const IDLE_INHIBIT: Prop = prop::IDLE_INHIBIT;
 /// Published by NIRUIDLE 0.20: the features of the running idle daemon.
-pub const IDLE_FEATURES: &str = "_NIRUIDLE_FEATURES";
+pub const IDLE_FEATURES: Prop = prop::IDLE_FEATURES;
 const HOLDER: &str = "studio";
 
 /// What studio mode changed, and what to put back.
@@ -417,33 +418,28 @@ pub struct Session<'a> {
 }
 
 impl Session<'_> {
-    fn atom(&self, name: &str) -> Result<u32> {
-        Ok(self.c.intern_atom(false, name.as_bytes())?.reply()?.atom)
+    /// The registry atoms, interned once per process.
+    fn atoms(&self) -> Result<&'static nirux_ipc::Atoms> {
+        nirux_ipc::Atoms::shared(self.c).map_err(|e| e.to_string().into())
     }
 
-    pub fn get(&self, name: &str) -> Result<Option<String>> {
-        let atom = self.atom(name)?;
-        let reply = self
-            .c
-            .get_property(false, self.root, atom, AtomEnum::ANY, 0, 16384)?
-            .reply()?;
-        if reply.type_ == 0 {
-            return Ok(None);
-        }
-        Ok(Some(String::from_utf8_lossy(&reply.value).to_string()))
+    pub fn get(&self, p: Prop) -> Result<Option<String>> {
+        self.atoms()?
+            .read_text(self.c, self.root, p)
+            .map_err(|e| e.to_string().into())
     }
 
-    pub fn set(&self, name: &str, value: &str) -> Result<()> {
-        let atom = self.atom(name)?;
-        let utf8 = self.atom("UTF8_STRING")?;
-        self.c
-            .change_property8(PropMode::REPLACE, self.root, atom, utf8, value.as_bytes())?;
+    pub fn set(&self, p: Prop, value: &str) -> Result<()> {
+        self.atoms()?
+            .write_text(self.c, self.root, p, value)
+            .map_err(|e| e.to_string())?;
         self.sync()
     }
 
-    pub fn delete(&self, name: &str) -> Result<()> {
-        let atom = self.atom(name)?;
-        self.c.delete_property(self.root, atom)?;
+    pub fn delete(&self, p: Prop) -> Result<()> {
+        self.atoms()?
+            .delete(self.c, self.root, p)
+            .map_err(|e| e.to_string())?;
         self.sync()
     }
 

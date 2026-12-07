@@ -1233,21 +1233,16 @@ fn idle_holders() -> Vec<String> {
         return Vec::new();
     };
     let root = c.setup().roots[screen].root;
-    let text = |name: &str| -> Option<String> {
-        let atom = atom_named(&c, name).ok()?;
-        let reply = c
-            .get_property(false, root, atom, AtomEnum::ANY, 0, 16 * 1024)
-            .ok()?
-            .reply()
-            .ok()?;
-        let value = String::from_utf8_lossy(&reply.value).trim().to_string();
+    let text = |p: nirux_ipc::Prop| -> Option<String> {
+        let value = ipc(&c).ok()?.read_text(&c, root, p).ok()??;
+        let value = value.trim().to_string();
         (!value.is_empty()).then_some(value)
     };
     let mut lines = Vec::new();
     if let Some(holder) = text(studio::IDLE_INHIBIT) {
         lines.push(format!("session inhibit: {holder}"));
     }
-    if let Some(apps) = text("_NIRUIDLE_APP_INHIBIT") {
+    if let Some(apps) = text(nirux_ipc::prop::IDLE_APP_INHIBIT) {
         lines.extend(apps_from_property(&apps));
     }
     lines
@@ -6007,20 +6002,24 @@ fn power_auto_write(auto: &PowerAuto) -> Result<()> {
 
 /// Studio mode is on in this X session (`_NIRUWM_STUDIO`); false without one.
 fn studio_is_on() -> bool {
-    if std::env::var_os("DISPLAY").is_none() {
-        return false;
-    }
-    let Ok((c, n)) = x11rb::connect(None) else {
+    // `powerprofile watch` asks every 5 seconds: one connection for the
+    // life of the process and one round trip per question, instead of a new
+    // connection, an intern and a read each time.
+    static X: std::sync::OnceLock<Option<(x11rb::rust_connection::RustConnection, Window)>> =
+        std::sync::OnceLock::new();
+    let x = X.get_or_init(|| {
+        std::env::var_os("DISPLAY")?;
+        let (c, n) = x11rb::connect(None).ok()?;
+        let root = c.setup().roots[n].root;
+        Some((c, root))
+    });
+    let Some((c, root)) = x else {
         return false;
     };
-    let root = c.setup().roots[n].root;
-    let Ok(atom) = atom_named(&c, studio::SWITCH) else {
-        return false;
-    };
-    c.get_property(false, root, atom, AtomEnum::ANY, 0, 16)
+    ipc(c)
         .ok()
-        .and_then(|r| r.reply().ok())
-        .is_some_and(|r| String::from_utf8_lossy(&r.value).trim() == "on")
+        .and_then(|atoms| atoms.read_text(c, *root, studio::SWITCH).ok().flatten())
+        .is_some_and(|v| v.trim() == "on")
 }
 
 /// Apply the configured profile for `source` unless studio mode holds it.

@@ -554,9 +554,9 @@ impl Wm {
             "WM_WINDOW_ROLE",
             "_NIRUWM_SWALLOW",
             "_NIRUWM_SWALLOWED_BY",
-            "_NIRUWM_STUDIO",
+            nirux_ipc::prop::STUDIO.name,
             "_NIRUWM_KEEP_MAPPED",
-            "_NIRUWM_PRESENTING",
+            nirux_ipc::prop::PRESENTING.name,
             "_NET_WM_STATE_MODAL",
             "_NET_WM_WINDOW_OPACITY",
             "_NIRUWM_WALLPAPER_STATE",
@@ -1526,7 +1526,7 @@ impl Wm {
     /// again after a crash) is kept, so studio mode survives the restart.
     /// `niructl studio` owns the value from then on.
     pub(crate) fn publish_studio_support(&self) {
-        let atom = self.atom("_NIRUWM_STUDIO");
+        let atom = self.atom(nirux_ipc::prop::STUDIO.name);
         let present = self
             .c
             .get_property(false, self.root, atom, AtomEnum::ANY, 0, 4)
@@ -1613,7 +1613,7 @@ impl Wm {
     fn present_startup(&mut self) {
         let display = std::env::var("DISPLAY").unwrap_or_default();
         if crate::present::read(&display).is_some()
-            && !crate::present::parse_property(&self.values(self.root, "_NIRUWM_PRESENTING"))
+            && !crate::present::parse_property(&self.values(self.root, crate::present::PROPERTY))
         {
             eprintln!("niruwm: presenting state from an earlier session removed");
             crate::present::remove(&display);

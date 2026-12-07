@@ -647,35 +647,23 @@ fn main() {
     // and DPMS off) took part, so its end restores them; the session
     // property alone changed neither.
     let mut file_inhibited = false;
-    let intern = |name: &[u8]| {
-        conn.intern_atom(false, name)
-            .ok()
-            .and_then(|cookie| cookie.reply().ok())
-            .map(|reply| reply.atom)
-            .unwrap_or(0)
-    };
-    let session_inhibit = intern(b"_NIRU_IDLE_INHIBIT");
+    use nirux_ipc::prop;
+    let session_inhibit = atoms.get(prop::IDLE_INHIBIT);
     // Tell `niructl studio` that this daemon honours the session property.
-    let features = intern(b"_NIRUIDLE_FEATURES");
-    let utf8 = intern(b"UTF8_STRING");
-    if features != 0 && utf8 != 0 {
-        let _ = conn.change_property8(
-            PropMode::REPLACE,
-            root,
-            features,
-            utf8,
-            b"session-inhibit app-inhibit",
-        );
-        let _ = conn.flush();
-    }
+    let utf8 = atoms.utf8();
+    let _ = atoms.write_text(
+        &conn,
+        root,
+        prop::IDLE_FEATURES,
+        "session-inhibit app-inhibit",
+    );
+    let _ = conn.flush();
     let mut external_locked = false;
     // Programs that asked the screensaver to wait (org.freedesktop.ScreenSaver).
     // `_NIRUIDLE_APP_INHIBIT` on the root lists them for `niructl idle status`;
     // like the session property it vanishes with the X server.
-    let app_inhibit_atom = intern(b"_NIRUIDLE_APP_INHIBIT");
-    if app_inhibit_atom != 0 {
-        let _ = conn.delete_property(root, app_inhibit_atom);
-    }
+    let app_inhibit_atom = atoms.get(prop::IDLE_APP_INHIBIT);
+    let _ = conn.delete_property(root, app_inhibit_atom);
     let mut bus = settings.honor_apps.then(idle_bus::start);
     if !settings.honor_apps {
         eprintln!("niruidle: [idle] honor_app_inhibit = false: requests from programs are ignored");
