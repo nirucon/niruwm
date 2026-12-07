@@ -111,7 +111,7 @@ done
 ok "bar restarted by its owner"
 
 # A crash is recovered by the same owner, without a second session supervisor.
-kill $(bars)
+for p in $(bars); do kill "$p"; done
 i=0
 while [ "$i" -lt 300 ]; do
   BARID=$(xwininfo -root -tree | awk '/NIRUBAR/{print $1; exit}')
