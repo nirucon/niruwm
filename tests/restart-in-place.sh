@@ -25,6 +25,9 @@
 #
 # Needs: Xvfb, xdotool, xprop, xwininfo, xterm, xeyes, xev, dbus-daemon.
 # Never touches DISPLAY :0 or the real HOME.
+# Its own process group: whatever it starts ends with it (tests/pgroup.sh).
+# shellcheck disable=SC1091
+. "$(dirname "$0")/pgroup.sh"
 set -eu
 
 BINDIR=$(CDPATH='' cd -- "${1:?usage: restart-in-place.sh BINDIR NIRUBAR [ROUNDS]}" && pwd)
@@ -116,7 +119,18 @@ done
 # One private session bus for everything the test starts, stopped at the
 # end. Without an address, every D-Bus client (notify-send from niructl)
 # would autolaunch a bus of its own that outlives the test.
-BUS_INFO=$(env -i HOME="$H" PATH=/usr/bin:/bin dbus-daemon --session --fork --print-address=1 --print-pid=1) ||
+# A private session bus that stays in this test's process group (--fork
+# would leave it): ADDRESS and PID, one per line, in FILE.
+private_bus() { # HOME FILE
+  : > "$2"
+  env -i HOME="$1" PATH=/usr/bin:/bin dbus-daemon --session --nofork --print-address=1 --print-pid=1 > "$2" 2>/dev/null &
+  pb_i=0
+  until [ "$(wc -l < "$2")" -ge 2 ]; do
+    pb_i=$((pb_i + 1)); [ "$pb_i" -le 200 ] || return 1
+    sleep 0.025
+  done
+}
+{ private_bus "$H" "$T/bus.info" && BUS_INFO=$(cat "$T/bus.info"); } ||
   fail "cannot start a private D-Bus session bus"
 BUS=$(printf '%s\n' "$BUS_INFO" | sed -n 1p)
 BUS_PID=$(printf '%s\n' "$BUS_INFO" | sed -n 2p)

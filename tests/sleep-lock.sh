@@ -10,6 +10,9 @@
 # Runs against a stand-in logind (tests/fake-logind.py, python3-gi) on a
 # private bus given as the system bus. No display is needed; nothing of the
 # real system is touched.
+# Its own process group: whatever it starts ends with it (tests/pgroup.sh).
+# shellcheck disable=SC1091
+. "$(dirname "$0")/pgroup.sh"
 set -eu
 BIN=${1:?usage: sleep-lock.sh /absolute/path/to/niructl}
 SRC=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -45,7 +48,19 @@ printf '#!/bin/sh\nexit 0\n' > "$T/bin/nirulock"
 printf '#!/bin/sh\necho "notify $*" >> "%s/calls"\n' "$T" > "$T/bin/notify-send"
 chmod 755 "$T/bin/"*
 
-BUS_INFO=$(env -i HOME="$T/home" PATH=/usr/bin:/bin dbus-daemon --session --fork --print-address=1 --print-pid=1)
+# A private session bus that stays in this test's process group (--fork
+# would leave it): ADDRESS and PID, one per line, in FILE.
+private_bus() { # HOME FILE
+  : > "$2"
+  env -i HOME="$1" PATH=/usr/bin:/bin dbus-daemon --session --nofork --print-address=1 --print-pid=1 > "$2" 2>/dev/null &
+  pb_i=0
+  until [ "$(wc -l < "$2")" -ge 2 ]; do
+    pb_i=$((pb_i + 1)); [ "$pb_i" -le 200 ] || return 1
+    sleep 0.025
+  done
+}
+private_bus "$T/home" "$T/bus.info" || fail 'cannot start a private D-Bus bus'
+BUS_INFO=$(cat "$T/bus.info")
 BUS=$(printf '%s\n' "$BUS_INFO" | sed -n 1p)
 BUS_PID=$(printf '%s\n' "$BUS_INFO" | sed -n 2p)
 mkfifo "$T/logind.in"

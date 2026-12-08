@@ -3,6 +3,9 @@
 # running session, and undo brings the earlier file back exactly.
 # Needs Xvfb and built binaries:
 #   tests/config-history.sh [niruwm] [niructl] [nirubar]
+# Its own process group: whatever it starts ends with it (tests/pgroup.sh).
+# shellcheck disable=SC1091
+. "$(dirname "$0")/pgroup.sh"
 set -eu
 SOURCE=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 WM=${1:-$SOURCE/target/release/niruwm}

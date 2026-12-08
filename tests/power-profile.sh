@@ -1,5 +1,8 @@
 #!/bin/sh
 # Offline power-profiles-daemon adapter regression.
+# Its own process group: whatever it starts ends with it (tests/pgroup.sh).
+# shellcheck disable=SC1091
+. "$(dirname "$0")/pgroup.sh"
 set -eu
 BIN=${1:?usage: power-profile.sh /absolute/path/to/niructl}
 T=$(mktemp -d)

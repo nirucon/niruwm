@@ -4,6 +4,9 @@
 # This is the test that catches the class of bug where a binding parses,
 # grabs and looks right but never fires, because the modifier comparison or
 # the keysym lookup is wrong.
+# Its own process group: whatever it starts ends with it (tests/pgroup.sh).
+# shellcheck disable=SC1091
+. "$(dirname "$0")/pgroup.sh"
 set -eu
 
 BINDIR="${1:?usage: keyboard-smoke.sh BINDIR HOME}"

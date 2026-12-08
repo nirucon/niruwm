@@ -7,6 +7,9 @@
 #
 # Needs an X server with RandR gamma support. Without one the check is reported
 # as not-run rather than passed.
+# Its own process group: whatever it starts ends with it (tests/pgroup.sh).
+# shellcheck disable=SC1091
+. "$(dirname "$0")/pgroup.sh"
 set -eu
 BIN=${1:?usage: nightlight-reload.sh BINDIR}
 

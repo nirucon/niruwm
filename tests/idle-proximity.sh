@@ -16,6 +16,9 @@
 #     phone has been seen;
 #   - an empty proximity_device (reloaded live) turns the lock off.
 # Takes about two minutes. Never touches DISPLAY :0 or the real HOME.
+# Its own process group: whatever it starts ends with it (tests/pgroup.sh).
+# shellcheck disable=SC1091
+. "$(dirname "$0")/pgroup.sh"
 set -eu
 
 BINDIR=$(CDPATH='' cd -- "${1:?usage: idle-proximity.sh BINDIR}" && pwd)

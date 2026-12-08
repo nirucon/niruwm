@@ -8,6 +8,9 @@
 #     overview, with a fake libinput and fixture devices.
 # Usage: tests/xvfb.sh TARGET_DIR   (niruwm, niruclipboard, nirugestured)
 #        XVFB_DISPLAY=:61 chooses the display. Needs Xvfb, xclip, xprop.
+# Its own process group: whatever it starts ends with it (tests/pgroup.sh).
+# shellcheck disable=SC1091
+. "$(dirname "$0")/pgroup.sh"
 set -eu
 DIR=$(cd "${1:?usage: tests/xvfb.sh TARGET_DIR}" && pwd)
 T=$(mktemp -d)
