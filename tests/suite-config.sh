@@ -3,6 +3,9 @@
 #
 # These settings are read by three programs from one file, so the test checks
 # both that the values take effect and that a bad value never stops a program.
+# Its own process group: whatever it starts ends with it (tests/pgroup.sh).
+# shellcheck disable=SC1091
+. "$(dirname "$0")/pgroup.sh"
 set -eu
 BIN=${1:?usage: suite-config.sh BINDIR}
 [ -x "$BIN/niruwm" ] || { printf 'missing niruwm in %s\n' "$BIN" >&2; exit 1; }

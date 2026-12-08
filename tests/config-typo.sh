@@ -2,6 +2,9 @@
 # A typing error in config.toml must not end the session: NIRUWM starts with
 # the last working settings (or the defaults) and says where the error is.
 # Needs Xvfb and a built niruwm: tests/config-typo.sh [path/to/niruwm] [path/to/nirubar]
+# Its own process group: whatever it starts ends with it (tests/pgroup.sh).
+# shellcheck disable=SC1091
+. "$(dirname "$0")/pgroup.sh"
 set -eu
 SOURCE=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 WM=${1:-$SOURCE/target/release/niruwm}

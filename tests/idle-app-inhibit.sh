@@ -20,6 +20,9 @@
 #
 # Needs: Xvfb, dbus-daemon, python3 with GObject introspection (Gio), gdbus.
 # Takes about five minutes. Never touches DISPLAY :0 or the real HOME.
+# Its own process group: whatever it starts ends with it (tests/pgroup.sh).
+# shellcheck disable=SC1091
+. "$(dirname "$0")/pgroup.sh"
 set -eu
 
 BINDIR=$(CDPATH='' cd -- "${1:?usage: idle-app-inhibit.sh BINDIR}" && pwd)
@@ -86,8 +89,19 @@ while [ ! -S "/tmp/.X11-unix/X$NUM" ]; do
   i=$((i + 1)); [ "$i" -gt 100 ] && fail "Xvfb did not start"
   sleep 0.1
 done
+# A private session bus that stays in this test's process group (--fork
+# would leave it): ADDRESS and PID, one per line, in FILE.
+private_bus() { # HOME FILE
+  : > "$2"
+  env -i HOME="$1" PATH=/usr/bin:/bin dbus-daemon --session --nofork --print-address=1 --print-pid=1 > "$2" 2>/dev/null &
+  pb_i=0
+  until [ "$(wc -l < "$2")" -ge 2 ]; do
+    pb_i=$((pb_i + 1)); [ "$pb_i" -le 200 ] || return 1
+    sleep 0.025
+  done
+}
 start_bus() {
-  info=$(env -i HOME="$H" PATH=/usr/bin:/bin dbus-daemon --session --fork --print-address=1 --print-pid=1) ||
+  { private_bus "$H" "$T/bus.info" && info=$(cat "$T/bus.info"); } ||
     fail "cannot start a private session bus"
   BUS=$(printf '%s\n' "$info" | sed -n 1p)
   BUS_PID=$(printf '%s\n' "$info" | sed -n 2p)

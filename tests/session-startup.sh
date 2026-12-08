@@ -1,6 +1,9 @@
 #!/bin/sh
 # Run as an ordinary user, including inside a minimal Void container. No X
 # server needed: substitute the WM and optional helpers, exercise real startup.
+# Its own process group: whatever it starts ends with it (tests/pgroup.sh).
+# shellcheck disable=SC1091
+. "$(dirname "$0")/pgroup.sh"
 set -eu
 SOURCE=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 TEST=$(mktemp -d)

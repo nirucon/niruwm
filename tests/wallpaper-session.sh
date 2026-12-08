@@ -1,5 +1,8 @@
 #!/bin/sh
 # Real startx + Xvfb, run as an unprivileged user without a login runtime.
+# Its own process group: whatever it starts ends with it (tests/pgroup.sh).
+# shellcheck disable=SC1091
+. "$(dirname "$0")/pgroup.sh"
 set -eu
 SOURCE=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 BIN=${1:?usage: wallpaper-session.sh BINDIR WALLPAPERDIR}

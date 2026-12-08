@@ -7,6 +7,9 @@
 # Usage: sh tests/frugal.sh /absolute/path/to/niructl
 # Runs a private Xvfb (FRUGAL_TEST_DISPLAY, default :93) and a fixture power
 # supply. Needs Xvfb and xprop; the compositor part needs picom.
+# Its own process group: whatever it starts ends with it (tests/pgroup.sh).
+# shellcheck disable=SC1091
+. "$(dirname "$0")/pgroup.sh"
 set -eu
 BIN=${1:?usage: frugal.sh /absolute/path/to/niructl}
 D=${FRUGAL_TEST_DISPLAY:-:93}

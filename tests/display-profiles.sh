@@ -1,5 +1,8 @@
 #!/bin/sh
 # Real RandR profile lifecycle on a disposable Xvfb screen.
+# Its own process group: whatever it starts ends with it (tests/pgroup.sh).
+# shellcheck disable=SC1091
+. "$(dirname "$0")/pgroup.sh"
 set -eu
 BIN=${1:?usage: display-profiles.sh /absolute/path/to/niructl}
 T=$(mktemp -d)

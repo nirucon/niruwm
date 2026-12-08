@@ -7,6 +7,9 @@
 #
 # Runs on Debian/Arch/Void containers. Needs: xvfb, x11-utils, x11-apps
 # (xterm is used as the "terminal app" because it has no GPU requirements).
+# Its own process group: whatever it starts ends with it (tests/pgroup.sh).
+# shellcheck disable=SC1091
+. "$(dirname "$0")/pgroup.sh"
 set -eu
 
 BINDIR="${1:?usage: session-smoke.sh BINDIR HOME}"
