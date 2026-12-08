@@ -235,14 +235,26 @@ if [ "$DISTRO" = void ] && command -v pipewire >/dev/null 2>&1; then
         pipewire-pulse) PULSE_PID=$! ;;
       esac
     done
-    # Wait for the session's default nodes, not merely for a process or socket.
+    # Wait briefly for the session's default output, not merely for a process
+    # or socket: usually it is there within a few polls. The window manager
+    # does not wait longer than NIRUWM_SINK_WAIT polls of 50 ms (default 8,
+    # 0.4 s): the bar's volume module and the startup sound follow the output
+    # when it comes, and a background check logs it if it never does.
     i=0
-    while [ "$i" -lt 30 ] && ! wpctl get-volume @DEFAULT_AUDIO_SINK@ >/dev/null 2>&1; do
+    while [ "$i" -lt "${NIRUWM_SINK_WAIT:-8}" ] && ! wpctl get-volume @DEFAULT_AUDIO_SINK@ >/dev/null 2>&1; do
       sleep 0.05
       i=$((i + 1))
     done
     if ! wpctl get-volume @DEFAULT_AUDIO_SINK@ >/dev/null 2>&1; then
-      log "audio server is reachable but no default output is ready yet"
+      (
+        j=0
+        while [ "$j" -lt 50 ]; do
+          wpctl get-volume @DEFAULT_AUDIO_SINK@ >/dev/null 2>&1 && exit 0
+          sleep 0.1
+          j=$((j + 1))
+        done
+        log "audio server is reachable but no default output is ready after 5 s"
+      ) &
     fi
   fi
 fi

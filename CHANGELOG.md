@@ -2,6 +2,18 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.42.2 (2026-12-08)
+
+Bundles NIRUBAR 0.39.2 (the bar sets `WM_CLASS` nirubar/Nirubar).
+
+### Changed
+
+- On Void the session waited up to about 1.5 s for PipeWire's default output
+  before it started the window manager. It now polls for at most 0.4 s
+  (`NIRUWM_SINK_WAIT` polls of 50 ms, default 8) and goes on; the bar's
+  volume module and the startup sound follow the output when it comes, and
+  a background check logs it if it is still missing after 5 s.
+
 ## 0.42.1 (2026-12-08)
 
 Bundles NIRUBAR 0.39.1: after presenting (or on battery with a long media
