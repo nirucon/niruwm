@@ -2,6 +2,12 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.42.1 (2026-12-08)
+
+Bundles NIRUBAR 0.39.1: after presenting (or on battery with a long media
+title) the bar no longer keeps "+N" modules in overflow beside empty space.
+No changes in NIRUWM itself.
+
 ## 0.42.0 (2026-12-08)
 
 Bundles NIRUBAR 0.39.0 (it accepts the new `[notices]` table; older bars
