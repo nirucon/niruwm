@@ -2,6 +2,13 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## Unreleased
+
+- The session starts the Polkit authentication agent with `NO_AT_BRIDGE=1`,
+  so login no longer starts the accessibility bus (`at-spi-bus-launcher`, a
+  third `dbus-daemon` and `at-spi2-registryd`) for a window that is rarely
+  shown. An application that needs the bus still starts it.
+
 ## 0.41.1 (2026-12-08)
 
 Internal cleanup and test hygiene, no change in behaviour. Needs nirux-ipc
