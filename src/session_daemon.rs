@@ -301,6 +301,117 @@ fn drain_uevents(u: &DrmUevents) -> (bool, bool) {
     }
 }
 
+// ── Notices: NIRUX says what it changed by itself ──────────────────────────
+
+/// One automatic change, said on screen: what changed, what it means, and
+/// where to change it (a NIRUSETTINGS setting id, `component:key`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Notice {
+    pub summary: String,
+    pub detail: String,
+    pub how: &'static str,
+    pub setting: &'static str,
+}
+
+/// The setting ids the notices open (`nirusettings --show ID`).
+pub(crate) const FRUGAL_SETTING: &str = "niruwm:battery.frugal";
+pub(crate) const POWER_SETTING: &str = "niruwm:battery.auto_profile";
+pub(crate) const NIGHTLIGHT_SETTING: &str = "niruwm:nightlight.mode";
+const BATTERY_HOW: &str = "Change it in Settings: Window manager, Battery and power.";
+const NIGHTLIGHT_HOW: &str =
+    "Change it in Settings: Window manager, Night light; Super+N switches it for now.";
+
+static NOTICES: std::sync::Mutex<Vec<Notice>> = std::sync::Mutex::new(Vec::new());
+
+fn notice(n: Notice) {
+    if let Ok(mut q) = NOTICES.lock() {
+        q.push(n);
+    }
+}
+
+/// The notices of one wake as one notification: a change of power source
+/// turns on frugal mode and changes the power profile at once, and that is
+/// one message, not two. (summary, body, setting id)
+pub(crate) fn combine(notices: &[Notice]) -> Option<(String, String, &'static str)> {
+    let first = notices.first()?;
+    let summary = notices
+        .iter()
+        .map(|n| n.summary.as_str())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let mut body: Vec<String> = notices
+        .iter()
+        .map(|n| n.detail.clone())
+        .filter(|d| !d.is_empty())
+        .collect();
+    let mut hows: Vec<&str> = Vec::new();
+    for n in notices {
+        if !hows.contains(&n.how) {
+            hows.push(n.how);
+        }
+    }
+    body.extend(hows.iter().map(|h| h.to_string()));
+    Some((summary, body.join("\n"), first.setting))
+}
+
+/// Send what this wake changed, unless `[notices] auto_changes` is off. The
+/// notification goes through `notify-send` on a thread of its own, so the
+/// daemon never waits for the notification service.
+fn flush_notices() {
+    let pending = match NOTICES.lock() {
+        Ok(mut q) => std::mem::take(&mut *q),
+        Err(_) => return,
+    };
+    if pending.is_empty() {
+        return;
+    }
+    let on = Config::load()
+        .map(|c| c.notices.auto_changes)
+        .unwrap_or(true);
+    let Some((summary, body, setting)) = combine(&pending) else {
+        return;
+    };
+    log(format!(
+        "notice{}: {summary}",
+        if on {
+            ""
+        } else {
+            " (not shown: [notices] auto_changes = false)"
+        }
+    ));
+    if !on || std::env::var_os("NIRUCTL_NO_NOTICES").is_some() {
+        return;
+    }
+    let Some(send) = program("notify-send") else {
+        return;
+    };
+    let args = notice_args(&summary, &body, setting);
+    std::thread::spawn(move || {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_bounded(&send, &refs, Duration::from_secs(5));
+    });
+}
+
+/// `notify-send` arguments for a notice: app NIRUX, category
+/// `x-nirux.auto`, low urgency, six seconds, and the `x-nirux-open` hint
+/// NIRUNOTIFY turns into a **Settings…** action.
+pub(crate) fn notice_args(summary: &str, body: &str, setting: &str) -> Vec<String> {
+    vec![
+        "-a".into(),
+        "NIRUX".into(),
+        "-c".into(),
+        "x-nirux.auto".into(),
+        "-u".into(),
+        "low".into(),
+        "-t".into(),
+        "6000".into(),
+        "-h".into(),
+        format!("string:x-nirux-open:nirusettings --show {setting}"),
+        summary.into(),
+        body.into(),
+    ]
+}
+
 // ── What happened since the last wake ──────────────────────────────────────
 
 #[derive(Default)]
@@ -319,6 +430,9 @@ struct Wake {
 
 struct Nightlight {
     light: NightLight,
+    /// Whether the schedule had the evening on at the last look (fixed and
+    /// gradual modes), to say when it starts and ends by itself.
+    night: Option<bool>,
     stamp: Option<(SystemTime, u64)>,
     next: Option<SystemTime>,
     _lock: fs::File,
@@ -339,6 +453,7 @@ impl Nightlight {
         eprintln!("niructl: nightlight: watching, mode {}", light.nl.mode);
         let mut n = Nightlight {
             light,
+            night: None,
             stamp: nightlight_config_stamp(),
             next: None,
             _lock: lock,
@@ -354,6 +469,16 @@ impl Nightlight {
             }
         }
         self.next = self.light.next_change().map(|d| SystemTime::now() + d);
+        let night = self
+            .light
+            .scheduled_at(nightlight_now())
+            .map(|(_, night)| night);
+        if let (Some(was), Some(now)) = (self.night, night) {
+            if was != now {
+                notice(nightlight_notice(&self.light.nl, now));
+            }
+        }
+        self.night = night;
     }
 
     fn wake(&mut self, w: &Wake) {
@@ -388,6 +513,30 @@ impl Nightlight {
 
     fn status(&self) -> String {
         format!("watching, mode {}", self.light.nl.mode)
+    }
+}
+
+/// What the night light's evening or morning says.
+pub(crate) fn nightlight_notice(nl: &crate::config::NightlightConfig, night: bool) -> Notice {
+    let (summary, detail) = match (nl.mode.as_str(), night) {
+        ("gradual", true) => (
+            "Night light: evening".to_string(),
+            format!(
+                "The screen warms slowly towards {} K by {}.",
+                nl.temperature, nl.deepest_at
+            ),
+        ),
+        (_, true) => (
+            "Night light on".to_string(),
+            format!("{} K until {}.", nl.temperature, nl.off),
+        ),
+        (_, false) => ("Night light off for the day".to_string(), String::new()),
+    };
+    Notice {
+        summary,
+        detail,
+        how: NIGHTLIGHT_HOW,
+        setting: NIGHTLIGHT_SETTING,
     }
 }
 
@@ -499,7 +648,12 @@ impl Power {
             let mut next = power_auto_read();
             next.hold = false;
             match power_auto_apply(&cfg, now, studio_now, &mut next) {
-                Ok(line) => println!("{line}"),
+                Ok(line) => {
+                    println!("{line}");
+                    if let Some(n) = power_notice(&cfg, now, studio_now, &line) {
+                        notice(n);
+                    }
+                }
                 Err(e) => eprintln!("niructl powerprofile watch: {e}"),
             }
             self.auto = next;
@@ -523,6 +677,34 @@ impl Power {
                 ""
             }
         )
+    }
+}
+
+/// What a power profile the source chose says (None when it left the
+/// profile alone or studio mode holds it).
+pub(crate) fn power_notice(
+    cfg: &crate::config::BatteryConfig,
+    source: &str,
+    studio: bool,
+    line: &str,
+) -> Option<Notice> {
+    let target = cfg.profile_for(source)?;
+    if studio || !line.ends_with(&format!("power profile {target}")) {
+        return None;
+    }
+    Some(Notice {
+        summary: format!("Power profile {target}: on {}", source_name(source)),
+        detail: "The power profile follows the power source.".into(),
+        how: BATTERY_HOW,
+        setting: POWER_SETTING,
+    })
+}
+
+/// "battery" or "AC", as people say it.
+fn source_name(source: &str) -> &str {
+    match source {
+        "ac" => "AC",
+        other => other,
     }
 }
 
@@ -632,12 +814,26 @@ impl Frugal {
             self.restore_waiting = true;
         }
         log(format!("on battery: frugal mode on ({what})"));
+        notice(Notice {
+            summary: "Frugal mode on: on battery".into(),
+            detail: format!("{}.", capitalise(&what)),
+            how: BATTERY_HOW,
+            setting: FRUGAL_SETTING,
+        });
     }
 
     fn leave(&mut self, x: &X, studio: bool) {
         self.active = false;
         set_root_text(&x.c, x.root, FRUGAL_PROPERTY, None);
         log("frugal mode off");
+        notice(Notice {
+            summary: "Frugal mode off: on AC".into(),
+            detail:
+                "The title scroll, the animated screensaver and lock and the compositor are back."
+                    .into(),
+            how: BATTERY_HOW,
+            setting: FRUGAL_SETTING,
+        });
         self.restore(x, studio);
     }
 
@@ -675,6 +871,14 @@ impl Frugal {
 
     fn status(&self, source: &str) -> String {
         frugal_line(self.enabled, self.active, source)
+    }
+}
+
+fn capitalise(text: &str) -> String {
+    let mut c = text.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
     }
 }
 
@@ -1726,6 +1930,7 @@ impl Daemon {
         if let Some(p) = self.place.as_mut() {
             p.step(w.route);
         }
+        flush_notices();
     }
 }
 
@@ -1818,6 +2023,8 @@ pub(crate) fn run(opts: Options) -> Result<()> {
             .collect();
         log(format!("running: {}", running.join(", ")));
     }
+    // What starting changed (frugal mode at a login on battery).
+    flush_notices();
     let result = d.run();
     let _ = fs::remove_file(status_path());
     result
@@ -1904,6 +2111,96 @@ pub(crate) fn frugal_command(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notices_of_one_wake_are_one_notification() {
+        let frugal = Notice {
+            summary: "Frugal mode on: on battery".into(),
+            detail: "Compositor stopped.".into(),
+            how: BATTERY_HOW,
+            setting: FRUGAL_SETTING,
+        };
+        let cfg = crate::config::BatteryConfig::default();
+        let power = power_notice(
+            &cfg,
+            "battery",
+            false,
+            "on battery: power profile power-saver",
+        )
+        .expect("a profile was chosen");
+        assert_eq!(power.summary, "Power profile power-saver: on battery");
+        let (summary, body, setting) = combine(&[frugal.clone(), power]).unwrap();
+        assert_eq!(
+            summary,
+            "Frugal mode on: on battery; Power profile power-saver: on battery"
+        );
+        // Both details, and the shared "where to change it" once.
+        assert_eq!(body.matches(BATTERY_HOW).count(), 1);
+        assert!(body.starts_with("Compositor stopped.\n"));
+        assert_eq!(setting, FRUGAL_SETTING);
+        assert!(combine(&[]).is_none());
+        let args = notice_args(&summary, &body, setting);
+        assert!(args.windows(2).any(|w| w == ["-c", "x-nirux.auto"]));
+        assert!(args.contains(
+            &"string:x-nirux-open:nirusettings --show niruwm:battery.frugal".to_string()
+        ));
+        assert_eq!(args.last(), Some(&body));
+    }
+
+    #[test]
+    fn the_power_notice_only_says_what_the_source_chose() {
+        let cfg = crate::config::BatteryConfig::default();
+        assert!(power_notice(&cfg, "ac", false, "on ac: power profile balanced").is_some());
+        assert_eq!(
+            power_notice(&cfg, "ac", false, "on ac: power profile balanced")
+                .unwrap()
+                .summary,
+            "Power profile balanced: on AC"
+        );
+        // Studio mode holds it, or the profile was left alone.
+        assert!(
+            power_notice(&cfg, "battery", true, "studio mode holds the power profile").is_none()
+        );
+        let keep = crate::config::BatteryConfig {
+            profile_on_ac: "keep".into(),
+            ..Default::default()
+        };
+        assert!(power_notice(
+            &keep,
+            "ac",
+            false,
+            "on ac: the power profile is left alone (keep)"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn the_night_light_says_evening_and_morning() {
+        let nl = crate::config::NightlightConfig {
+            mode: "gradual".into(),
+            ..Default::default()
+        };
+        let evening = nightlight_notice(&nl, true);
+        assert_eq!(evening.summary, "Night light: evening");
+        assert!(evening.detail.contains(&nl.temperature.to_string()));
+        assert_eq!(evening.setting, NIGHTLIGHT_SETTING);
+        assert_eq!(
+            nightlight_notice(&nl, false).summary,
+            "Night light off for the day"
+        );
+        let fixed = crate::config::NightlightConfig {
+            mode: "fixed".into(),
+            ..Default::default()
+        };
+        assert_eq!(nightlight_notice(&fixed, true).summary, "Night light on");
+    }
+
+    #[test]
+    fn notices_can_be_switched_off() {
+        let c: Config = toml::from_str("[notices]\nauto_changes = false\n").unwrap();
+        assert!(!c.notices.auto_changes);
+        assert!(Config::default().notices.auto_changes);
+    }
 
     #[test]
     fn frugal_is_only_on_battery_and_when_allowed() {

@@ -61,6 +61,12 @@ printf 'System\n' > "$T/supply/BAT0/scope"
 printf 'Mains\n' > "$T/supply/AC/type"
 plug() { printf '%s\n' "$1" > "$T/supply/AC/online"; }
 active() { cat "$T/active"; }
+# A notify-send that writes down every notice (one line, arguments joined).
+cat > "$T/bin/notify-send" <<SEND
+#!/bin/sh
+printf '%s|' "\$@" >> "$T/notices"; echo >> "$T/notices"
+SEND
+chmod +x "$T/bin/notify-send"
 fail() { echo "FAIL $*"; exit 1; }
 
 plug 0
@@ -89,6 +95,14 @@ wait_for power-saver
 "$BIN" powerprofile watch | grep -q 'already runs' || fail 'second watcher'
 plug 1
 wait_for balanced
+# The change by itself is said once, with the setting that turns it off.
+i=0
+until grep -q 'Power profile balanced: on AC' "$T/notices" 2>/dev/null; do
+  i=$((i + 1)); [ "$i" -gt 50 ] && fail "no notice for the automatic profile: $(cat "$T/notices" 2>/dev/null)"
+  sleep 0.1
+done
+grep 'Power profile balanced' "$T/notices" | grep -q 'x-nirux-open:nirusettings --show niruwm:battery.auto_profile|' \
+  || fail "the profile notice lacks its setting: $(cat "$T/notices")"
 "$BIN" powerprofile set performance > /dev/null
 "$BIN" powerprofile status | grep -qx 'hold=manual' || fail 'manual hold not shown'
 sleep 6

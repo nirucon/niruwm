@@ -72,6 +72,9 @@ pub struct Config {
     pub brightness: BrightnessConfig,
     /// Battery charge limit (`[battery]`, NIRUWM 0.25.2), set by `niructl battery`.
     pub battery: BatteryConfig,
+    /// What NIRUX says on screen when it changes something by itself
+    /// (`[notices]`).
+    pub notices: NoticesConfig,
     /// Settings NIRUBAR reads from the same file. It refuses unknown fields as
     /// strictly as this program does, so every setting either program knows
     /// has to be accepted here, or the shared file is a config the other one
@@ -106,6 +109,21 @@ impl Default for PipConfig {
             corner: "bottom-right".into(),
             auto: true,
         }
+    }
+}
+
+/// `[notices]`: the notification NIRUX shows when it changes something by
+/// itself (frugal mode, the automatic power profile, the night light's
+/// evening and morning), with where to change it.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct NoticesConfig {
+    pub auto_changes: bool,
+}
+
+impl Default for NoticesConfig {
+    fn default() -> Self {
+        Self { auto_changes: true }
     }
 }
 
@@ -1172,6 +1190,7 @@ impl Default for Config {
             idle: IdleConfig::default(),
             brightness: BrightnessConfig::default(),
             battery: BatteryConfig::default(),
+            notices: NoticesConfig::default(),
             scratchpad: ScratchpadConfig::default(),
             swallow: SwallowConfig::default(),
             studio: StudioConfig::default(),

@@ -271,6 +271,14 @@ charge_limit = 80
 # state. On by default on a laptop.
 # frugal = true
 
+# ── Notices ─────────────────────────────────────────────────────────────────
+# When NIRUX changes something by itself (frugal mode, the power profile, the
+# night light's evening and morning) it says so in a notification with a
+# Settings… button. false changes quietly. (A comment: older NIRUWM versions
+# reject new keys.)
+# [notices]
+# auto_changes = true
+
 # ── Monitors ────────────────────────────────────────────────────────────────
 # Automatic by default: every connected screen gets its own ten workspaces,
 # like dwm. Plug a screen in or out and NIRUWM follows.

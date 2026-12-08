@@ -27,6 +27,8 @@ cleanup() {
     xrandr --output "$output" --gamma 1.0:1.0:1.0 >/dev/null 2>&1 || :
 }
 trap cleanup EXIT HUP INT TERM
+# No notice from a test reaches a real desktop.
+export NIRUCTL_NO_NOTICES=1
 export HOME="$TEST/home" XDG_CONFIG_HOME="$TEST/home/.config" XDG_STATE_HOME="$TEST/home/.local/state"
 # The expected sunset and sunrise times are Stockholm local time.
 export TZ=Europe/Stockholm

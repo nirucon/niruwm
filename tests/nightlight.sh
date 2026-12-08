@@ -26,6 +26,8 @@ output=$(xrandr 2>/dev/null | sed -n 's/^\([A-Za-z0-9-]*\) connected.*/\1/p' | h
 
 TEST=$(mktemp -d)
 trap 'rm -rf "$TEST"; xrandr --output "$output" --gamma 1.0:1.0:1.0 >/dev/null 2>&1 || :' EXIT HUP INT TERM
+# No notice from a test reaches a real desktop.
+export NIRUCTL_NO_NOTICES=1
 export HOME="$TEST/home" XDG_CONFIG_HOME="$TEST/home/.config"
 mkdir -p "$XDG_CONFIG_HOME/niruwm"
 cat > "$XDG_CONFIG_HOME/niruwm/config.toml" <<'EOF'

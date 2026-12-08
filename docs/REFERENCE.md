@@ -917,6 +917,34 @@ the bar, screensaver and lock screen read; older versions of them simply
 ignore it. `niructl frugal` shows whether it is on and why. Set `frugal =
 false` under `[battery]` to keep everything as it is on battery.
 
+### Notices: the session says what it changed
+
+When the session daemon changes something by itself it says so once, in an
+ordinary notification (app `NIRUX`, category `x-nirux.auto`, low urgency,
+six seconds) with where to change it:
+
+| Change | Says | Setting it opens |
+|---|---|---|
+| Frugal mode on or off with the power source | "Frugal mode on: on battery", what it switched off | `niruwm:battery.frugal` |
+| The automatic power profile | "Power profile power-saver: on battery" | `niruwm:battery.auto_profile` |
+| The night light's evening and morning (fixed and gradual modes) | "Night light: evening", "Night light off for the day" | `niruwm:nightlight.mode` |
+
+Changes of one plug or unplug are one notification. The `x-nirux-open` hint
+names the setting; NIRUNOTIFY offers it as a **Settings…** action that opens
+`nirusettings --show ID` (other notification services show the text only).
+A notice is sent only on a change, never at every look, and not for what is
+already so when the daemon starts, except frugal mode at a login on battery.
+While the screen is locked NIRUNOTIFY collects it in its "While you were
+away" card.
+
+```toml
+[notices]
+auto_changes = true   # false: change quietly (the session log still says it)
+```
+
+`NIRUCTL_NO_NOTICES=1` in the environment keeps them off too (the tests use
+it).
+
 ## Night light
 
 `[nightlight] mode` picks the schedule; the session daemon (`niructl

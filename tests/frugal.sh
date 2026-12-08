@@ -2,7 +2,9 @@
 # Frugal mode through `niructl session`: on battery the root property
 # _NIRUX_FRUGAL is set and the compositor stops; on AC the property goes
 # and the same compositor command line comes back. `[battery] frugal = false`
-# keeps everything as it is.
+# keeps everything as it is. Each change is said on screen once (a NIRUX
+# notice through notify-send, opening its setting); `[notices]
+# auto_changes = false` keeps it quiet.
 #
 # Usage: sh tests/frugal.sh /absolute/path/to/niructl
 # Runs a private Xvfb (FRUGAL_TEST_DISPLAY, default :93) and a fixture power
@@ -36,7 +38,15 @@ fail() { echo "FAIL $*"; echo '--- daemon log'; cat "$T/daemon.log" 2>/dev/null 
 Xvfb "$D" -screen 0 1024x768x24 -nolisten tcp >/dev/null 2>&1 & XPID=$!
 export DISPLAY=$D HOME=$T/home XDG_RUNTIME_DIR=$T/run XDG_CONFIG_HOME=$T/config \
   XDG_STATE_HOME=$T/state NIRUCTL_POWER_SUPPLY=$T/supply
-mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/niruwm" "$T/supply/BAT0" "$T/supply/AC"
+mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/niruwm" "$T/supply/BAT0" "$T/supply/AC" "$T/bin"
+# A notify-send that writes down every notice (one line, arguments joined).
+cat > "$T/bin/notify-send" <<SEND
+#!/bin/sh
+printf '%s|' "\$@" >> "$T/notices"; echo >> "$T/notices"
+SEND
+chmod +x "$T/bin/notify-send"
+export PATH="$T/bin:$PATH"
+notices() { grep -c "$1" "$T/notices" 2>/dev/null || :; }
 chmod 700 "$XDG_RUNTIME_DIR"
 printf 'Battery\n' > "$T/supply/BAT0/type"
 printf 'System\n' > "$T/supply/BAT0/scope"
@@ -74,6 +84,10 @@ if [ "$HAVE_PICOM" = 1 ]; then
   until_true '[ -z "$(picoms)" ]' 'the compositor to stop on battery'
 fi
 echo 'PASS: on battery the property is set and the compositor stops'
+until_true '[ "$(notices "Frugal mode on: on battery")" = 1 ]' 'one notice that frugal mode is on'
+grep "Frugal mode on" "$T/notices" | grep -q 'x-nirux.auto|.*string:x-nirux-open:nirusettings --show niruwm:battery.frugal|' \
+  || fail "the notice lacks its category or settings hint: $(cat "$T/notices")"
+echo 'PASS: frugal mode on is said once, with its setting'
 
 plug 1
 until_true '[ -z "$(prop)" ]' '_NIRUX_FRUGAL cleared on AC'
@@ -84,6 +98,8 @@ if [ "$HAVE_PICOM" = 1 ]; then
     || fail 'the compositor came back with another command line'
 fi
 echo 'PASS: on AC the property goes and the compositor comes back as it was'
+until_true '[ "$(notices "Frugal mode off: on AC")" = 1 ]' 'one notice that frugal mode is off'
+[ "$(notices "Frugal mode on")" = 1 ] || fail 'frugal mode on was said again'
 
 kill "$DAEMON"; wait "$DAEMON" 2>/dev/null || :; DAEMON=""
 printf '[battery]\nfrugal = false\n' > "$XDG_CONFIG_HOME/niruwm/config.toml"
@@ -94,4 +110,17 @@ sleep 1
 "$BIN" frugal | grep -qx 'frugal: off (\[battery\] frugal = false)' || fail "status when off: $("$BIN" frugal)"
 [ "$HAVE_PICOM" = 0 ] || [ -n "$(picoms)" ] || fail 'the compositor stopped although frugal = false'
 echo 'PASS: [battery] frugal = false keeps everything'
+
+kill "$DAEMON"; wait "$DAEMON" 2>/dev/null || :; DAEMON=""
+printf '[notices]\nauto_changes = false\n' > "$XDG_CONFIG_HOME/niruwm/config.toml"
+: > "$T/notices"
+plug 1
+"$BIN" session --quiet --no-sleep-lock --only frugal > "$T/daemon.log" 2>&1 & DAEMON=$!
+sleep 1
+plug 0
+until_true '[ "$(prop)" = 1 ]' '_NIRUX_FRUGAL on battery with quiet notices'
+sleep 0.5
+[ ! -s "$T/notices" ] || fail "a notice although [notices] auto_changes = false: $(cat "$T/notices")"
+grep -q 'not shown' "$T/daemon.log" || fail 'the log does not say the notice was kept quiet'
+echo 'PASS: [notices] auto_changes = false keeps the change quiet'
 echo 'PASS: frugal mode follows the power source'
