@@ -2,6 +2,22 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## Unreleased
+
+### Added
+
+- **The session says what it changed by itself.** Frugal mode on and off,
+  the automatic power profile and the night light's evening and morning
+  (fixed and gradual modes) each send one notification (app `NIRUX`,
+  category `x-nirux.auto`) with where to change it, and the `x-nirux-open`
+  hint that NIRUNOTIFY turns into a **Settings…** action
+  (`nirusettings --show niruwm:battery.frugal`, `niruwm:battery.auto_profile`,
+  `niruwm:nightlight.mode`). The changes of one plug are one notification.
+- `[notices] auto_changes` (default true) switches them off;
+  `NIRUCTL_NO_NOTICES=1` too. NIRUBAR accepts the new table in the shared
+  file.
+- `niructl notifications` opens or closes NIRUNOTIFY's notification centre.
+
 ## 0.41.1 (2026-12-08)
 
 Internal cleanup and test hygiene, no change in behaviour. Needs nirux-ipc

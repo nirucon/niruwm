@@ -71,7 +71,7 @@ const USAGE: &str = "Usage: niructl status | tag N | movetotag N | \
 theme NAME | themes | theme-catalog | theme-import | theme-remove | theme-hide | theme-show | keys | monitors | reload | restart-bar | restart-wm [--check] | debug windows | session-dump | handoff-place [FILE|-] | autostart [list|snapshot|revive [--keep]] | bar top|bottom|hide|show|toggle|cycle|status | quit | save | save-session | \
 layout NAME|columns 1|2|toggle | layouts | \
 clear-session | brightness up|down|set N|status | nightlight on|off|toggle|status|temperature K|apply|watch | \
-compositor on|off|toggle|status | session [run] [--quiet] [--no-sleep-lock] [--only PARTS]|status | frugal [status] | \
+compositor on|off|toggle|status | notifications | session [run] [--quiet] [--no-sleep-lock] [--only PARTS]|status | frugal [status] | \
 timing show|set KEY MINUTES | \
 wallpaper list|status|apply [--json]|set PATH|mode VALUE|rotation MINUTES|scale VALUE|follow-theme on|off|style art|signature|toggle | \
          output list|set NAME KEY VALUE|reset NAME | \
@@ -1628,6 +1628,19 @@ fn lock_still_held(ready: Option<Window>, expected: Window) -> bool {
 ///
 /// The native notifier will take this over when it owns the bus; until then
 /// Dunst's own control interface is the honest provider.
+/// `niructl notifications`: open NIRUNOTIFY's notification centre, or close
+/// the open one. It runs on its own; niructl does not wait for it.
+fn notifications_center() -> Result<()> {
+    let notifier = program("nirunotify")
+        .ok_or("the notification centre needs NIRUNOTIFY (nirunotify is not installed)")?;
+    std::process::Command::new(notifier)
+        .arg("--center")
+        .stdin(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot start nirunotify --center: {e}"))?;
+    Ok(())
+}
+
 fn dnd(args: &[String]) -> Result<()> {
     let action = args.first().map(String::as_str).unwrap_or("status");
     if !matches!(action, "on" | "off" | "toggle" | "status") {
@@ -9346,6 +9359,9 @@ fn offline(cmd: &str) -> Result<()> {
     }
     if cmd == "frugal" {
         return session_daemon::frugal_command(&std::env::args().skip(2).collect::<Vec<_>>());
+    }
+    if cmd == "notifications" {
+        return notifications_center();
     }
     if cmd == "compositor" {
         return compositor(&std::env::args().skip(2).collect::<Vec<_>>());
