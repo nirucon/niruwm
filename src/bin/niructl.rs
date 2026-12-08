@@ -43,8 +43,6 @@ mod session_state;
 mod studio;
 #[path = "../subscribe.rs"]
 mod subscribe;
-#[path = "../uevent.rs"]
-mod uevent;
 #[path = "../wallpaper.rs"]
 #[allow(dead_code)] // status resolves assets without applying a wallpaper.
 mod wallpaper;
@@ -3606,10 +3604,10 @@ struct DrmUevents {
 
 impl DrmUevents {
     /// drm (screens) and power_supply (frugal mode) only: where udev runs
-    /// the kernel drops other devices' events (see `uevent.rs`).
+    /// the kernel drops other devices' events (see `nirux_ipc::uevent`).
     fn open() -> Option<Self> {
         use std::os::fd::IntoRawFd;
-        uevent::UeventSocket::open(&["drm", "power_supply"]).map(|socket| Self {
+        nirux_ipc::uevent::UeventSocket::open(&["drm", "power_supply"]).map(|socket| Self {
             fd: socket.into_raw_fd(),
         })
     }
@@ -10042,7 +10040,8 @@ fn power_user_command(args: &[String]) -> Option<i32> {
 fn keymode_status() -> Result<String> {
     let (c, s) = x11rb::connect(None)?;
     let root = c.setup().roots[s].root;
-    let mode = property_string(&c, root, atom_named(&c, "_NIRUWM_MODE")?)?.unwrap_or_default();
+    let mode = property_string(&c, root, atom_named(&c, nirux_ipc::prop::WM_MODE.name)?)?
+        .unwrap_or_default();
     let mode = mode.trim();
     Ok(if mode.is_empty() {
         "default".into()
@@ -10057,7 +10056,7 @@ fn mark_list(json: bool) -> i32 {
     let list = || -> Result<Vec<(String, Window, String, String)>> {
         let (c, s) = x11rb::connect(None)?;
         let root = c.setup().roots[s].root;
-        let mark = atom_named(&c, "_NIRUWM_MARK")?;
+        let mark = atom_named(&c, nirux_ipc::prop::WM_MARK.name)?;
         let net_name = atom_named(&c, "_NET_WM_NAME")?;
         let mut out = Vec::new();
         for w in c.query_tree(root)?.reply()?.children {

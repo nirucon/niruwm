@@ -10,7 +10,7 @@ use super::*;
 use crate::bindings::MarkOp;
 
 /// The window property that holds a window's mark (one UTF-8 character).
-pub(crate) const MARK_PROPERTY: &str = "_NIRUWM_MARK";
+pub(crate) const MARK_PROPERTY: &str = nirux_ipc::prop::WM_MARK.name;
 
 impl Wm {
     /// The mark a window carries from an earlier manager, unless another

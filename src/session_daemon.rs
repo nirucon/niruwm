@@ -295,7 +295,7 @@ fn drain_uevents(u: &DrmUevents) -> (bool, bool) {
         if read == 0 {
             return (drm, power);
         }
-        let message = super::uevent::properties(&buffer[..read as usize]);
+        let message = nirux_ipc::uevent::properties(&buffer[..read as usize]);
         drm |= drm_uevent_is_hotplug(message);
         power |= power_uevent(message);
     }
@@ -529,7 +529,7 @@ impl Power {
 // ── Frugal mode ────────────────────────────────────────────────────────────
 
 /// Root property: "1" while frugal mode is on.
-pub(crate) const FRUGAL_PROPERTY: &str = "_NIRUX_FRUGAL";
+pub(crate) const FRUGAL_PROPERTY: &str = nirux_ipc::prop::FRUGAL.name;
 /// Root property: the compositor command line frugal mode stopped (NUL
 /// separated), so it can be started again on AC. On the root window it ends
 /// with the X server, so a stale value can never leak into a new session.

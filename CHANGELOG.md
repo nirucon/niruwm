@@ -2,6 +2,16 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## Unreleased (b-ipc): 0.41.1
+
+Internal cleanup, no change in behaviour. Needs nirux-ipc 0.3.0.
+
+- The kernel uevent socket of `niructl session` (udev's broadcast with a
+  BPF subsystem filter) now comes from `nirux_ipc::uevent` instead of a
+  copied file.
+- `_NIRUWM_MODE`, `_NIRUWM_MARK` and `_NIRUX_FRUGAL` are taken from the
+  nirux-ipc registry; the names and formats are unchanged.
+
 ## 0.41.0 (2026-12-07)
 
 Bundles NIRUBAR 0.38.0 (idle-friendly, and shows the binding mode); works

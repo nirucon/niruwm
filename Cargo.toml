@@ -1,6 +1,6 @@
 [package]
 name = "niruwm"
-version = "0.41.0"
+version = "0.41.1"
 edition = "2021"
 rust-version = "1.75"
 license = "MIT"
@@ -24,7 +24,7 @@ png = "0.17"
 sha2 = "0.10"
 # Keep the lockfile compatible with the declared Rust 1.75 baseline.
 indexmap = "=2.7.1"
-nirux-ipc = { git = "https://github.com/nirucon/nirux-ipc", tag = "v0.2.0" }
+nirux-ipc = { git = "https://github.com/nirucon/nirux-ipc", tag = "v0.3.0", features = ["uevent"] }
 
 [profile.release]
 lto = true

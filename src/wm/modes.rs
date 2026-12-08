@@ -25,7 +25,7 @@ use crate::bindings::{Action, MarkOp};
 use std::time::{Duration, Instant};
 
 /// Root property with the binding mode in effect, empty for the normal keys.
-pub(crate) const MODE_PROPERTY: &str = "_NIRUWM_MODE";
+pub(crate) const MODE_PROPERTY: &str = nirux_ipc::prop::WM_MODE.name;
 
 /// How long a chord waits for its next key.
 pub(crate) const CHORD_TIMEOUT: Duration = Duration::from_millis(2000);
