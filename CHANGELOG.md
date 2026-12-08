@@ -12,6 +12,10 @@ Internal cleanup and test hygiene, no change in behaviour. Needs nirux-ipc
   copied file.
 - `_NIRUWM_MODE`, `_NIRUWM_MARK` and `_NIRUX_FRUGAL` are taken from the
   nirux-ipc registry; the names and formats are unchanged.
+- Docs: `config.example.toml` and `docs/REFERENCE.md` say that frugal mode
+  leaves the screensaver and the lock screen at their full look unless
+  their own `battery_saver = true` is set (NIRUSCREENSAVER 0.22.1, NIRULOCK
+  0.39.1).
 - Tests: every test that starts helpers (Xvfb, dbus-daemon, dbus-monitor,
   fixtures) runs in a process group of its own (`tests/pgroup.sh`, with
   setsid). When the test ends, fails or is interrupted, whatever is still

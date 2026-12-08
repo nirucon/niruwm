@@ -904,8 +904,10 @@ On battery the session goes easy on it (`[battery] frugal = true`, the
 default; it only applies to a computer with a battery of its own):
 
 - the bar's media title stops scrolling (NIRUBAR 0.37.0 and later);
-- the screensaver shows the still `dark` scene, and the lock screen a still
-  scene (NIRUSCREENSAVER and NIRULOCK, next releases);
+- the screensaver and the lock screen keep their full look; with their own
+  `battery_saver = true` (in `screensaver.toml` or `lock.toml`, or NIRU
+  Settings) the screensaver shows the still `dark` scene (NIRUSCREENSAVER
+  0.22.1) and the lock screen a still scene (NIRULOCK 0.39.1);
 - the compositor (picom) stops.
 
 When AC comes back everything returns, picom with the command line it had.
