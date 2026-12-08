@@ -1289,7 +1289,7 @@ pub fn describe_action(spec: &str) -> (&'static str, String) {
         Action::LauncherFiles => s(apps, "Find files in the home folder"),
         Action::LauncherPanel => s(
             apps,
-            "NIRUPANEL: apps, today, system, updates, media and switches",
+            "NIRUPANEL: search everything, today, system, updates, media and switches",
         ),
         Action::WindowHints => s(apps, "Jump to a visible window by its label"),
         Action::QuickNote => s(
