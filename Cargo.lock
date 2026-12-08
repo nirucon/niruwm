@@ -337,8 +337,8 @@ dependencies = [
 
 [[package]]
 name = "nirux-ipc"
-version = "0.2.0"
-source = "git+https://github.com/nirucon/nirux-ipc?tag=v0.2.0#76cc28a91fd75d1e2ec49e2b7336fc96d7332d21"
+version = "0.3.0"
+source = "git+https://github.com/nirucon/nirux-ipc?tag=v0.3.0#a3c1bb242c8e4a9f23e3e7ad4aa4d4deab89616c"
 dependencies = [
  "libc",
  "x11rb",
