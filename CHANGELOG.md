@@ -2,7 +2,10 @@
 
 Earlier versions are described in their release notes and commit messages.
 
-## Unreleased
+## 0.42.0 (2026-12-08)
+
+Bundles NIRUBAR 0.39.0 (it accepts the new `[notices]` table; older bars
+reject it).
 
 ### Added
 
@@ -17,6 +20,13 @@ Earlier versions are described in their release notes and commit messages.
   `NIRUCTL_NO_NOTICES=1` too. NIRUBAR accepts the new table in the shared
   file.
 - `niructl notifications` opens or closes NIRUNOTIFY's notification centre.
+
+### Changed
+
+- The session starts the Polkit authentication agent with `NO_AT_BRIDGE=1`,
+  so login no longer starts the accessibility bus (`at-spi-bus-launcher`, a
+  third `dbus-daemon` and `at-spi2-registryd`) for a window that is rarely
+  shown. An application that needs the bus still starts it.
 
 ## 0.41.1 (2026-12-08)
 

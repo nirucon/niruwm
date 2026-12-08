@@ -372,7 +372,11 @@ if ! pgrep -u "$(id -u)" -f 'polkit.*authentication-agent' >/dev/null 2>&1; then
     /usr/libexec/polkit-gnome-authentication-agent-1 \
     /usr/bin/lxpolkit; do
     [ -x "$agent" ] || continue
-    "$agent" >/dev/null 2>&1 & POLKIT_PID=$!
+    # Without NO_AT_BRIDGE the GTK agent starts the accessibility bus at
+    # login (at-spi-bus-launcher, a third dbus-daemon and at-spi2-registryd:
+    # about 5 MB and their wakeups) for a window that is rarely shown. An
+    # application that needs the bus still starts it when it opens.
+    NO_AT_BRIDGE=1 "$agent" >/dev/null 2>&1 & POLKIT_PID=$!
     break
   done
   [ -n "$POLKIT_PID" ] || log 'no Polkit authentication agent found; graphical privilege prompts are unavailable'
