@@ -2,6 +2,16 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.43.2 (2026-12-09)
+
+- Mode icons are Font Awesome 4 glyphs (clock, crosshairs, users, desktop,
+  headphones, gamepad): they draw on every NIRUX host, also one with only
+  Font Awesome 4 and no Nerd Font. A test keeps them in that range.
+- `[bar] layout_icon` (`classic` or `per-layout`, read by NIRUBAR 0.41.2) is
+  accepted, so a config that sets it still starts the session.
+- Bundles NIRUBAR 0.41.2: the layout module shows one stable icon and the
+  layout's name again; per-layout glyphs are opt-in.
+
 ## 0.43.1 (2026-12-09)
 
 Bundles NIRUBAR 0.41.1.

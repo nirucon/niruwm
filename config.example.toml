@@ -453,6 +453,7 @@ presenting_hide = ["media", "notifications", "agent", "share", "tailscale", "upd
 # Missing input/provider stays visible even with "muted" visibility.
 microphone_visibility = "always" # "always" or "muted"
 mode_visibility = "always" # "always", or "active": the mode icon only while a mode is on
+layout_icon = "classic" # "classic" (one icon + the name) or "per-layout" (each layout's glyph)
 # Left: information. Right: mute. Scroll: gain (never unmutes).
 # Middle: input selector (nirulauncher --microphone).
 # Workspace labels. Numbered labels are the default.

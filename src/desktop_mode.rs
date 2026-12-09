@@ -43,42 +43,42 @@ pub const MODES: &[ModeInfo] = &[
     ModeInfo {
         name: "normal",
         label: "Normal",
-        icon: "\u{f0335}",
+        icon: "\u{f017}", // fa-clock-o
         description: "No mode: notifications, power and the screen saver as set",
         takes_minutes: false,
     },
     ModeInfo {
         name: "focus",
         label: "Focus",
-        icon: "\u{f04b3}",
+        icon: "\u{f05b}", // fa-crosshairs
         description: "Do Not Disturb, optionally for a time",
         takes_minutes: true,
     },
     ModeInfo {
         name: "meeting",
         label: "Meeting",
-        icon: "\u{f0567}",
+        icon: "\u{f0c0}", // fa-users
         description: "Microphone and camera check, Do Not Disturb, private bar modules hidden, screen kept awake",
         takes_minutes: true,
     },
     ModeInfo {
         name: "present",
         label: "Present",
-        icon: "\u{f0d5d}",
+        icon: "\u{f108}", // fa-desktop
         description: "Presenting: Do Not Disturb, private bar modules hidden, screen kept awake",
         takes_minutes: true,
     },
     ModeInfo {
         name: "studio",
         label: "Studio",
-        icon: "\u{f0388}",
+        icon: "\u{f025}", // fa-headphones
         description: "Studio: no screen saver, lock or popups; compositor off; performance; PipeWire buffer. On by itself while a DAW is open",
         takes_minutes: false,
     },
     ModeInfo {
         name: "game",
         label: "Game",
-        icon: "\u{f0eb5}",
+        icon: "\u{f11b}", // fa-gamepad
         description: "Performance power profile, Do Not Disturb, screen kept awake",
         takes_minutes: true,
     },
@@ -348,14 +348,13 @@ pub fn release_all(now: &Now, owned: &Owned) -> (Vec<Step>, Owned) {
 
 #[cfg(test)]
 mod tests {
-    /// Mode icons must be among the glyphs of the oldest Nerd Fonts NIRUX
-    /// installs (see BASELINE_GLYPHS in layout.rs, which lists these too).
+    /// Mode icons must be Font Awesome 4 glyphs (U+F000..U+F2E0): every
+    /// Nerd Font has them and so does a host with only Font Awesome 4.
     #[test]
-    fn mode_icons_exist_in_the_baseline_nerd_fonts() {
-        const BASELINE: &[u32] = &[0xf0335, 0xf04b3, 0xf0567, 0xf0d5d, 0xf0388, 0xf0eb5];
+    fn mode_icons_are_font_awesome_4_glyphs() {
         for m in super::MODES {
             assert!(
-                m.icon.chars().all(|c| BASELINE.contains(&u32::from(c))),
+                m.icon.chars().all(|c| (0xf000..=0xf2e0).contains(&u32::from(c))),
                 "{}: {:?}",
                 m.name,
                 m.icon

@@ -1150,6 +1150,10 @@ pub struct Bar {
     /// `active` (hidden while the mode is normal). Read by NIRUBAR; an
     /// unknown value is reported and read as `always`.
     pub mode_visibility: String,
+    /// The layout module's icon: `classic` (default) or `per-layout`. Read
+    /// by NIRUBAR; accepted here so the shared file loads.
+    #[allow(dead_code)]
+    pub layout_icon: String,
     /// Workspace labels shown instead of 1..10.
     #[serde(default = "default_tags")]
     #[allow(dead_code)] // read by nirubar; accepted here so the shared file loads
@@ -1361,6 +1365,7 @@ impl Default for Bar {
             workspace_layout: None,
             microphone_visibility: "always".into(),
             mode_visibility: "always".into(),
+            layout_icon: "classic".into(),
             show_date: true,
             show_time: true,
             date_format: "%Y-%m-%d".into(),
