@@ -1336,6 +1336,7 @@ impl Default for Bar {
                 "headset".into(),
                 "brightness".into(),
                 "display".into(),
+                "remote".into(),
                 "tailscale".into(),
                 "network".into(),
                 "wifi".into(),

@@ -2,7 +2,14 @@
 
 Earlier versions are described in their release notes and commit messages.
 
-## Unreleased
+## 0.43.1 (2026-12-09)
+
+Bundles NIRUBAR 0.41.0.
+
+### Added
+
+- **Remote module in the default bar**: `remote` (NIRUREMOTE sessions,
+  NIRUBAR 0.41.0) sits right before `tailscale` in the default module list.
 
 ### Changed
 
