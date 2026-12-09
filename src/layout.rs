@@ -903,9 +903,6 @@ mod tests {
             let info = l.info();
             assert!(ok(info.icon), "{}: {:?}", info.label, info.icon);
         }
-        for m in crate::desktop_mode::MODES {
-            assert!(ok(m.icon), "{}: {:?}", m.name, m.icon);
-        }
     }
 
     use super::*;

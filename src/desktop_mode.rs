@@ -348,6 +348,21 @@ pub fn release_all(now: &Now, owned: &Owned) -> (Vec<Step>, Owned) {
 
 #[cfg(test)]
 mod tests {
+    /// Mode icons must be among the glyphs of the oldest Nerd Fonts NIRUX
+    /// installs (see BASELINE_GLYPHS in layout.rs, which lists these too).
+    #[test]
+    fn mode_icons_exist_in_the_baseline_nerd_fonts() {
+        const BASELINE: &[u32] = &[0xf0335, 0xf04b3, 0xf0567, 0xf0d5d, 0xf0388, 0xf0eb5];
+        for m in super::MODES {
+            assert!(
+                m.icon.chars().all(|c| BASELINE.contains(&u32::from(c))),
+                "{}: {:?}",
+                m.name,
+                m.icon
+            );
+        }
+    }
+
     use super::*;
 
     fn layers(manual: Option<&str>) -> Layers {
