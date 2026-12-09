@@ -74,13 +74,13 @@ use x11rb::{
 
 const USAGE: &str = "Usage: niructl status | tag N | movetotag N | \
 theme NAME | themes | theme-catalog | theme-import | theme-remove | theme-hide | theme-show | keys | monitors | reload | restart-bar | restart-wm [--check] | debug windows | session-dump | handoff-place [FILE|-] | autostart [list|snapshot|revive [--keep]] | bar top|bottom|hide|show|toggle|cycle|status | quit | save | save-session | \
-layout NAME|columns 1|2|toggle | layouts | \
+layout NAME|columns 1|2|toggle | layout set NAME|next|prev | layout ratio set R | layout master set N | layout cfact F | layout scroll width 1/3|1/2|2/3|full|next|prev | layouts [--json] | window focus|close ID | \
 clear-session | brightness up|down|set N|status | nightlight on|off|toggle|status|temperature K|apply|watch | \
 compositor on|off|toggle|status | notifications | session [run] [--quiet] [--no-sleep-lock] [--only PARTS]|status | frugal [status] | \
 timing show|set KEY MINUTES | \
 wallpaper list|status|apply [--json]|set PATH|mode VALUE|rotation MINUTES|scale VALUE|follow-theme on|off|style art|signature|toggle | \
          output list|set NAME KEY VALUE|reset NAME | \
-autostart | recipe list|run NAME | mode focus|presentation|stop|status [MINUTES] | \
+autostart | recipe list|run NAME | mode list [--json]|set NAME [--minutes N]|clear|status [--json] | mode focus|presentation|stop [MINUTES] | \
 display list [--json]|save NAME|save-json NAME|preview NAME [SECONDS]|preview-json [SECONDS]|apply NAME|keep|revert|status [--json]|delete NAME|rename OLD NEW|startup show|set NAME|off|apply|rotate OUTPUT normal|left|right|inverted|auto|automatic on|off|status [--json]|run|doctor [--json]|watch [--once] [--quiet] | \
 action list [--json]|save NAME -- CMD [ARG...]|run NAME|delete NAME|rename OLD NEW|pin NAME|unpin NAME | \
 layout show|save | \
@@ -90,7 +90,7 @@ present on [--pid PID]|off|status | \
 powerprofile status|list|set NAME|next|auto|watch | \
 do ACTION [ARG...]|do goto MONITOR TAG [WINDOW]|do --list [--json] | \
 focus left|right|up|down | swap left|right|up|down | resize left|right|up|down | tag back | \
-mark set|goto|swap [X]|clear [X]|list [--json] | keymode NAME|default|status | subscribe [--json] [EVENT...] | \
+mark set|jump|goto|swap [X]|clear [X]|list [--json] | keymode NAME|default|status | subscribe [--events LIST] | \
 pip toggle|corner | \
 lock [--manual|--silent|--reason NAME] | screensaver | logout | suspend | reboot | shutdown | update-shutdown | update-reboot | dnd on|off|toggle|status | \
 audio status [--json]|outputs|sources [--json]|output ID|next|source ID|next|input ID|next|mute|mic-status [--json]|mic-mute [on|off|toggle]|mic-level up|down|set N|mic-test [SECONDS] [--json] [--keep]|volume up|down | \
