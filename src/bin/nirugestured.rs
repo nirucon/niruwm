@@ -340,7 +340,9 @@ fn stop(running: &mut Option<(Child, ChildStdout)>) {
     }
 }
 
-fn run() -> i32 {
+/// The gesture bridge until it cannot go on; the status for the process.
+/// NIRU-SESSIOND runs it on a thread of its own.
+pub fn run() -> i32 {
     let dir = input_dir();
     let watch = Watch::new(&dir);
     let mut desktop = Desktop { x: None };

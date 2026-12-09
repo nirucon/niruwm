@@ -545,6 +545,7 @@ const INPUT_BATCH: Duration = Duration::from_millis(250);
 /// screensaver and the locker grab the keyboard and pointer), and only input
 /// devices produce them, the XTEST devices included, so `xdotool` and remote
 /// desktop input still count as activity.
+#[derive(Clone)]
 struct InputClock {
     start: Instant,
     /// Milliseconds after `start` of the last input or [`InputClock::touch`].
@@ -555,7 +556,21 @@ struct InputClock {
 impl InputClock {
     /// Start the thread. `None` when the X server has no XInput 2.1 or the
     /// selection fails; the caller then uses the MIT-SCREEN-SAVER idle time.
+    ///
+    /// One clock per process: a restarted idle ladder (NIRU-SESSIOND) gets
+    /// the running one, so input never wakes two threads.
     fn start() -> Option<Self> {
+        static RUNNING: std::sync::Mutex<Option<InputClock>> = std::sync::Mutex::new(None);
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(clock) = running.as_ref().filter(|c| c.alive.load(Ordering::Relaxed)) {
+            return Some(clock.clone());
+        }
+        let clock = Self::spawn()?;
+        *running = Some(clock.clone());
+        Some(clock)
+    }
+
+    fn spawn() -> Option<Self> {
         let (conn, screen_num) = x11rb::connect(None).ok()?;
         let root = conn.setup().roots[screen_num].root;
         conn.extension_information(xinput::X11_EXTENSION_NAME)
@@ -690,8 +705,8 @@ fn main() {
         println!("NIRUIDLE {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    let mut settings = load_settings();
     if arg == "--config" {
+        let settings = load_settings();
         println!(
             "screensaver after {} min\nlock {} min later\ndisplay off {} min after locking\nprograms may pause the ladder: {}\nlegacy lock_timeout_minutes: {} (ignored; never terminate a locker)",
             settings.screen,
@@ -702,12 +717,20 @@ fn main() {
         );
         return;
     }
+    std::process::exit(daemon());
+}
 
+/// The idle ladder until the X server goes away; the status for the process.
+///
+/// NIRU-SESSIOND runs this on a thread of its own (see its `idle` task), so
+/// it returns instead of ending the process.
+pub fn daemon() -> i32 {
+    let mut settings = load_settings();
     let (conn, screen_num) = match x11rb::connect(None) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("niruidle: cannot connect to X11: {e}");
-            std::process::exit(1)
+            return 1;
         }
     };
     let root = conn.setup().roots[screen_num].root;
@@ -718,7 +741,7 @@ fn main() {
         .is_none()
     {
         eprintln!("niruidle: the X server has no MIT-SCREEN-SAVER extension");
-        std::process::exit(1)
+        return 1;
     }
 
     let locker = first_available(&lockers());
@@ -736,7 +759,7 @@ fn main() {
         Ok(atoms) => atoms,
         Err(e) => {
             eprintln!("niruidle: cannot intern the NIRUX atoms: {e}");
-            std::process::exit(1)
+            return 1;
         }
     };
 

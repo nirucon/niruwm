@@ -10,6 +10,9 @@ description = "Minimal NIRU X11 desktop component"
 # nirudbus is the suite's small synchronous D-Bus client; NIRULAUNCHER uses
 # it from this repository by git.
 members = [".", "nirudbus"]
+# The helpers as libraries for NIRU-SESSIOND (one process for the session
+# helpers). Built only by NIRU-SESSIOND, which depends on them by git.
+exclude = ["embed"]
 
 [dependencies]
 nirudbus = { path = "nirudbus", version = "0.1" }

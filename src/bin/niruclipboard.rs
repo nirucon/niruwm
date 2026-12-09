@@ -407,7 +407,9 @@ fn convert(
     }
 }
 
-fn daemon() -> i32 {
+/// The history daemon until the X server goes away; the status for the
+/// process. NIRU-SESSIOND runs it on a thread of its own.
+pub fn daemon() -> i32 {
     let Ok((c, screen)) = x11rb::connect(None) else {
         eprintln!("niruclipboard: cannot open the X display");
         return 1;
