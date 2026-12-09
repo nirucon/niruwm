@@ -354,7 +354,9 @@ mod tests {
     fn mode_icons_are_font_awesome_4_glyphs() {
         for m in super::MODES {
             assert!(
-                m.icon.chars().all(|c| (0xf000..=0xf2e0).contains(&u32::from(c))),
+                m.icon
+                    .chars()
+                    .all(|c| (0xf000..=0xf2e0).contains(&u32::from(c))),
                 "{}: {:?}",
                 m.name,
                 m.icon
