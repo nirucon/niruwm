@@ -655,7 +655,7 @@ impl Layout {
             Layout::Bstack => ("Bottom stack", "Super+Ctrl+B", "\u{f0bd7}"),
             Layout::BstackHoriz => ("Bottom stack, rows", "Super+Ctrl+Shift+B", "\u{f0bd6}"),
             Layout::Monocle => ("Monocle", "Super+M", "\u{f05af}"),
-            Layout::Deck => ("Deck", "Super+Ctrl+D", "\u{f1b7c}"),
+            Layout::Deck => ("Deck", "Super+Ctrl+D", "\u{f0638}"),
             Layout::Centered => ("Centered", "Super+C", "\u{f0bd5}"),
             Layout::CenteredFloat => ("Centered floating", "Super+U", "\u{f1360}"),
             Layout::Grid => ("Grid", "Super+Ctrl+G", "\u{f0570}"),
@@ -880,8 +880,34 @@ impl Layout {
     }
 }
 
+/// Material Design glyphs present in the oldest Nerd Fonts NIRUX installs
+/// (JetBrainsMono Nerd Font on Debian, Symbols Nerd Font Mono on Void, both
+/// checked with `fc-list :charset=`). A layout or mode icon outside this
+/// list may draw as a box on some host: check it on both before adding it.
+#[cfg(test)]
+pub(crate) const BASELINE_GLYPHS: &[u32] = &[
+    0xf0335, 0xf04b3, 0xf0567, 0xf0d5d, 0xf0388, 0xf0eb5, 0xf0bd4, 0xf0bd5, 0xf0bd6,
+    0xf0bd7, 0xf0bd8, 0xf0bd9, 0xf05af, 0xf05b0, 0xf0570, 0xf11d9, 0xf1360, 0xf0fcc,
+    0xf0638,
+];
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn layout_and_mode_icons_exist_in_the_baseline_nerd_fonts() {
+        let ok = |icon: &str| {
+            icon.chars()
+                .all(|c| c.is_ascii() || super::BASELINE_GLYPHS.contains(&u32::from(c)))
+        };
+        for l in super::Layout::all() {
+            let info = l.info();
+            assert!(ok(info.icon), "{}: {:?}", info.label, info.icon);
+        }
+        for m in crate::desktop_mode::MODES {
+            assert!(ok(m.icon), "{}: {:?}", m.name, m.icon);
+        }
+    }
+
     use super::*;
 
     fn area() -> Rect {

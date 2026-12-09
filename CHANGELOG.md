@@ -11,6 +11,13 @@ Bundles NIRUBAR 0.41.0.
 - **Remote module in the default bar**: `remote` (NIRUREMOTE sessions,
   NIRUBAR 0.41.0) sits right before `tailscale` in the default module list.
 
+### Fixed
+
+- **Deck icon drawn as a box**: the deck layout's glyph (U+F1B7C) is newer
+  than the Nerd Fonts on Void and Debian hosts; it is now the cards glyph
+  (U+F0638). A test checks every layout and mode icon against the glyphs
+  of the oldest Nerd Fonts NIRUX installs.
+
 ### Changed
 
 - **NIRUREMOTE private desktops**: `niruwm-session` run by
