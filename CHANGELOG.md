@@ -2,6 +2,11 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.43.3 (2026-12-09)
+
+Bundles NIRUBAR 0.41.3: in the layout list and the mode panel the icons get
+a measured column, so a wide Font Awesome glyph never overlaps its label.
+
 ## 0.43.2 (2026-12-09)
 
 - Mode icons are Font Awesome 4 glyphs (clock, crosshairs, users, desktop,
