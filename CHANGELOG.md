@@ -2,6 +2,18 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## Unreleased
+
+### Changed
+
+- **NIRUREMOTE private desktops**: `niruwm-session` run by
+  `niruremote-desktop` (`NIRUREMOTE_DESKTOP` set) is not counted as a login
+  for the NIRUX rollback, starts no Polkit agent (a second agent failed with
+  "an authentication agent already exists") and no touchpad gestures, skips
+  the startup display profile, the battery limit and `niruio heal`, and runs
+  the session daemon with only the lock before suspend. The physical session
+  keeps the power profile, places and display profiles.
+
 ## 0.43.0 (2026-12-09)
 
 Needs a NIRUBAR that accepts the new layout names in `[monitors] layouts`,

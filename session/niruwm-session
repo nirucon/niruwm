@@ -119,6 +119,22 @@ START_SLEEP_LOCK="${START_SLEEP_LOCK:-1}"
 # them as separate programs, as before.
 START_SESSIOND="${START_SESSIOND:-1}"
 
+# ── NIRUREMOTE private desktop ──────────────────────────────────────────────
+# niruremote-desktop runs this script on a private headless X server (no
+# screen, no input devices, no seat) and sets NIRUREMOTE_DESKTOP. That is not
+# a login: it is not counted for the automatic rollback, it starts no Polkit
+# agent (the physical session owns that role; a second agent fails), no
+# touchpad gestures (the touchpad belongs to the physical session), and the
+# session daemon only locks before suspend. Power profile, places, display
+# profiles, battery limit and sound card repair stay with the physical
+# session, so a remote desktop never changes the host under it.
+REMOTE_DESKTOP=0
+if [ -n "${NIRUREMOTE_DESKTOP:-}" ]; then
+  REMOTE_DESKTOP=1
+  START_GESTURES=0
+  NIRUX_SESSION_GEN=
+fi
+
 # ── Restart in place ────────────────────────────────────────────────────────
 # `niructl restart-wm` makes NIRUWM save its windows and exit with status 75.
 # This script then runs the installed session script again with
@@ -141,7 +157,8 @@ esac
 # When the two logins before this one never reached it, nirux-core first
 # restores the previous program generation, with the configuration from
 # before that update, and this script starts again from the restored one.
-if [ "$CONTINUE" != 1 ] && [ -z "${NIRUX_SESSION_GEN:-}" ] && command -v nirux-core >/dev/null 2>&1; then
+if [ "$CONTINUE" != 1 ] && [ "$REMOTE_DESKTOP" != 1 ] && [ -z "${NIRUX_SESSION_GEN:-}" ] &&
+   command -v nirux-core >/dev/null 2>&1; then
   session_was=$(readlink -f "$SESSION_SCRIPT" 2>/dev/null || :)
   NIRUX_SESSION_GEN=$(nirux-core session begin 2>>"$WM_LOG") || NIRUX_SESSION_GEN=
   export NIRUX_SESSION_GEN
@@ -266,7 +283,7 @@ fi
 # Some laptops load speaker amplifier firmware while the sound service starts,
 # and a card then comes up without its microphone (or output). NIRUIO checks
 # after every login and probes such a card again; it does nothing otherwise.
-if command -v niruio >/dev/null 2>&1; then
+if [ "$REMOTE_DESKTOP" != 1 ] && command -v niruio >/dev/null 2>&1; then
   niruio heal --login >/dev/null 2>&1 &
 fi
 
@@ -400,7 +417,7 @@ trap 'exit 143' TERM HUP
 if [ "$CONTINUE" != 1 ]; then
 # Graphical privilege prompts need a Polkit agent. Do not start a second one
 # when a desktop session already owns the role.
-if ! pgrep -u "$(id -u)" -f 'polkit.*authentication-agent' >/dev/null 2>&1; then
+if [ "$REMOTE_DESKTOP" != 1 ] && ! pgrep -u "$(id -u)" -f 'polkit.*authentication-agent' >/dev/null 2>&1; then
   for agent in \
     /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 \
     /usr/lib/policykit-1-gnome/polkit-gnome-authentication-agent-1 \
@@ -464,7 +481,11 @@ start_nirunotify() {
 }
 # The session daemon (see below); also started after a restart in place.
 start_session_daemon() {
-  if [ "$START_SLEEP_LOCK" = 1 ]; then
+  if [ "$REMOTE_DESKTOP" = 1 ]; then
+    if [ "$START_SLEEP_LOCK" = 1 ]; then
+      niructl session --quiet --only sleep-lock >>"$WM_LOG" 2>&1 & SESSION_PID=$!
+    fi
+  elif [ "$START_SLEEP_LOCK" = 1 ]; then
     niructl session --quiet >>"$WM_LOG" 2>&1 & SESSION_PID=$!
   else
     niructl session --quiet --no-sleep-lock >>"$WM_LOG" 2>&1 & SESSION_PID=$!
@@ -489,9 +510,16 @@ start_sessiond() {
   if [ "${START_GESTURES:-1}" != 1 ] || ! command -v libinput >/dev/null 2>&1; then
     sd_without="$sd_without,gestures"
   fi
+  # A remote desktop without the lock before suspend needs no session task.
+  if [ "$REMOTE_DESKTOP" = 1 ] && [ "$START_SLEEP_LOCK" != 1 ]; then
+    sd_without="$sd_without,session"
+  fi
   set -- run
   [ -z "$sd_without" ] || set -- "$@" --without "${sd_without#,}"
   [ "$START_SLEEP_LOCK" = 1 ] || set -- "$@" --no-sleep-lock
+  if [ "$REMOTE_DESKTOP" = 1 ] && [ "$START_SLEEP_LOCK" = 1 ]; then
+    set -- "$@" --session-parts sleep-lock
+  fi
   # Until it has answered once, an end is not a crash to recover from but a
   # program that cannot run: the supervisor then stops at once.
   SV_STARTING="${XDG_RUNTIME_DIR:-/tmp}/niruwm-sessiond-starting.$$"
@@ -661,7 +689,7 @@ esac
 # ── Battery charge limit ───────────────────────────────────────────────────
 # [battery] charge_limit (80 % by default) on laptops whose firmware supports
 # it; "charge to full once" ends here, at the next login.
-if command -v niructl >/dev/null 2>&1 && ls -d /sys/class/power_supply/BAT* >/dev/null 2>&1; then
+if [ "$REMOTE_DESKTOP" != 1 ] && command -v niructl >/dev/null 2>&1 && ls -d /sys/class/power_supply/BAT* >/dev/null 2>&1; then
   niructl battery apply >/dev/null 2>&1 || log "battery charge limit not applied: $(niructl battery apply 2>&1 | tail -1)"
 fi
 
@@ -689,7 +717,9 @@ sessiond_wanted || start_idle
 # Apply the opt-in display profile before the WM reads monitor geometry.
 # A missing profile or output must leave the connected screens usable; the
 # command restores the previous layout on a failed apply and logs the reason.
-if command -v niructl >/dev/null 2>&1; then
+if [ "$REMOTE_DESKTOP" = 1 ]; then
+  : # The desktop's size follows the viewer; no display profile applies.
+elif command -v niructl >/dev/null 2>&1; then
   niructl display startup apply >>"$WM_LOG" 2>&1 || log 'startup display profile was not applied'
 else
   log 'startup display profile skipped: niructl is not installed'
