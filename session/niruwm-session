@@ -272,10 +272,27 @@ NIRULOCK_TRACE=1
 export NIRULOCK_TRACE
 
 # ── Environment: the NIRU Noir look used by every NIRUWM-adjacent app ───────
-export GTK_THEME="${GTK_THEME:-Adwaita:dark}"
+# NIRUX keeps GTK in step with the NIRU theme (dark or light, and colours) when
+# its theme hook writes apps.env with NIRUX_THEME_APPS_GTK=1. Then GTK_THEME is
+# left unset, so settings.ini and the desktop colour scheme decide and a light
+# theme is not forced dark. Without it the session keeps the dark default.
+NIRUX_THEME_APPS_GTK=0
+if [ -r "$CONFIG_HOME/nirux/theme/apps.env" ]; then
+  NIRUX_THEME_APPS_GTK=$(sed -n 's/^NIRUX_THEME_APPS_GTK=\([01]\)$/\1/p' "$CONFIG_HOME/nirux/theme/apps.env" | head -n1)
+fi
+if [ "${NIRUX_THEME_APPS_GTK:-0}" != 1 ]; then
+  export GTK_THEME="${GTK_THEME:-Adwaita:dark}"
+fi
+unset NIRUX_THEME_APPS_GTK
 [ -f "$HOME/.gtkrc-2.0" ] && export GTK2_RC_FILES="$HOME/.gtkrc-2.0"
-command -v qt5ct >/dev/null 2>&1 && export QT_QPA_PLATFORMTHEME=qt5ct
-command -v qt6ct >/dev/null 2>&1 && export QT_QPA_PLATFORMTHEME=qt6ct
+# One platform theme for Qt 5 and Qt 6: qt6ct's plugin also answers to the
+# name qt5ct, so "qt5ct" reaches both (qt6ct alone would leave Qt 5 programs
+# without their colours). A value the user set before the session is kept.
+if [ -z "${QT_QPA_PLATFORMTHEME:-}" ]; then
+  if command -v qt5ct >/dev/null 2>&1 || command -v qt6ct >/dev/null 2>&1; then
+    export QT_QPA_PLATFORMTHEME=qt5ct
+  fi
+fi
 command -v kvantummanager >/dev/null 2>&1 && export QT_STYLE_OVERRIDE=kvantum
 export XCURSOR_THEME="${XCURSOR_THEME:-Adwaita}"
 export COLORTERM=truecolor
