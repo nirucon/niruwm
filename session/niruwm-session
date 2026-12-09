@@ -335,7 +335,9 @@ cleanup() {
   rm -f "$cue_marker" 2>/dev/null || :
   # Work modes are session-scoped. Clear them before helpers disappear, so a
   # timer from this session cannot change the next login.
-  command -v niructl >/dev/null 2>&1 && niructl mode stop --quiet >/dev/null 2>&1 || :
+  # `mode clear --session-end` (NIRUWM 0.43) puts back what a desktop mode
+  # changed (DND, keep-awake, the power profile) and ends a 0.42 work mode.
+  command -v niructl >/dev/null 2>&1 && niructl mode clear --session-end --quiet >/dev/null 2>&1 || :
   # Studio mode keeps its state on the X root, so it ends with the session
   # anyway; this puts DND and the power profile back while NIRUNOTIFY is
   # still running. The compositor is stopped just below in any case.

@@ -125,7 +125,12 @@ impl Wm {
 
     /// The Scroll columns of `tiled` (windows of screen `mi`).
     pub(crate) fn scroll_groups(&self, mi: usize, tiled: &[Window]) -> Groups {
-        let default = self.scroll_default_width(mi);
+        self.scroll_groups_with(self.scroll_default_width(mi), tiled)
+    }
+
+    /// The Scroll columns of `tiled`, with `default` for a column that has
+    /// no width of its own.
+    pub(crate) fn scroll_groups_with(&self, default: ScrollWidth, tiled: &[Window]) -> Groups {
         let mut groups: Groups = Vec::new();
         let mut last_col = 0;
         for w in tiled {

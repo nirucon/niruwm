@@ -2,6 +2,69 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.43.0 (unreleased)
+
+Needs a NIRUBAR that accepts the new layout names in `[monitors] layouts`,
+the `[scroll]` table and `[bar] mode_visibility` (NIRUX phase 9); an older
+bar rejects a config that uses them.
+
+### Added
+
+- **Five new layouts**: bstack (Super+Ctrl+B), bstack-horizontal
+  (Super+Ctrl+Shift+B), deck (Super+Ctrl+D), grid (Super+Ctrl+G) and
+  gaplessgrid (Super+Ctrl+Shift+G). Thirteen layouts in all, saved per
+  workspace and restored by restart-wm.
+- **cfacts**: a size weight per window in the stack of tile, left, bstack,
+  bstack-horizontal and deck. Super+Shift+L grows it, Super+Shift+H shrinks
+  it (0.25 to 4), Super+Shift+O resets it. Kept through restart-wm.
+- **Scroll columns** (niri style): each column is 1/3, 1/2, 2/3 or full
+  (Super+Ctrl+W next, Super+Ctrl+Shift+W previous, `niructl layout scroll
+  width W`), holds one or more windows (Super+Ctrl+I consume, Super+Ctrl+X
+  expel), and the view glides to the focused column (`[scroll]
+  animation_ms`, default 160; `center = "always"` keeps it in the middle;
+  Super+Ctrl+Shift+C centres once). Super+Alt+Left/Right move between
+  columns, Super+Alt+Up/Down within one; the Shift forms move the window or
+  column. Columns and widths survive restart-wm. The look by default is
+  unchanged: two half-width columns.
+- **Event stream**: `niructl subscribe [--events LIST]` prints a `hello`
+  line with the whole state, then `workspace`, `layout`, `window`, `tabs`,
+  `mark` and `mode` events as line-delimited JSON. It exits 0 when the
+  window manager goes (restart-wm included), so clients start it again. No
+  polling: NIRUWM writes its state to the root property `_NIRUWM_STATE`
+  when it changes, and the stream reads it on PropertyNotify.
+- **Desktop modes**: normal, focus, meeting, present, studio and game in one
+  engine (`niructl mode list [--json]`, `mode set NAME [--minutes N]`,
+  `mode clear`). Automatic studio (a DAW window) comes first, then the
+  chosen mode, then automatic presenting. DND, keep-awake and the power
+  profile are changed only when nobody else holds them and put back when
+  the mode ends, a timer runs out or the session ends. Meeting mode runs
+  NIRUIO's doctor for the microphone and camera when NIRUIO is installed.
+  The choice survives restart-wm.
+- `niructl layouts --json`, `layout set|next|prev`, `layout ratio set R`,
+  `layout master set N`, `layout cfact F`, `window focus|close ID`,
+  `mark jump X`; `niructl do` gained `cfact`, `scroll_width`,
+  `scroll_consume`, `scroll_expel`, `scroll_center`, `master_ratio`,
+  `nmaster`, `focus_window`, `close_window` and `desktop_mode`.
+- Super+Alt+Shift+K removes the focused window's mark. `niructl debug
+  windows` shows each window's mark.
+- The Super+E overview state (`state.json`) describes a Scroll workspace as
+  a strip of all its columns, with `visible: false` for the ones off the
+  screen (they are unmapped, so the overview draws a labelled placeholder).
+- `[bar] mode_visibility = "always" | "active"` for NIRUBAR's mode icon, and
+  "tabs" after "workspaces" in the default bar modules.
+
+### Changed
+
+- `niructl mode focus|presentation [MIN]` and `mode stop` are now forms of
+  `mode set focus|present --minutes MIN` and `mode clear`; `niructl studio`
+  and `niructl present` still work and are seen as the studio and present
+  modes. The session end runs `niructl mode clear --session-end`.
+- `niructl subscribe`: the first line is `hello`; window events carry `id`
+  as hex text (the numeric `window` stays); the binding mode event is now
+  `binding_mode` (the `mode` event is the desktop mode).
+- Tabs: in monocle and deck the focus keys (Super+J/K) go to the next and
+  previous tab.
+
 ## 0.42.2 (2026-12-08)
 
 Bundles NIRUBAR 0.39.2 (the bar sets `WM_CLASS` nirubar/Nirubar).

@@ -6285,8 +6285,9 @@ fn subscribe_streams_desktop_events_and_sleeps_between_them() {
     let e = next(&|v| v["event"] == "window" && v["change"] == "title");
     assert_eq!(e["title"], "Hello, world");
     assert!(niructl(&dir, &["layout", "monocle"]).0);
-    let e = next(&|v| v["event"] == "layout");
-    assert_eq!(e["layout"], "monocle");
+    // A workspace switch reports its layout too: wait for this one.
+    let e = next(&|v| v["event"] == "layout" && v["layout"] == "monocle");
+    assert_eq!(e["workspace"], 2);
     assert!(niructl(&dir, &["keymode", "resize"]).0);
     next(&|v| v["event"] == "binding_mode" && v["mode"] == "resize");
     assert!(niructl(&dir, &["keymode", "default"]).0);
@@ -6769,6 +6770,21 @@ fn scroll_columns_widths_consume_expel_and_every_layout_survive_restart_wm() {
     wait(|| columns() == Some(2));
     assert!(niructl(&dir, &["layout", "scroll", "width", "2/3"]).0);
     wait(|| col(&niru_state(&c, root)).as_deref() == Some("2/3"));
+
+    // The overview state has the whole strip; the column that does not
+    // fit (2/3 + 1/2) is marked for a placeholder.
+    assert!(niructl(&dir, &["do", "overview"]).0);
+    let state_file = run.join("niruwm/overview/state.json");
+    wait(|| state_file.exists());
+    let ov: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
+    let strip = &ov["monitors"][0]["tags"][0]["scroll"];
+    let cols = strip["columns"].as_array().expect("a Scroll strip");
+    assert_eq!(cols.len(), 2, "{strip}");
+    assert!(cols.iter().any(|c| c["visible"] == true && c["preset"] == "2/3"), "{strip}");
+    assert!(cols.iter().any(|c| c["visible"] == false), "{strip}");
+    assert!(cols.iter().all(|c| !c["windows"].as_array().unwrap().is_empty()));
+    assert!(strip["total"].as_i64().unwrap() > strip["view"].as_i64().unwrap());
 
     // A restart in place keeps the columns and the width.
     restart(&mut wm);

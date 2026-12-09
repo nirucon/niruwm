@@ -15,7 +15,7 @@ is its own code and its own design, not a dwm fork or configuration.
 It keeps what makes dwm pleasant: tags instead of virtual desktops, a single
 plain-text configuration, keybindings as the primary interface and a codebase
 small enough to read. It adds what a daily machine needs: per-monitor
-workspaces, eight layouts, scratchpads, session save/restore, display
+workspaces, thirteen layouts, scratchpads, session save/restore, display
 profiles, and the `niructl` and `niruidle` tools that the rest of the suite
 (NIRUBAR, NIRU Launcher, NIRUNOTIFY, NIRULOCK and friends) builds on.
 
@@ -27,9 +27,19 @@ the same commands, the same history file and the same gestures.
 
 ## Features
 
-- Eight layouts: tile, left, monocle, centered, centered-floating, fibonacci,
-  floating and Scroll. Scroll keeps one window per column and shows one or two
-  adjacent columns, sliding horizontally with focus.
+- Thirteen layouts: tile, left, bstack, bstack-horizontal, monocle, deck,
+  centered, centered-floating, grid, gaplessgrid, fibonacci, floating and
+  Scroll. Windows in the stack have a size weight (cfacts: Super+Shift+L,
+  Super+Shift+H, Super+Shift+O). Monocle and deck show their windows as tabs
+  in the bar; Super+J and Super+K go through them.
+- Scroll in the niri style: columns of 1/3, 1/2, 2/3 or the full width
+  (Super+Ctrl+W), several windows per column (Super+Ctrl+I takes one in,
+  Super+Ctrl+X puts it out), and a view that glides to the focused column.
+  The default stays two half-width columns. Columns and widths survive
+  restart-wm.
+- Window marks as in i3: Super+Alt+K then a letter marks the window,
+  Super+Alt+G then the letter jumps to it from any workspace or screen,
+  Super+Alt+Shift+K removes it.
 - Ten workspaces per monitor (`Super+1`…`Super+0`); layout, master ratio and
   master count are stored per workspace and survive a logout.
 - Tiling, floating, fullscreen, sticky windows, gaps, master ratio/count and
@@ -76,8 +86,13 @@ the same commands, the same history file and the same gestures.
   sleep, `nirux resume-check --notify` checks the network, Tailscale, sound
   and screens, also while the screen is locked. Without NIRUX nothing runs.
 - Window rules for floating, centering, workspace, sticky and compositor opacity.
-- Session save/restore, autostart, workspace recipes and focus/presentation
-  modes through `niructl`.
+- Session save/restore, autostart and workspace recipes through `niructl`.
+- Desktop modes: normal, focus, meeting, present, studio and game
+  (`niructl mode set NAME [--minutes N]`). Studio opened by a DAW comes
+  first; Do Not Disturb, keep-awake and the power profile are never fought
+  over and are put back when a mode ends.
+- `niructl subscribe`: the desktop's state and events (workspaces, layouts,
+  windows, tabs, marks, modes) as line-delimited JSON, without polling.
 - Studio mode for recording (`niructl studio`): no screen saver, lock or
   popups, picom off and the performance profile while it is on, everything
   put back as it was afterwards; optionally on while REAPER is open.
@@ -194,6 +209,8 @@ The most important keys (the full list is in
 | `Super+Shift+1…9`, `Super+Shift+0` | Move window to workspace 1…10 |
 | `Super+J` / `Super+K` | Next / previous window |
 | `Super+T` / `Super+M` / `Super+Ctrl+S` | Tile / monocle / Scroll layout |
+| `Super+Ctrl+B` / `Super+Ctrl+D` / `Super+Ctrl+G` | Bstack / deck / grid layout (with Shift: bstack-horizontal, gaplessgrid) |
+| `Super+Ctrl+W` | Scroll: next column width (1/3, 1/2, 2/3, full) |
 | `Super+Shift+Space` | Toggle floating |
 | `Super+Shift+E` | Toggle fullscreen |
 | `Super+Shift+S` | Show / hide the default scratchpad |
@@ -215,7 +232,11 @@ niructl reload                       # reload WM, bar and theme
 niructl keys --json                  # every key in effect, with words (the cheat sheet)
 niructl keys run super+t             # run what a key is bound to
 niructl theme niru-nord              # switch theme
-niructl layout monocle               # this workspace only
+niructl layout set monocle           # this workspace only (niructl layouts lists all)
+niructl layout scroll width 2/3      # the focused Scroll column
+niructl mode set focus --minutes 25  # a desktop mode; mode list, mode clear
+niructl mark jump a                  # go to the window marked a
+niructl subscribe --events workspace,layout   # hello, then one JSON line per change
 niructl scratchpad 2 toggle
 niructl urgent                       # windows that asked for attention; `urgent focus` goes there
 niructl swallow off                  # window swallowing for this session (on|off|toggle|status)
@@ -279,6 +300,7 @@ previous settings in effect.
 | `[autostart]`, `[[recipes]]` | Programs started at login (also the user's `~/.config/autostart` entries), workspace recipes |
 | `[nightlight]`, `[brightness]` | Night light and brightness |
 | `[monitors]` | Per-workspace layouts, master ratios and counts, per-screen profiles |
+| `[scroll]` | Scroll layout: `animation_ms` (`160`, 0 jumps), `center` (`never` or `always`) |
 | `[idle]` | `screensaver_timeout`, `lock_after_screensaver`, `dpms_off_after_lock` (minutes, default 15 each; `lock_after_screensaver = 0` locks at `screensaver_timeout` instead of showing the screensaver first), `lock_on_lid_close`, `honor_app_inhibit` (default `true`: a browser playing a video or holding a call, mpv or VLC can pause the screensaver, lock and display-off; `false` ignores them), `proximity_device` and `proximity_lock_after` (lock when a paired phone has been out of Bluetooth reach for that many seconds, default off and 30; `niructl proximity`) |
 | `[bar]` | NIRUBAR modules and appearance (see the [NIRUBAR docs](https://github.com/nirucon/nirubar)) |
 | `[scratchpad]`, `[[scratchpad.slot]]` | Default scratchpad command and size, `hide_on_focus_loss`, numbered slots |

@@ -50,10 +50,16 @@ niructl focus left|right|up|down   # by direction, across screens (Super+Alt+arr
 niructl swap left|right|up|down    # trade places by direction (Super+Alt+Shift+arrow)
 niructl resize left|right|up|down
 niructl tag back               # the previous workspace (Super+Backspace)
-niructl mark set|goto|swap|clear X # marks (Super+Alt+K, Super+Alt+G)
+niructl mark set|jump|goto|swap|clear X # marks (Super+Alt+K, Super+Alt+G, Super+Alt+Shift+K)
 niructl mark list [--json]
 niructl keymode resize|default # binding modes (Super+Alt+R); keymode alone prints it
-niructl subscribe --json [EVENT...]  # line-delimited JSON events
+niructl subscribe [--events LIST]  # hello, then line-delimited JSON events
+niructl layouts [--json]       # every layout: name, label, key, icon, description
+niructl layout set NAME | next | prev
+niructl layout ratio set 0.6 | master set 2 | cfact 1.5
+niructl layout scroll width 1/3|1/2|2/3|full|next|prev
+niructl window focus|close 0x2a00007
+niructl mode list [--json] | set NAME [--minutes N] | clear | status [--json]
 ```
 
 `niructl do ACTION [ARG...]` runs one NIRUWM action with the names and
@@ -520,6 +526,7 @@ vim and i3.
 ```sh
 niructl mark set a        # the focused window gets mark a (taken from any other)
 niructl mark goto a       # go to it: its screen, its workspace, the focus
+niructl mark jump a       # the same (i3's name)
 niructl mark swap a       # it trades places with the focused window
 niructl mark clear a      # remove mark a; without a letter: the focused window's
 niructl mark list [--json]
@@ -530,7 +537,10 @@ Without a letter, `mark_set`, `mark_goto` and `mark_swap` read it from the
 next key: Super+Alt+K then a letter marks the focused window, Super+Alt+G then
 a letter goes to it. While NIRUWM waits for the letter the bar's layout module
 shows `[mark set]` or `[mark goto]`; Escape, any other key or four seconds end
-the wait. `goto` or `swap` of a mark nobody has fails (`niructl` exits 1).
+the wait. `goto` or `swap` of a mark nobody has fails (`niructl` exits 1). Super+Alt+Shift+K removes the focused
+window's mark. `niructl debug windows` ends each marked window's line with
+`mark X`, and `niructl subscribe` sends a `mark` event for every change.
+Ctrl+Alt+W (jump to a visible window by its label) is unchanged.
 
 The mark is stored on the window in the `_NIRUWM_MARK` property (UTF8_STRING),
 so `niructl restart-wm` and a crash keep every mark. A swap refuses
@@ -609,35 +619,53 @@ releases before 0.41 skip a chord entry with a warning.
 
 ## Event stream: niructl subscribe
 
-`niructl subscribe --json [EVENT...]` writes the desktop's events to
-standard output, one JSON object per line, until it is stopped or the X
-session ends. With event names it writes only those (`niructl subscribe
---json workspace focus`). It starts with the current state, then writes one
-line per change.
+`niructl subscribe [--events LIST]` writes the desktop's events to standard
+output, one JSON object per line. The first line is always `hello`, the
+whole state; after it one line per change. `--events workspace,tabs` writes
+only those (`hello` always comes); event names as plain words work too, and
+the `--json` of NIRUWM 0.41 is accepted and ignored.
 
-It polls nothing: it waits for the X server to report a change of the root
-properties NIRUWM publishes and of the windows' titles. An idle subscriber
-sleeps in one blocking read and the window manager does no extra work.
+The stream ends with exit status 0 when the window manager goes away,
+`niructl restart-wm` included: a client starts it again and gets a fresh
+`hello`. Started while no window manager runs, it waits for one.
 
-| `event` | Other fields |
+It polls nothing. NIRUWM writes its state as JSON to the root property
+`_NIRUWM_STATE` when something changed (one string compare per arrange);
+`subscribe` reads it when the X server reports the change and prints the
+difference. Window titles come from the windows' `_NET_WM_NAME`, followed
+the same way. An idle subscriber sleeps in one blocking read.
+
+```json
+{"event":"hello","version":1,"state":{"monitors":[{"index":0,"name":"DP-1","workspace":3,"layout":"tile","master_ratio":0.55,"master_count":1,"scroll":null,"focused":true,"tabs":[]}],"focused":"0x2a00007","focused_monitor":0,"mode":{...},"windows":[...],"marks":{"a":"0x2a00007"}}}
+```
+
+| `event` | Fields |
 | --- | --- |
-| `workspace` | `monitor` (screen name), `workspace` (from 1 on that screen), `name`, `desktop` (global, from 0), `focused` (the focused screen) |
-| `focus` | `window` (number, or `null`), `class`, `title` |
-| `window` | `change`: `new` (with `window`, `class`, `title`, `monitor`, `workspace`), `close` (`window`) or `title` (`window`, `title`) |
-| `monitor` | `monitors`: list of `name`, `x`, `y`, `width`, `height`, `workspaces` |
-| `layout` | `monitor`, `layout` (`tile`, `monocle`, `scroll 2`, ...) |
-| `mode` | `mode`: `default`, a binding mode, or what NIRUWM waits for (see above) |
-| `lock` | `locked` (true or false) |
-| `studio`, `frugal`, `present` | `on` (true or false) |
+| `hello` | `version` (1), `state`: `monitors`, `focused`, `focused_monitor`, `mode`, `windows`, `marks` |
+| `workspace` | `monitor` (index from 0), `workspace` (from 1), `layout`, `name` (screen), `focused` |
+| `layout` | `monitor`, `workspace`, `layout`, `master_ratio`, `master_count`, `scroll` (`{"column_width":"1/2","columns":3,...}` in Scroll, else `null`) |
+| `window` | `change` (`new`, `close`, `focus`, `title`, `move`, `urgent`, `float`, `fullscreen`), `id` ("0x2a00007"), `window` (the same as a number), `class`, `title`, `monitor`, `workspace`, `mark`, `floating`, `fullscreen`, `urgent` |
+| `tabs` | `monitor`, `workspace`, `layout`, `windows`: `id`, `class`, `title`, `focused`, `visible`; `[]` when the layout is no longer monocle or deck |
+| `mark` | `mark`, `id` (`null` when the mark was removed) |
+| `mode` | `active`, `source` (`manual` or `auto:<reason>`, such as `auto:reaper`), `until` (Unix seconds or `null`), `available`, `layers` (every mode in effect, the active one first) |
+| `focus` | `id`, `window`, `class`, `title` (as before 0.43) |
+| `monitor` | `monitors`: `index`, `name`, `x`, `y`, `width`, `height`, `workspaces` |
+| `binding_mode` | `mode`: `default`, a binding mode, or what NIRUWM waits for (was `mode` before 0.43) |
+| `lock` | `locked` |
+| `studio`, `frugal`, `present` | `on` |
+
+Tabs are the windows a monocle workspace shows one at a time, and in deck
+the stack beside the master (the master is not a tab). `visible` is the one
+on top. Super+J and Super+K (the focus keys) go to the next and the previous
+tab; a bar module can call `niructl window focus ID`.
 
 ```sh
-niructl subscribe --json workspace | while read -r line; do
-  printf '%s\n' "$line" | jq -r '"\(.monitor): \(.workspace)"'
+niructl subscribe --events workspace | while read -r line; do
+  printf '%s\n' "$line" | jq -r 'select(.event=="workspace") | "\(.monitor): \(.workspace)"'
 done
 ```
 
-Window ids are decimal numbers, as `_NET_ACTIVE_WINDOW` holds them. New
-fields may be added; existing ones keep their meaning.
+New fields may be added; existing ones keep their meaning.
 
 ## Layouts per workspace
 
@@ -652,7 +680,10 @@ niructl layout save          # write the current ones to the file
 ```
 
 `Super+T/Y/M/C/U/F` set the focused workspace's layout; `Super+Ctrl+S` selects
-Scroll and `Super+Ctrl+period` / `comma` cycle through all eight. The choice is
+Scroll, `Super+Ctrl+B` bstack, `Super+Ctrl+Shift+B` bstack-horizontal,
+`Super+Ctrl+D` deck, `Super+Ctrl+G` grid, `Super+Ctrl+Shift+G` gaplessgrid,
+`Super+Ctrl+E` fibonacci, and `Super+Ctrl+period` / `comma` cycle through all
+thirteen (`niructl layouts` lists them). The choice is
 written to `[monitors] layouts` at once, so it survives a crash as well as a
 logout, and it comes back after the next login. A screen can override the common
 list in its own `[[monitors.profiles]]` entry with `layouts = [...]`.
@@ -662,15 +693,56 @@ workspace. They are stored beside the layout as `master_ratios` and `nmasters`,
 so changing one workspace never resizes another. The top-level `master_ratio`
 is the default for new workspaces, not a live global override.
 
-Scroll keeps one window per column. Two adjacent columns are visible by default;
-focus reveals the minimum needed viewport, so `A B -> B C -> C D`. A single
-window fills the work area. Use `niructl layout columns 1|2|toggle` to change the
-mode; the layout name is persisted, the column mode is session state and returns
-to two columns after a restart. Off-viewport columns remain managed and appear
-in the window switcher, but are not treated as lost windows by rescue/display
-watch. If the work area is narrower than 480 px, two-column mode uses a
-one-column geometry fallback. Hidden columns stay in the window switcher and
-`_NET_CLIENT_LIST`; activating one reveals its column.
+| Layout | Shape |
+| --- | --- |
+| tile | masters left, the stack right |
+| left | masters right, the stack left |
+| bstack | masters on top, the stack side by side below |
+| bstack-horizontal | masters on top, the stack in rows below |
+| monocle | one window at a time, full size (tabs) |
+| deck | masters left, the stack on top of each other right (tabs) |
+| centered | masters in the middle, the stack on both sides |
+| centeredfloat | masters floating in the middle |
+| grid | equal cells, rows and columns |
+| gaplessgrid | a grid whose last columns take the space of missing cells |
+| fibonacci | a spiral |
+| floating | no tiling |
+| scroll | columns on a strip wider than the screen |
+
+**cfacts.** In tile, left, bstack, bstack-horizontal and deck each window
+in the stack (and among several masters) has a size weight from 0.25 to 4,
+1 by default: Super+Shift+L grows the focused window by 0.25, Super+Shift+H
+shrinks it, Super+Shift+O resets it (`niructl layout cfact 1.5`, `do cfact
++0.25`). Equal weights give exactly the old geometry. The weight is stored on
+the window (`_NIRUWM_TILE`), so restart-wm keeps it.
+
+**Scroll.** Windows sit in columns on a strip; the view shows what fits and
+glides to the focused column (`[scroll] animation_ms`, default 160, 0
+jumps). Each column is 1/3, 1/2, 2/3 or the full width of the screen:
+Super+Ctrl+W takes the next width for the focused column, Super+Ctrl+Shift+W
+the previous one (`niructl layout scroll width 2/3`). A column holds one or
+more windows, one above the other: Super+Ctrl+I takes the first window of
+the next column into the focused one (in the last column, the window joins
+the column on its left), Super+Ctrl+X puts the focused window in a column of
+its own. Super+Alt+Left/Right go from column to column and Super+Alt+Up/Down
+within one; with Shift they move the column (left, right) or the window in
+its column (up, down). Super+Ctrl+Shift+C centres the focused column once;
+`[scroll] center = "always"` keeps it centred.
+
+The default is unchanged: columns of half the width, two on the screen.
+Super+Ctrl+Shift+S (`niructl layout columns 1|2|toggle`) switches the
+default width of the workspace between 1/2 and full and clears the widths
+chosen per column. Columns, their widths and the view are kept by
+restart-wm (`_NIRUWM_TILE` on each window, the offset in the restart
+state). Off-screen columns stay managed, in the window switcher and in
+`_NET_CLIENT_LIST`; activating one brings its column into view.
+
+The Super+E overview draws a Scroll workspace as a strip of all its
+columns. Off-screen columns are unmapped, so the X server keeps no picture
+of them: the overview state (`state.json`, `tags[].scroll.columns[]` with
+`x`, `width`, `preset`, `visible` and `windows`) marks them `visible:
+false`, and the overview shows a labelled placeholder (class and title) for
+each.
 
 One tiled window on a workspace, and every window in monocle, fills the
 work area without gap or border (`smart_gaps = true`, the default). Set
@@ -871,7 +943,7 @@ niructl display preview Desk 15
 niructl powerprofile set balanced
 niructl powerprofile auto
 niructl explain
-niructl mode focus
+niructl mode set focus --minutes 25
 niructl recipe run Development
 ```
 
@@ -897,6 +969,45 @@ mode wins: nothing changes while it is on, and when it turns off it gives the
 profile of the power source at that moment (or, with a profile set by hand,
 the one it found). `niructl powerprofile status` shows `auto`, `auto_target`
 and `hold`.
+
+### Desktop modes
+
+One engine chooses the desktop mode: `normal`, `focus`, `meeting`,
+`present`, `studio` or `game`.
+
+```sh
+niructl mode list [--json]           # name, label, icon, description, active, takes_minutes
+niructl mode set focus --minutes 25  # ends by itself after 25 minutes
+niructl mode set meeting
+niructl mode clear                   # back to normal
+niructl mode status [--json]
+```
+
+| Mode | What it does |
+| --- | --- |
+| focus | Do Not Disturb |
+| meeting | a NIRUIO microphone and camera check (only when NIRUIO is installed), DND, the screen kept awake; NIRUBAR hides private modules |
+| present | `niructl present on`: DND, private bar modules hidden, the screen kept awake |
+| studio | `niructl studio on` (see Studio mode) |
+| game | the performance power profile, DND, the screen kept awake |
+
+Priority: studio turned on by a DAW window comes first (`source`
+`auto:reaper`), then the mode you chose, then presenting started by
+NIRUPRES (`auto:nirupres`). The others stay underneath (`layers` in the
+`mode` event) and are back when the one above ends: close REAPER during a
+meeting and the meeting's DND and keep-awake are there again. Nothing
+fights: the mode changes DND, the session's idle inhibition and the power
+profile only when no other layer holds them, records what it changed in
+`_NIRUWM_MODE_SAVED`, and puts back only that, and only if nobody changed
+it meanwhile. DND that was already on stays on.
+
+The choice lives in the root property `_NIRUWM_DESKTOP_MODE`, so
+restart-wm and a crash keep it; a time limit is a timer in the window
+manager. The session end runs `niructl mode clear --session-end`, which
+puts everything back. `niructl studio on|off` and `niructl present on|off`
+still work and count as choosing (or leaving) those modes; `niructl mode
+focus [MIN]`, `mode presentation [MIN]` and `mode stop` of NIRUWM 0.42 are
+forms of `mode set focus|present --minutes MIN` and `mode clear`.
 
 ### Frugal mode
 

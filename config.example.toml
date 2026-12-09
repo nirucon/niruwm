@@ -293,7 +293,8 @@ workspaces = 10
 # master_ratios = [0.55, 0.65, 0.45]
 # nmasters = [1, 2, 1]
 # Which layout each workspace starts with, in workspace order. Every entry is
-# one of: tile, left, monocle, centered, centeredfloat, floating, fibonacci, scroll.
+# one of: tile, left, bstack, bstack-horizontal, monocle, deck, centered,
+# centeredfloat, grid, gaplessgrid, fibonacci, floating, scroll.
 # Leave it empty (the default) and every workspace is tiled; any workspace
 # you switch once keeps that layout for the rest of the session and is saved
 # here, so it is back after the next login. The list may be shorter than the
@@ -311,6 +312,17 @@ workspaces = 10
 # This screen's layouts, for the workspaces it lists. It wins over the
 # common list above.
 # layouts = ["tile", "centered"]
+
+# ── Scroll layout ───────────────────────────────────────────────────────────
+# Scroll (Super+Ctrl+S) puts windows in columns on a strip wider than the
+# screen. Each column is 1/3, 1/2, 2/3 or the full width (Super+Ctrl+W and
+# Super+Ctrl+Shift+W cycle the focused column; Super+Ctrl+Shift+S switches the
+# default between two half columns and one full one). Super+Ctrl+I takes the
+# next column's window into the focused column, Super+Ctrl+X puts it back in a
+# column of its own. Columns and widths survive restart-wm.
+# [scroll]
+# animation_ms = 160             # the view glides to the focused column; 0 jumps
+# center = "never"               # "always" keeps the focused column in the middle
 
 # ── Screensaver and lock ────────────────────────────────────────────────────
 # The idle ladder is one sequence:

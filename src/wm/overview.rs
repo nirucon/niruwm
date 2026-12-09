@@ -463,6 +463,69 @@ impl Wm {
         String::new()
     }
 
+    /// A Scroll workspace as a strip of all its columns, for the overview:
+    /// each column's place on the strip and whether the thumbnail shows it.
+    /// Columns outside the view are unmapped, so the X server keeps no
+    /// picture of them: the overview draws a labelled placeholder (class and
+    /// title) for each column with `"visible": false`. `null` for other
+    /// layouts.
+    fn overview_scroll(&self, mi: usize, t: u32) -> serde_json::Value {
+        let Some(st) = self.monitors.get(mi).and_then(|m| m.states.get(t as usize)) else {
+            return serde_json::Value::Null;
+        };
+        if st.layout != crate::layout::Layout::Scroll {
+            return serde_json::Value::Null;
+        }
+        let tiled: Vec<Window> = self
+            .clients
+            .iter()
+            .filter(|c| clients::tiles(c, mi, t, &self.withdrawn))
+            .filter(|c| self.scratch_owner(c.win).is_none())
+            .map(|c| c.win)
+            .collect();
+        let groups = self.scroll_groups_with(st.scroll_columns.width(), &tiled);
+        let columns: Vec<crate::layout::ScrollColumn> = groups
+            .iter()
+            .map(|(width, ws)| crate::layout::ScrollColumn {
+                width: *width,
+                weights: vec![1.0; ws.len()],
+            })
+            .collect();
+        let screen = self.monitor_work_area(mi);
+        let strip = crate::layout::scroll_strip(screen, &columns, self.cfg.gap);
+        let offset = st.scroll_offset.clamp(0, strip.max_offset().max(0));
+        let list: Vec<serde_json::Value> = groups
+            .iter()
+            .enumerate()
+            .map(|(i, (width, ws))| {
+                let (x, w) = strip.columns.get(i).copied().unwrap_or((0, 0));
+                serde_json::json!({
+                    "index": i,
+                    "x": x,
+                    "width": w,
+                    "preset": width.name(),
+                    "visible": strip.visible(i, offset),
+                    "windows": ws.iter().map(|w| {
+                        let class = self.clients.iter().find(|c| c.win == *w)
+                            .map(|c| super::state::class_name(&c.class))
+                            .unwrap_or_default();
+                        serde_json::json!({
+                            "id": format!("{w:#x}"),
+                            "class": class,
+                            "title": self.window_title(*w),
+                        })
+                    }).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "view": strip.view,
+            "offset": offset,
+            "total": strip.total(),
+            "columns": list,
+        })
+    }
+
     /// The overview state as `state.json` describes it (version 1).
     pub(crate) fn overview_state(&self, dir: &std::path::Path) -> serde_json::Value {
         let mut monitors = Vec::new();
@@ -514,6 +577,7 @@ impl Wm {
                     "thumbnail": if captured.is_some() { file } else { String::new() },
                     "captured": captured.unwrap_or(0),
                     "windows": windows,
+                    "scroll": self.overview_scroll(mi, t),
                 }));
             }
             monitors.push(serde_json::json!({
