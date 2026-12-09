@@ -228,8 +228,16 @@ Session options live in `~/.config/niruwm/session.conf`, a shell file sourced
 by `niruwm-session`: `KEYBOARD_LAYOUT`, `KEYBOARD_VARIANT`,
 `NOTIFICATION_PROVIDER` (`auto`, `native`, `dunst` or `external`),
 `WELCOME_NOTIFICATION` (`always`, `once` or `off`), `START_DUNST`,
-`START_PICOM`, `START_IDLE` and `START_SLEEP_LOCK` (`1` or `0`). Restart the
-session after changing it.
+`START_PICOM`, `START_IDLE`, `START_SLEEP_LOCK`, `START_GESTURES` and
+`START_SESSIOND` (`1` or `0`). Restart the session after changing it.
+
+When `niru-sessiond` is installed and `START_SESSIOND` is not `0`, the
+session daemon, the idle ladder, the clipboard history and the gesture bridge
+run as its tasks in one process (`niru-sessiond status`). If it is missing or
+does not start, they run as separate programs. If it dies during the session,
+the session starts it again after 1 s, then 2 s. After a third death within
+10 minutes the separate programs take over until logout, and the session log
+says so.
 
 For a TTY login, run `startx "$HOME/.local/bin/niruwm-session"` (or plain
 `startx` when `.xinitrc` selects NIRUWM). The session keeps a valid login-provided

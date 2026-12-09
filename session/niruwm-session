@@ -114,6 +114,10 @@ WELCOME_NOTIFICATION="${WELCOME_NOTIFICATION:-always}"
 START_PICOM="${START_PICOM:-1}"
 START_IDLE="${START_IDLE:-1}"
 START_SLEEP_LOCK="${START_SLEEP_LOCK:-1}"
+# NIRU-SESSIOND runs the session daemon, the idle ladder, the clipboard
+# history and the gesture bridge in one process when it is installed. 0 runs
+# them as separate programs, as before.
+START_SESSIOND="${START_SESSIOND:-1}"
 
 # ── Restart in place ────────────────────────────────────────────────────────
 # `niructl restart-wm` makes NIRUWM save its windows and exit with status 75.
@@ -335,7 +339,7 @@ fi
 fi # end of first-start-only setup
 
 # ── Helper processes, all tracked for clean logout ──────────────────────────
-SESSION_OK_PID=""; STATUS_PID=""; DUNST_PID=""; NOTIFY_PID=""; CLIPBOARD_PID=""; GESTURES_PID=""; STARTUP_SOUND_PID=""; PICOM_PID=""; IDLE_PID=""; LOCK_PID=""; BAT_PID=""; AUTO_PID=""; SLEEP_LOCK_PID=""; NIGHTLIGHT_PID=""; POLKIT_PID=""; AUTOSTART_PID=""; DISPLAY_WATCH_PID=""; PLACE_PID=""; NIRUSHARE_PID=""; NIRULINK_PID=""; NIRUDICTATE_PID=""; POWER_PID=""; SESSION_PID=""; PIPEWIRE_PID=""; WIREPLUMBER_PID=""; PULSE_PID=""
+SESSION_OK_PID=""; STATUS_PID=""; DUNST_PID=""; NOTIFY_PID=""; CLIPBOARD_PID=""; GESTURES_PID=""; STARTUP_SOUND_PID=""; PICOM_PID=""; IDLE_PID=""; LOCK_PID=""; BAT_PID=""; AUTO_PID=""; SLEEP_LOCK_PID=""; NIGHTLIGHT_PID=""; POLKIT_PID=""; AUTOSTART_PID=""; DISPLAY_WATCH_PID=""; PLACE_PID=""; NIRUSHARE_PID=""; NIRULINK_PID=""; NIRUDICTATE_PID=""; POWER_PID=""; SESSION_PID=""; SESSIOND_PID=""; PIPEWIRE_PID=""; WIREPLUMBER_PID=""; PULSE_PID=""
 cleanup() {
   # A deliberate session exit gets the shutdown cue. Logout, shutdown and
   # reboot through niructl play it before asking logind (which signals every
@@ -375,7 +379,7 @@ cleanup() {
       cue_wait=$((cue_wait + 1))
     done
   fi
-  for pid in $SESSION_OK_PID $STATUS_PID $DUNST_PID $NOTIFY_PID $CLIPBOARD_PID $GESTURES_PID $STARTUP_SOUND_PID $PICOM_PID $IDLE_PID $LOCK_PID $BAT_PID $AUTO_PID $SLEEP_LOCK_PID $NIGHTLIGHT_PID $POLKIT_PID $AUTOSTART_PID $DISPLAY_WATCH_PID $PLACE_PID $NIRUSHARE_PID $NIRULINK_PID $NIRUDICTATE_PID $POWER_PID $SESSION_PID $PIPEWIRE_PID $WIREPLUMBER_PID $PULSE_PID; do
+  for pid in $SESSION_OK_PID $STATUS_PID $DUNST_PID $NOTIFY_PID $CLIPBOARD_PID $GESTURES_PID $STARTUP_SOUND_PID $PICOM_PID $IDLE_PID $LOCK_PID $BAT_PID $AUTO_PID $SLEEP_LOCK_PID $NIGHTLIGHT_PID $POLKIT_PID $AUTOSTART_PID $DISPLAY_WATCH_PID $PLACE_PID $NIRUSHARE_PID $NIRULINK_PID $NIRUDICTATE_PID $POWER_PID $SESSION_PID $SESSIOND_PID $PIPEWIRE_PID $WIREPLUMBER_PID $PULSE_PID; do
     [ -n "$pid" ] || continue
     kill "$pid" 2>/dev/null || :
   done
@@ -466,6 +470,148 @@ start_session_daemon() {
     niructl session --quiet --no-sleep-lock >>"$WM_LOG" 2>&1 & SESSION_PID=$!
   fi
 }
+# NIRU-SESSIOND: the four helpers above and below in one process. The tasks
+# follow the same settings as the separate programs: no idle ladder with
+# START_IDLE=0, no gestures without libinput or with START_GESTURES=0, no
+# lock before suspend with START_SLEEP_LOCK=0.
+sessiond_wanted() {
+  [ "$START_SESSIOND" = 1 ] && command -v niru-sessiond >/dev/null 2>&1
+}
+# The supervisor still runs (an ended one stays a zombie until it is reaped).
+sd_running() {
+  kill -0 "$SESSIOND_PID" 2>/dev/null || return 1
+  [ "$(sed -n 's/^State:[[:space:]]*\([A-Z]\).*/\1/p' "/proc/$SESSIOND_PID/status" 2>/dev/null)" != Z ]
+}
+start_sessiond() {
+  sessiond_wanted || return 1
+  sd_without=""
+  [ "$START_IDLE" = 1 ] || sd_without="$sd_without,idle"
+  if [ "${START_GESTURES:-1}" != 1 ] || ! command -v libinput >/dev/null 2>&1; then
+    sd_without="$sd_without,gestures"
+  fi
+  set -- run
+  [ -z "$sd_without" ] || set -- "$@" --without "${sd_without#,}"
+  [ "$START_SLEEP_LOCK" = 1 ] || set -- "$@" --no-sleep-lock
+  # Until it has answered once, an end is not a crash to recover from but a
+  # program that cannot run: the supervisor then stops at once.
+  SV_STARTING="${XDG_RUNTIME_DIR:-/tmp}/niruwm-sessiond-starting.$$"
+  : > "$SV_STARTING"
+  supervise_sessiond "$@" & SESSIOND_PID=$!
+  # It answers on its socket within milliseconds. A program that cannot run
+  # (a broken install, a missing library) has ended by then: the separate
+  # helpers take over.
+  sd_i=0
+  while [ "$sd_i" -lt 40 ]; do
+    if niru-sessiond status >/dev/null 2>&1; then
+      rm -f "$SV_STARTING"
+      return 0
+    fi
+    sd_running || break
+    sleep 0.05
+    sd_i=$((sd_i + 1))
+  done
+  rm -f "$SV_STARTING"
+  # Slow to answer but running: keep it.
+  sd_running && return 0
+  kill "$SESSIOND_PID" 2>/dev/null || :
+  wait "$SESSIOND_PID" 2>/dev/null || :
+  log "niru-sessiond did not start (see the lines above); running the session helpers as separate programs"
+  SESSIOND_PID=""
+  return 1
+}
+# The supervisor of NIRU-SESSIOND, a subshell whose PID is SESSIOND_PID.
+# One process carries four helpers, so a crash (an abort, SIGSEGV) takes them
+# all at once: it is started again after 1, then 2 s. After a third death
+# within 10 minutes the separate programs take over for the rest of the
+# session. TERM (logout, a restart in place that replaces it) stops the
+# process and whatever runs in its place. It sleeps in `wait`: no polling.
+supervise_stop() {
+  for sv_pid in $sv_child $CLIPBOARD_PID $GESTURES_PID $IDLE_PID $LOCK_PID $SESSION_PID; do
+    kill "$sv_pid" 2>/dev/null || :
+  done
+  wait 2>/dev/null
+  exit 0
+}
+supervise_sessiond() {
+  sv_child=""
+  sv_deaths=""
+  # Only what this supervisor itself starts.
+  CLIPBOARD_PID=""; GESTURES_PID=""; IDLE_PID=""; LOCK_PID=""; SESSION_PID=""
+  trap 'supervise_stop' TERM INT HUP
+  while :; do
+    niru-sessiond "$@" >>"$WM_LOG" 2>&1 & sv_child=$!
+    sv_status=0
+    wait "$sv_child" || sv_status=$?
+    sv_child=""
+    # A clean end (the session is ending) is not a crash, and neither is a
+    # stop on purpose (TERM, INT, HUP from someone else): a restart in place
+    # starts a missing one again.
+    case $sv_status in
+      0) exit 0 ;;
+      129|130|143)
+        log "niru-sessiond was stopped (status $sv_status); not starting it again"
+        exit 0 ;;
+    esac
+    # It never answered: it cannot run here (start_sessiond falls back).
+    [ ! -e "${SV_STARTING:-/nonexistent}" ] || exit "$sv_status"
+    sv_now=$(date +%s)
+    sv_kept=""
+    for sv_t in $sv_deaths; do
+      [ $((sv_now - sv_t)) -lt 600 ] && sv_kept="$sv_kept $sv_t"
+    done
+    sv_deaths="$sv_kept $sv_now"
+    sv_count=$(printf '%s\n' $sv_deaths | grep -c .)
+    if [ "$sv_count" -ge 3 ]; then
+      log "niru-sessiond died $sv_count times in 10 minutes (last status $sv_status); running the session helpers as separate programs for the rest of the session"
+      start_separate_helpers
+      # Stay their parent, so logout still stops them through this PID.
+      wait
+      exit 0
+    fi
+    sv_delay=$((1 << (sv_count - 1)))
+    log "niru-sessiond ended with status $sv_status; starting it again in $sv_delay s"
+    sleep "$sv_delay" & wait $!
+  done
+}
+# The separate programs: also the fallback when NIRU-SESSIOND fails to start.
+start_clipboard() {
+  command -v niruclipboard >/dev/null 2>&1 || return 0
+  niruclipboard daemon >>"$WM_LOG" 2>&1 & CLIPBOARD_PID=$!
+}
+# Gestures are opt-in at the OS level: libinput must be installed and the user
+# must be allowed to read input devices. The bridge exits harmlessly otherwise.
+start_gestures() {
+  if [ "${START_GESTURES:-1}" = 1 ] && command -v nirugestured >/dev/null 2>&1 &&
+     command -v libinput >/dev/null 2>&1; then
+    nirugestured daemon >>"$WM_LOG" 2>&1 & GESTURES_PID=$!
+  fi
+}
+start_idle() {
+  NIRUIDLE_BIN=""
+  for candidate in "$SELF_DIR/niruidle" "$HOME/.local/bin/niruidle"; do
+    [ -x "$candidate" ] && { NIRUIDLE_BIN="$candidate"; break; }
+  done
+  if [ "$START_IDLE" = 1 ] && [ -n "$NIRUIDLE_BIN" ]; then
+    "$NIRUIDLE_BIN" >>"$WM_LOG" 2>&1 & IDLE_PID=$!
+  elif [ "$START_IDLE" = 1 ]; then
+    # Fallback for an install without niruidle: lock on a plain timeout so the
+    # screen is never left unlocked forever.
+    if command -v xss-lock >/dev/null 2>&1; then
+      LOCKER=slock
+      xss-lock --transfer-sleep-lock -- "$LOCKER" >/dev/null 2>&1 & LOCK_PID=$!
+    fi
+  fi
+}
+start_separate_helpers() {
+  start_clipboard
+  start_gestures
+  start_idle
+  if command -v niructl >/dev/null 2>&1; then
+    start_session_daemon
+  else
+    log 'session daemon unavailable: niructl is not installed (no display watch, night light or lock before suspend)'
+  fi
+}
 # One value of a [section] in config.toml (no quotes), or nothing.
 config_value() {
   awk -F= -v section="$1" -v key="$2" '
@@ -479,15 +625,11 @@ config_value() {
 if [ "$CONTINUE" != 1 ]; then
 # Clipboard history is a small foreground daemon that owns no policy beyond
 # the bounded local file in ~/.local/state/niru. It is optional and silent.
-if command -v niruclipboard >/dev/null 2>&1; then
-  niruclipboard daemon >>"$WM_LOG" 2>&1 & CLIPBOARD_PID=$!
-fi
-
-# Gestures are opt-in at the OS level: libinput must be installed and the user
-# must be allowed to read input devices. The bridge exits harmlessly otherwise.
-if [ "${START_GESTURES:-1}" = 1 ] && command -v nirugestured >/dev/null 2>&1 &&
-   command -v libinput >/dev/null 2>&1; then
-  nirugestured daemon >>"$WM_LOG" 2>&1 & GESTURES_PID=$!
+# With NIRU-SESSIOND it and the gesture bridge start with the session daemon
+# below, as its tasks.
+if ! sessiond_wanted; then
+  start_clipboard
+  start_gestures
 fi
 
 case "$NOTIFICATION_PROVIDER" in
@@ -531,10 +673,6 @@ fi
 #
 # xidlehook is not required and, when both were running, two ladders competed:
 # the second one locked the screen again the moment the first one unlocked it.
-NIRUIDLE_BIN=""
-for candidate in "$SELF_DIR/niruidle" "$HOME/.local/bin/niruidle"; do
-  [ -x "$candidate" ] && { NIRUIDLE_BIN="$candidate"; break; }
-done
 # A killed session (rather than a normal logout) can leave its idle daemon
 # reparented to init. Two ladders then compete: the stale one sees the same X
 # idle time and can lock the screen again right after an unlock. Stop only the
@@ -546,16 +684,7 @@ for pid in $(pgrep -u "$(id -u)" -x niruidle 2>/dev/null); do
   log "stopping stale niruidle $pid from an earlier session"
   kill "$pid" 2>/dev/null || :
 done
-if [ "$START_IDLE" = 1 ] && [ -n "$NIRUIDLE_BIN" ]; then
-  "$NIRUIDLE_BIN" >>"$WM_LOG" 2>&1 & IDLE_PID=$!
-elif [ "$START_IDLE" = 1 ]; then
-  # Fallback for an install without niruidle: lock on a plain timeout so the
-  # screen is never left unlocked forever.
-  if command -v xss-lock >/dev/null 2>&1; then
-    LOCKER=slock
-    xss-lock --transfer-sleep-lock -- "$LOCKER" >/dev/null 2>&1 & LOCK_PID=$!
-  fi
-fi
+sessiond_wanted || start_idle
 
 # Apply the opt-in display profile before the WM reads monitor geometry.
 # A missing profile or output must leave the connected screens usable; the
@@ -576,7 +705,14 @@ fi
 # loudly when the lock fails). It sleeps until an event comes. It owns a
 # per-DISPLAY PID file, so a second one exits at once; start it in the
 # background so the WM is never delayed.
-if command -v niructl >/dev/null 2>&1; then
+#
+# With NIRU-SESSIOND (0.15.0) the session daemon, the idle ladder, the
+# clipboard history and the gesture bridge are its tasks, in one process
+# (`niru-sessiond status`). When it is not installed, is turned off
+# (START_SESSIOND=0) or does not start, they run as separate programs.
+if sessiond_wanted; then
+  start_sessiond || start_separate_helpers
+elif command -v niructl >/dev/null 2>&1; then
   start_session_daemon
 else
   log 'session daemon unavailable: niructl is not installed (no display watch, night light or lock before suspend)'
@@ -670,11 +806,11 @@ fi # end of first-start-only helpers
 # ── Helpers across a restart in place ───────────────────────────────────────
 # Every PID this script tracks, so logout still stops what an earlier copy of
 # the script started.
-TRACKED="SESSION_OK_PID STATUS_PID DUNST_PID NOTIFY_PID CLIPBOARD_PID GESTURES_PID STARTUP_SOUND_PID PICOM_PID IDLE_PID LOCK_PID BAT_PID AUTO_PID SLEEP_LOCK_PID NIGHTLIGHT_PID POLKIT_PID AUTOSTART_PID DISPLAY_WATCH_PID PLACE_PID NIRUSHARE_PID NIRULINK_PID NIRUDICTATE_PID POWER_PID SESSION_PID PIPEWIRE_PID WIREPLUMBER_PID PULSE_PID"
+TRACKED="SESSION_OK_PID STATUS_PID DUNST_PID NOTIFY_PID CLIPBOARD_PID GESTURES_PID STARTUP_SOUND_PID PICOM_PID IDLE_PID LOCK_PID BAT_PID AUTO_PID SLEEP_LOCK_PID NIGHTLIGHT_PID POLKIT_PID AUTOSTART_PID DISPLAY_WATCH_PID PLACE_PID NIRUSHARE_PID NIRULINK_PID NIRUDICTATE_PID POWER_PID SESSION_PID SESSIOND_PID PIPEWIRE_PID WIREPLUMBER_PID PULSE_PID"
 # The helpers that come from the NIRUX generation and are replaced when their
 # program changed: PID variable and program name. nirulock is never in this
 # list: a lock screen is not touched by a restart.
-REPLACEABLE="NOTIFY_PID:nirunotify CLIPBOARD_PID:niruclipboard GESTURES_PID:nirugestured IDLE_PID:niruidle SESSION_PID:niructl NIRUSHARE_PID:nirushare NIRULINK_PID:nirulink"
+REPLACEABLE="NOTIFY_PID:nirunotify CLIPBOARD_PID:niruclipboard GESTURES_PID:nirugestured IDLE_PID:niruidle SESSION_PID:niructl SESSIOND_PID:niru-sessiond NIRUSHARE_PID:nirushare NIRULINK_PID:nirulink"
 # A checksum of the program a helper was started from, so a changed program
 # is found even when it was replaced at the same path.
 program_sum() {
@@ -758,6 +894,22 @@ ensure_helper() {
   log "restart: started the missing helper: niructl $eh_args"
 }
 ensure_helpers() {
+  # NIRU-SESSIOND hosts the session daemon: when this session runs it, it is
+  # started again if it stopped (or the separate helpers, if it cannot be).
+  if [ -n "${SESSIOND_PID:-}" ] || { [ -z "${SESSION_PID:-}" ] && sessiond_wanted && [ -z "$(display_niructl_pids session)" ]; }; then
+    alive "${SESSIOND_PID:-}" && return 0
+    [ -z "$(display_pids niru-sessiond)" ] || return 0
+    SESSIOND_PID=""
+    if start_sessiond; then
+      eval "SUM_SESSIOND_PID=\$(program_sum niru-sessiond)"
+      log "restart: started the missing helper: niru-sessiond"
+      return 0
+    fi
+    start_separate_helpers
+    record_sums
+    log "restart: niru-sessiond did not start; started the separate helpers"
+    return 0
+  fi
   command -v niructl >/dev/null 2>&1 && ensure_helper SESSION_PID "session"
   return 0
 }
@@ -812,6 +964,7 @@ start_helper() {
     GESTURES_PID) nirugestured daemon >>"$WM_LOG" 2>&1 & GESTURES_PID=$! ;;
     IDLE_PID) niruidle >>"$WM_LOG" 2>&1 & IDLE_PID=$! ;;
     SESSION_PID) start_session_daemon ;;
+    SESSIOND_PID) start_sessiond || start_separate_helpers ;;
     NIRUSHARE_PID) nirushare serve >>"$LOG_DIR/nirushare.log" 2>&1 & NIRUSHARE_PID=$! ;;
     NIRULINK_PID) nirulink serve >>"$WM_LOG" 2>&1 & NIRULINK_PID=$! ;;
   esac
@@ -837,8 +990,9 @@ refresh_helpers() {
       rh_mute=1
     fi
     [ "$rh_old" != "$rh_new" ] || [ "$rh_mute" = 1 ] || continue
-    if [ "$rh_var" = IDLE_PID ] && { on_this_display nirulock || on_this_display niruscreensaver; }; then
-      log "restart: niruidle keeps running while the screen is locked or the screensaver is up"
+    if { [ "$rh_var" = IDLE_PID ] || [ "$rh_var" = SESSIOND_PID ]; } &&
+       { on_this_display nirulock || on_this_display niruscreensaver; }; then
+      log "restart: $rh_name keeps running while the screen is locked or the screensaver is up"
       continue
     fi
     stop_helper "$rh_pid"

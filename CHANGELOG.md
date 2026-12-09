@@ -52,6 +52,17 @@ bar rejects a config that uses them.
   screen (they are unmapped, so the overview draws a labelled placeholder).
 - `[bar] mode_visibility = "always" | "active"` for NIRUBAR's mode icon, and
   "tabs" after "workspaces" in the default bar modules.
+- **NIRU-SESSIOND**: when `niru-sessiond` is installed (and `START_SESSIOND`
+  is not 0), the session runs the session daemon, the idle ladder, the
+  clipboard history and the gesture bridge as its tasks in one process.
+  `START_IDLE`, `START_GESTURES` and `START_SLEEP_LOCK` still apply. It falls
+  back to the separate programs when it is missing or does not start. A
+  crash during the session (abort, SIGSEGV) starts it again after 1 s, then
+  2 s; after a third death within 10 minutes the separate programs take
+  over for the rest of the session (logged). restart-wm replaces it only
+  when its program changed and the screen is not locked.
+- `embed/`: the helpers as library packages for NIRU-SESSIOND (not built
+  here).
 
 ### Changed
 
@@ -64,6 +75,10 @@ bar rejects a config that uses them.
   `binding_mode` (the `mode` event is the desktop mode).
 - Tabs: in monocle and deck the focus keys (Super+J/K) go to the next and
   previous tab.
+- GTK_THEME is no longer exported when NIRUX manages the GTK theme
+  (`NIRUX_THEME_APPS_GTK=1` in `~/.config/nirux/theme/apps.env`), and
+  `QT_QPA_PLATFORMTHEME=qt5ct` is set when qt5ct or qt6ct is installed (a
+  value set before the session is kept).
 
 ## 0.42.2 (2026-12-08)
 
