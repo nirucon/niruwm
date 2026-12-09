@@ -3481,10 +3481,13 @@ fn is_watcher_cmdline(raw: &[u8]) -> bool {
     let Some(program) = args.next() else {
         return false;
     };
-    let named = Path::new(std::ffi::OsStr::from_bytes(program))
-        .file_name()
-        .is_some_and(|n| n == "niructl");
-    named && args.any(|a| a == b"watch" || a == b"session")
+    let name = Path::new(std::ffi::OsStr::from_bytes(program)).file_name();
+    // NIRU-SESSIOND runs the session daemon on a thread and holds its PID
+    // files under its own process number.
+    if name.is_some_and(|n| n == "niru-sessiond") {
+        return true;
+    }
+    name.is_some_and(|n| n == "niructl") && args.any(|a| a == b"watch" || a == b"session")
 }
 
 impl WatchPidFile {
@@ -11614,9 +11617,19 @@ fn place_set_dnd(on: bool) {
     let _ = dnd(&[action.to_string()]);
 }
 
+/// This program as a path to run again: the running `niructl`, or the
+/// installed one when the session daemon runs inside NIRU-SESSIOND.
+fn niructl_exe() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .filter(|p| p.file_name().is_some_and(|n| n == "niructl"))
+        .or_else(|| program("niructl").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("niructl"))
+}
+
 /// Run `niructl ARGS…` (this program), for actions that already exist.
 fn place_self(args: &[&str]) -> bool {
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("niructl"));
+    let exe = niructl_exe();
     std::process::Command::new(exe)
         .args(args)
         .stdin(Stdio::null())
@@ -12043,6 +12056,20 @@ fn place_command(args: &[String]) -> Result<()> {
     }
 }
 
+/// `niructl session [run] [--quiet] [--no-sleep-lock] [--only PARTS]` for
+/// NIRU-SESSIOND, which runs the session daemon on a thread of its own
+/// through the `niruwm-embed-ctl` library. Returns the exit status.
+#[allow(dead_code)] // only the embedding library calls it
+pub fn embedded_session(args: &[String]) -> i32 {
+    match session_daemon::command(args) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("niructl session: {e}");
+            1
+        }
+    }
+}
+
 fn main() {
     // `niructl keys | head` ends quietly instead of panicking.
     stdout::exit_on_broken_pipe();
@@ -12346,6 +12373,7 @@ DisplayPort-6 connected (normal left inverted right x axis y axis)
             b"/home/u/.local/bin/niructl\0place\0watch\0"
         ));
         assert!(!is_watcher_cmdline(b"nirunotify\0"));
+        assert!(is_watcher_cmdline(b"/usr/bin/niru-sessiond\0run\0"));
         assert!(!is_watcher_cmdline(b"niructl\0status\0"));
         assert!(!is_watcher_cmdline(b""));
         // This test process is alive but is not a watcher.

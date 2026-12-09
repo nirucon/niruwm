@@ -166,8 +166,23 @@ pub type Handle = Arc<Mutex<Shared>>;
 
 /// Start the service on its own thread. Returns at once; problems are
 /// logged, and without a session bus nothing else happens.
+///
+/// One service per process: a second call (a restarted idle ladder inside
+/// NIRU-SESSIOND, or `honor_app_inhibit` turned off and on again) gets the
+/// running one, which still owns the bus name, instead of a second thread
+/// that would find the name taken.
 pub fn start() -> Handle {
-    let shared: Handle = Arc::default();
+    static RUNNING: std::sync::OnceLock<Handle> = std::sync::OnceLock::new();
+    let mut fresh = false;
+    let shared = RUNNING
+        .get_or_init(|| {
+            fresh = true;
+            Arc::default()
+        })
+        .clone();
+    if !fresh {
+        return shared;
+    }
     let thread_shared = Arc::clone(&shared);
     let started = std::thread::Builder::new()
         .name("screensaver-bus".into())
