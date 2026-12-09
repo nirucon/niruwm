@@ -4,7 +4,7 @@ Earlier versions are described in their release notes and commit messages.
 
 ## 0.43.1 (2026-12-09)
 
-Bundles NIRUBAR 0.41.0.
+Bundles NIRUBAR 0.41.1.
 
 ### Added
 
