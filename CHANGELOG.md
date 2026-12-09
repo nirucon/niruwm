@@ -2,7 +2,7 @@
 
 Earlier versions are described in their release notes and commit messages.
 
-## 0.43.0 (unreleased)
+## 0.43.0 (2026-12-09)
 
 Needs a NIRUBAR that accepts the new layout names in `[monitors] layouts`,
 the `[scroll]` table and `[bar] mode_visibility` (NIRUX phase 9); an older
