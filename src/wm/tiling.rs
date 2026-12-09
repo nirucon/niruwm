@@ -133,10 +133,7 @@ impl Wm {
             let col = c.map(|c| c.scroll_col).unwrap_or(0);
             match groups.last_mut() {
                 Some(last) if col != 0 && col == last_col => last.1.push(*w),
-                _ => groups.push((
-                    c.and_then(|c| c.scroll_width).unwrap_or(default),
-                    vec![*w],
-                )),
+                _ => groups.push((c.and_then(|c| c.scroll_width).unwrap_or(default), vec![*w])),
             }
             last_col = col;
         }
@@ -269,11 +266,19 @@ impl Wm {
 
     /// The first window of the next column joins the focused column.
     pub(crate) fn scroll_consume(&mut self) -> Result<()> {
-        let Some((mi, _, mut groups, i)) = self.focused_column() else {
+        let Some((mi, w, mut groups, i)) = self.focused_column() else {
             self.do_problem = Some("the focused window is not in a Scroll column".into());
             return Ok(());
         };
         if i + 1 >= groups.len() {
+            // The last column has nothing to its right: a window alone in
+            // it joins the column on its left instead (niri's consume-or-
+            // expel left), so the key always does something visible.
+            if i > 0 && groups[i].1.len() == 1 {
+                groups.remove(i);
+                groups[i - 1].1.push(w);
+                self.write_scroll_groups(mi, groups);
+            }
             return Ok(());
         }
         let w = groups[i + 1].1.remove(0);
@@ -325,7 +330,12 @@ impl Wm {
     /// Scroll: the window in the column left or right of the focused one
     /// (`step` -1 or 1), or within the column (`vertical`). `None` at the
     /// end of the strip or the column.
-    pub(crate) fn scroll_neighbour(&self, w: Window, step: isize, vertical: bool) -> Option<Window> {
+    pub(crate) fn scroll_neighbour(
+        &self,
+        w: Window,
+        step: isize,
+        vertical: bool,
+    ) -> Option<Window> {
         let mi = self.focused_monitor;
         let groups = self.scroll_groups(mi, &self.tiled_on(mi));
         let i = groups.iter().position(|(_, ws)| ws.contains(&w))?;

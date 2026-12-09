@@ -717,19 +717,7 @@ impl Wm {
                     None
                 }
                 3 => Some(Action::SetLayout(
-                    [
-                        LayoutId::Tile,
-                        LayoutId::Monocle,
-                        LayoutId::Left,
-                        LayoutId::Centered,
-                        LayoutId::Fibonacci,
-                        LayoutId::Floating,
-                        LayoutId::CenteredFloat,
-                        LayoutId::Scroll,
-                    ]
-                    .get(d[1] as usize)
-                    .copied()
-                    .unwrap_or(LayoutId::Tile),
+                    LayoutId::from_code(d[1]).unwrap_or(LayoutId::Tile),
                 )),
                 11 => {
                     if d[1] == 0 {

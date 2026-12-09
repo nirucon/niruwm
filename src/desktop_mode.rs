@@ -455,10 +455,7 @@ mod tests {
         assert!(steps.contains(&Step::Power("performance".into())));
         assert!(steps.contains(&Step::Dnd(true)));
         assert!(steps.contains(&Step::IdleSet));
-        assert_eq!(
-            owned.power,
-            Some(("balanced".into(), "performance".into()))
-        );
+        assert_eq!(owned.power, Some(("balanced".into(), "performance".into())));
         let mut perf = now();
         perf.power = Some(("performance".into(), true));
         perf.dnd = Some(true);

@@ -3,6 +3,7 @@ mod stdout;
 mod bindings;
 #[allow(dead_code)] // the catalogue is consumed by other binaries
 mod config;
+#[allow(dead_code)] // the effects are applied by niructl
 mod desktop_mode;
 mod doctor;
 mod keyboard;

@@ -17,6 +17,11 @@ pub(crate) struct DeskModes {
     /// Studio and presenting as the root properties last said.
     pub(crate) studio_on: bool,
     pub(crate) studio_auto: bool,
+    /// Studio has its record (`_NIRUWM_STUDIO_SAVED`); `studio off`
+    /// removes it before it switches off.
+    pub(crate) studio_saved: bool,
+    /// The DAW that turned studio on, for `auto:<reason>`.
+    pub(crate) studio_reason: String,
     pub(crate) presenting: bool,
     pub(crate) present_auto: bool,
     /// What the manager itself asked studio and presenting to become, so
@@ -51,11 +56,21 @@ impl Wm {
         let studio = self
             .root_text(nirux_ipc::prop::STUDIO.name)
             .is_some_and(|v| v.trim() == "on");
+        let saved = self
+            .root_text(nirux_ipc::prop::STUDIO_SAVED.name)
+            .filter(|t| !t.trim().is_empty());
         let auto = studio
-            && self
-                .root_text(nirux_ipc::prop::STUDIO_SAVED.name)
+            && saved
+                .as_deref()
                 .is_some_and(|t| t.lines().any(|l| l.trim() == "auto=1"));
-        let presenting = crate::present::parse_property(&self.values(self.root, crate::present::PROPERTY));
+        self.desk.studio_saved = saved.is_some();
+        if auto {
+            if let Some(reason) = self.daw_reason() {
+                self.desk.studio_reason = reason;
+            }
+        }
+        let presenting =
+            crate::present::parse_property(&self.values(self.root, crate::present::PROPERTY));
         let present_auto = presenting
             && crate::present::read(&std::env::var("DISPLAY").unwrap_or_default())
                 .is_some_and(|s| s.pid.is_some());
@@ -67,10 +82,7 @@ impl Wm {
 
     /// At start: the choice a manager before this one left on the root.
     pub(crate) fn desk_init(&mut self) {
-        self.desk.manual = self
-            .root_text(dm::STATE)
-            .as_deref()
-            .and_then(Manual::parse);
+        self.desk.manual = self.root_text(dm::STATE).as_deref().and_then(Manual::parse);
         // A choice whose time ran out while no manager was running.
         if self
             .desk
@@ -89,18 +101,23 @@ impl Wm {
         }
     }
 
-    pub(crate) fn desk_layers(&self) -> Layers {
-        let reason = self
-            .studio_daws
+    /// The open DAW, by its class: `reaper`.
+    fn daw_reason(&self) -> Option<String> {
+        self.studio_daws
             .iter()
             .find_map(|w| self.clients.iter().find(|c| c.win == *w))
-            .map(|c| {
+            .and_then(|c| {
                 c.class
                     .split('\0')
                     .find(|p| !p.is_empty())
-                    .unwrap_or("daw")
-                    .to_ascii_lowercase()
+                    .map(str::to_ascii_lowercase)
             })
+    }
+
+    pub(crate) fn desk_layers(&self) -> Layers {
+        let reason = self
+            .daw_reason()
+            .or_else(|| Some(self.desk.studio_reason.clone()).filter(|r| !r.is_empty()))
             .unwrap_or_else(|| "daw".into());
         Layers {
             manual: self.desk.manual.as_ref().map(|m| m.name.clone()),
@@ -198,10 +215,7 @@ impl Wm {
         let script = "out=$(niruio doctor --brief 2>/dev/null | grep -Ei 'input|microphone|camera|video' | head -n 4); \
             if [ -n \"$out\" ]; then notify-send -a NIRUWM 'Meeting check' \"$out\"; \
             else notify-send -a NIRUWM 'Meeting check' 'Microphone and camera look ready'; fi";
-        self.spawn_helper(
-            "desk-meeting",
-            &["sh".into(), "-c".into(), script.into()],
-        );
+        self.spawn_helper("desk-meeting", &["sh".into(), "-c".into(), script.into()]);
     }
 
     /// `niructl mode set NAME [--minutes N]` and `mode clear` (`normal`).
@@ -236,9 +250,7 @@ impl Wm {
         }
         eprintln!(
             "niruwm: desktop mode {name}{}",
-            minutes
-                .map(|m| format!(" for {m} min"))
-                .unwrap_or_default()
+            minutes.map(|m| format!(" for {m} min")).unwrap_or_default()
         );
         self.publish_desk_choice();
         self.desk.apply_pending = true;
@@ -259,8 +271,7 @@ impl Wm {
         // Studio.
         if now.0 != before.0 {
             let expected = self.desk.expect_studio.take() == Some(now.0);
-            if now.0 && !self.desk.studio_auto && !expected && manual.as_deref() != Some("studio")
-            {
+            if now.0 && !self.desk.studio_auto && !expected && manual.as_deref() != Some("studio") {
                 // `niructl studio on` by hand: that is the choice now.
                 if let Some(p) = &manual {
                     self.desk_exit(p);
@@ -275,10 +286,13 @@ impl Wm {
                 self.desk.manual = None;
                 self.publish_desk_choice();
             }
-        } else if was_auto && !self.desk.studio_auto && self.desk.studio_on {
+        } else if was_auto
+            && !self.desk.studio_auto
+            && self.desk.studio_on
+            && self.desk.studio_saved
+        {
             // Asked for by hand while a DAW had it on: it is the choice.
-            if manual.as_deref() != Some("studio") && self.desk.expect_studio.take() != Some(true)
-            {
+            if manual.as_deref() != Some("studio") && self.desk.expect_studio.take() != Some(true) {
                 if let Some(p) = &manual {
                     self.desk_exit(p);
                 }

@@ -6244,9 +6244,11 @@ fn subscribe_streams_desktop_events_and_sleeps_between_them() {
         }
     };
     // The current state first.
-    let first = next(&|v| v["event"] == "workspace");
-    assert_eq!(first["workspace"], 1);
-    next(&|v| v["event"] == "mode" && v["mode"] == "default");
+    let first = next(&|v| v["event"] == "hello");
+    assert_eq!(first["version"], 1);
+    assert_eq!(first["state"]["monitors"][0]["workspace"], 1);
+    assert_eq!(first["state"]["mode"]["active"], "normal");
+    next(&|v| v["event"] == "binding_mode" && v["mode"] == "default");
     next(&|v| v["event"] == "frugal");
 
     // Idle: no events, no wake-ups.
@@ -6286,9 +6288,9 @@ fn subscribe_streams_desktop_events_and_sleeps_between_them() {
     let e = next(&|v| v["event"] == "layout");
     assert_eq!(e["layout"], "monocle");
     assert!(niructl(&dir, &["keymode", "resize"]).0);
-    next(&|v| v["event"] == "mode" && v["mode"] == "resize");
+    next(&|v| v["event"] == "binding_mode" && v["mode"] == "resize");
     assert!(niructl(&dir, &["keymode", "default"]).0);
-    next(&|v| v["event"] == "mode" && v["mode"] == "default");
+    next(&|v| v["event"] == "binding_mode" && v["mode"] == "default");
     c.destroy_window(w).unwrap();
     c.flush().unwrap();
     let e = next(&|v| v["event"] == "window" && v["change"] == "close");
@@ -6305,6 +6307,669 @@ fn subscribe_streams_desktop_events_and_sleeps_between_them() {
     let _ = sub.kill();
     let _ = sub.wait();
     assert!(niructl(&dir, &["layout", "tile"]).0);
+    quit_wm(&c, root, &mut wm);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ── NIRUWM 0.43: layouts, tabs, marks, Scroll columns, desktop modes ──────
+
+/// `niructl subscribe` in the background, its lines as JSON values.
+struct Sub {
+    _child: Process,
+    rx: std::sync::mpsc::Receiver<serde_json::Value>,
+    seen: Vec<serde_json::Value>,
+}
+
+impl Sub {
+    fn start(dir: &std::path::Path, args: &[&str]) -> Sub {
+        use std::io::BufRead;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_niructl"))
+            .arg("subscribe")
+            .args(args)
+            .env("XDG_CONFIG_HOME", dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                let v: serde_json::Value = serde_json::from_str(&line).expect("JSON lines");
+                if tx.send(v).is_err() {
+                    break;
+                }
+            }
+        });
+        Sub {
+            _child: Process(child),
+            rx,
+            seen: Vec::new(),
+        }
+    }
+
+    /// The next event `want` accepts; others are kept for later asks.
+    fn next(&mut self, what: &str, want: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        if let Some(i) = self.seen.iter().position(&want) {
+            return self.seen.remove(i);
+        }
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(v) if want(&v) => return v,
+                Ok(v) => self.seen.push(v),
+                Err(_) => panic!("no {what} event; seen: {:?}", self.seen),
+            }
+        }
+    }
+
+    fn forget(&mut self) {
+        while self.rx.try_recv().is_ok() {}
+        self.seen.clear();
+    }
+}
+
+fn hexid(w: Window) -> String {
+    format!("{w:#x}")
+}
+
+fn niru_state(c: &RustConnection, root: Window) -> serde_json::Value {
+    let reply = c
+        .get_property(
+            false,
+            root,
+            atom(c, "_NIRUWM_STATE"),
+            AtomEnum::ANY,
+            0,
+            1 << 20,
+        )
+        .unwrap()
+        .reply()
+        .unwrap();
+    serde_json::from_slice(&reply.value).unwrap_or(serde_json::Value::Null)
+}
+
+fn p9_wm(
+    dir: &std::path::Path,
+    extra: &str,
+    envs: &[(&str, &std::path::Path)],
+    restarted: bool,
+) -> Process {
+    std::fs::create_dir_all(dir.join("niruwm")).unwrap();
+    std::fs::write(
+        dir.join("niruwm/config.toml"),
+        format!("[bar]\nenabled = false\n[wallpaper]\nenabled = false\n{extra}"),
+    )
+    .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_niruwm"));
+    cmd.env("XDG_CONFIG_HOME", dir)
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("PATH", "/nonexistent")
+        .stdout(Stdio::null());
+    if std::env::var_os("NIRUWM_TEST_LOG").is_none() {
+        cmd.stderr(Stdio::null());
+    }
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    if restarted {
+        cmd.env("NIRUWM_RESTARTED", "1");
+    }
+    Process(cmd.spawn().unwrap())
+}
+
+#[test]
+#[ignore = "requires isolated X server"]
+fn every_layout_tabs_marks_and_window_commands_reach_subscribers() {
+    let dir = std::env::temp_dir().join(format!("niruwm-p9-layouts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut wm = scratch_wm(&dir, "");
+    let (c, s) = x11rb::connect(None).unwrap();
+    let root = c.setup().roots[s].root;
+    wait(|| !values(&c, root, "_NET_SUPPORTING_WM_CHECK").is_empty());
+    warp(&c, root, 5, 2);
+    let mut sub = Sub::start(&dir, &[]);
+    let hello = sub.next("hello", |v| v["event"] == "hello");
+    assert_eq!(hello["state"]["monitors"][0]["layout"], "tile");
+    assert_eq!(
+        hello["state"]["mode"]["available"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+
+    let mut made = Vec::new();
+    for class in [&b"one\0One\0"[..], b"two\0Two\0", b"three\0Three\0"] {
+        let w = create(&c, root, class);
+        wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![w]);
+        made.push(w);
+    }
+    let (a, b, w3) = (made[0], made[1], made[2]);
+    assert!(
+        wait_for(Duration::from_secs(5), || values(
+            &c,
+            root,
+            "_NET_ACTIVE_WINDOW"
+        ) == vec![w3]),
+        "active {:?}, managed {:?}, new {:?}",
+        values(&c, root, "_NET_ACTIVE_WINDOW"),
+        values(&c, root, "_NET_CLIENT_LIST"),
+        [a, b, w3]
+    );
+    for w in [a, b, w3] {
+        sub.next("window new", |v| {
+            v["event"] == "window" && v["change"] == "new" && v["id"] == hexid(w)
+        });
+    }
+
+    // `layouts --json` lists all of them, in display order.
+    let (ok, out) = niructl(&dir, &["layouts", "--json"]);
+    assert!(ok);
+    let list: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let names: Vec<String> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "tile",
+            "left",
+            "bstack",
+            "bstack-horizontal",
+            "monocle",
+            "deck",
+            "centered",
+            "centeredfloat",
+            "grid",
+            "gaplessgrid",
+            "fibonacci",
+            "floating",
+            "scroll"
+        ]
+    );
+    for l in list.as_array().unwrap() {
+        for k in ["label", "key", "icon", "description"] {
+            assert!(l[k].is_string(), "{l}");
+        }
+    }
+
+    // Every layout: the event, and the shape where it is distinctive.
+    let g = |w| geometry(&c, w);
+    // Tile is the layout already; it comes again at the end.
+    for name in names.iter().skip(1) {
+        assert!(niructl(&dir, &["layout", "set", name]).0, "{name}");
+        let e = sub.next("layout", |v| {
+            v["event"] == "layout" && v["layout"] == name.as_str()
+        });
+        assert_eq!(e["monitor"], 0);
+        assert_eq!(e["workspace"], 1);
+        if name == "scroll" {
+            assert_eq!(e["scroll"]["column_width"], "1/2", "{e}");
+        } else {
+            assert!(e["scroll"].is_null());
+        }
+        thread::sleep(Duration::from_millis(150));
+        match name.as_str() {
+            "bstack" => {
+                // The master on top across the width, the stack side by side below.
+                let (m, s1, s2) = (g(a), g(b), g(w3));
+                assert!(m.1 < s1.1 && s1.1 == s2.1, "{m:?} {s1:?} {s2:?}");
+                assert!(m.2 > s1.2 && s1.0 != s2.0);
+            }
+            "bstack-horizontal" => {
+                let (m, s1, s2) = (g(a), g(b), g(w3));
+                assert!(m.1 < s1.1 && s1.1 < s2.1, "{m:?} {s1:?} {s2:?}");
+                assert_eq!(s1.0, s2.0);
+                assert_eq!(s1.2, s2.2);
+            }
+            "monocle" => {
+                let e = sub.next("tabs", |v| v["event"] == "tabs" && v["layout"] == "monocle");
+                let tabs = e["windows"].as_array().unwrap();
+                assert_eq!(tabs.len(), 3, "{e}");
+                assert!(tabs
+                    .iter()
+                    .any(|t| t["focused"] == true && t["id"] == hexid(w3)));
+                assert_eq!(tabs.iter().filter(|t| t["class"] == "Two").count(), 1);
+                // Next tab: the focus-stack keys (Super+J) go through them.
+                assert!(niructl(&dir, &["do", "focus_next"]).0);
+                let e = sub.next("tabs focus", |v| {
+                    v["event"] == "tabs"
+                        && v["windows"].as_array().is_some_and(|t| {
+                            t.iter()
+                                .any(|t| t["focused"] == true && t["id"] != hexid(w3))
+                        })
+                });
+                assert_eq!(e["windows"].as_array().unwrap().len(), 3);
+                assert!(niructl(&dir, &["do", "focus_prev"]).0);
+                wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![w3]);
+            }
+            "deck" => {
+                let e = sub.next("tabs", |v| v["event"] == "tabs" && v["layout"] == "deck");
+                let tabs = e["windows"].as_array().unwrap();
+                assert_eq!(tabs.len(), 2, "the master is not a tab: {e}");
+                assert_eq!(tabs.iter().filter(|t| t["visible"] == true).count(), 1);
+                assert!(tabs.iter().all(|t| t["id"] != hexid(a)), "{e}");
+                assert_eq!(g(w3).0, g(b).0);
+                assert_eq!(g(w3).2, g(b).2, "the stack shares one place");
+            }
+            "centered" => {
+                let e = sub.next("tabs gone", |v| {
+                    v["event"] == "tabs" && v["layout"] == "centered"
+                });
+                assert!(e["windows"].as_array().unwrap().is_empty(), "{e}");
+            }
+            "grid" | "gaplessgrid" => {
+                let r = [g(a), g(b), g(w3)];
+                for i in 0..3 {
+                    for j in i + 1..3 {
+                        let (p, q) = (r[i], r[j]);
+                        let apart = p.0 + p.2 as i16 <= q.0
+                            || q.0 + q.2 as i16 <= p.0
+                            || p.1 + p.3 as i16 <= q.1
+                            || q.1 + q.3 as i16 <= p.1;
+                        assert!(apart, "{name}: {p:?} overlaps {q:?}");
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Master ratio, master count and cfacts.
+    assert!(niructl(&dir, &["layout", "set", "tile"]).0);
+    sub.next("layout tile", |v| {
+        v["event"] == "layout" && v["layout"] == "tile"
+    });
+    assert!(niructl(&dir, &["layout", "ratio", "set", "0.7"]).0);
+    let e = sub.next("ratio", |v| {
+        v["event"] == "layout" && v["master_ratio"] == 0.7
+    });
+    assert_eq!(e["master_count"], 1);
+    assert!(niructl(&dir, &["layout", "master", "set", "2"]).0);
+    sub.next("master", |v| {
+        v["event"] == "layout" && v["master_count"] == 2
+    });
+    assert!(niructl(&dir, &["layout", "master", "set", "1"]).0);
+    sub.next("master", |v| {
+        v["event"] == "layout" && v["master_count"] == 1
+    });
+    thread::sleep(Duration::from_millis(150));
+    // The stack is b and w3 (new windows go to the end of the stack).
+    let (h_a, h_b) = (g(w3).3, g(b).3);
+    assert!(h_a.abs_diff(h_b) <= 2, "equal weights: {h_a} {h_b}");
+    assert!(niructl(&dir, &["window", "focus", &hexid(b)]).0);
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![b]);
+    assert!(niructl(&dir, &["layout", "cfact", "2"]).0);
+    wait(|| g(b).3 > g(w3).3 + 50);
+    let ratio = f64::from(g(b).3) / f64::from(g(w3).3);
+    assert!(
+        (1.8..2.2).contains(&ratio),
+        "cfact 2 gives twice the height: {ratio}"
+    );
+    assert!(niructl(&dir, &["do", "cfact", "reset"]).0);
+    wait(|| g(w3).3.abs_diff(g(b).3) <= 2);
+
+    // Marks: set, jump from another workspace, clear.
+    sub.forget();
+    assert!(niructl(&dir, &["mark", "set", "q"]).0);
+    let e = sub.next("mark", |v| v["event"] == "mark");
+    assert_eq!(
+        (e["mark"].as_str(), e["id"].as_str()),
+        (Some("q"), Some(hexid(b).as_str()))
+    );
+    assert!(debug_windows()
+        .lines()
+        .any(|l| l.contains(&hexid(b)) && l.ends_with("mark q")));
+    assert!(niructl(&dir, &["tag", "3"]).0);
+    sub.next("workspace 3", |v| {
+        v["event"] == "workspace" && v["workspace"] == 3
+    });
+    assert!(niructl(&dir, &["mark", "jump", "q"]).0);
+    sub.next("workspace 1", |v| {
+        v["event"] == "workspace" && v["workspace"] == 1
+    });
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![b]);
+    assert!(niructl(&dir, &["mark", "clear", "q"]).0);
+    let e = sub.next("mark cleared", |v| v["event"] == "mark");
+    assert!(e["id"].is_null(), "{e}");
+
+    // window focus and window close, by id, from any workspace.
+    let (c2, _) = x11rb::connect(None).unwrap();
+    let other = create(&c2, root, b"other\0Other\0");
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![other]);
+    assert!(niructl(&dir, &["do", "movetotag", "4"]).0 || niructl(&dir, &["movetotag", "4"]).0);
+    sub.next("move", |v| {
+        v["event"] == "window" && v["change"] == "move" && v["workspace"] == 4
+    });
+    assert!(niructl(&dir, &["window", "focus", &hexid(other)]).0);
+    sub.next("workspace 4", |v| {
+        v["event"] == "workspace" && v["workspace"] == 4
+    });
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![other]);
+    assert!(niructl(&dir, &["window", "close", &hexid(other)]).0);
+    sub.next("close", |v| {
+        v["event"] == "window" && v["change"] == "close" && v["id"] == hexid(other)
+    });
+    assert!(!niructl(&dir, &["window", "focus", "nonsense"]).0);
+    drop(c2);
+
+    // The stream ends with the window manager, status 0.
+    for w in [a, b, w3] {
+        c.destroy_window(w).unwrap();
+    }
+    c.flush().unwrap();
+    let mut s2 = Command::new(env!("CARGO_BIN_EXE_niructl"))
+        .args(["subscribe", "--events", "mode"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(300));
+    quit_wm(&c, root, &mut wm);
+    let end = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(st) = s2.try_wait().unwrap() {
+            break st;
+        }
+        assert!(
+            Instant::now() < end,
+            "subscribe outlived the window manager"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires isolated X server"]
+fn scroll_columns_widths_consume_expel_and_every_layout_survive_restart_wm() {
+    let dir = std::env::temp_dir().join(format!("niruwm-p9-scroll-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let run = dir.join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let extra = "[scroll]\nanimation_ms = 0\n";
+    let restart_env: [(&str, &std::path::Path); 2] = [
+        ("XDG_RUNTIME_DIR", &run),
+        ("NIRUWM_SESSION_RESTART", std::path::Path::new("1")),
+    ];
+    let mut wm = p9_wm(&dir, extra, &restart_env, false);
+    let (c, s) = x11rb::connect(None).unwrap();
+    let root = c.setup().roots[s].root;
+    let sw = c.setup().roots[s].width_in_pixels;
+    wait_ready(&c, root, &wm);
+    warp(&c, root, 5, 2);
+    let restart = |wm: &mut Process| {
+        message(&c, root, root, "_NIRUWM_COMMAND", [22, 77, 0, 0, 0]);
+        wait(|| wm.0.try_wait().unwrap().is_some());
+        *wm = p9_wm(&dir, extra, &restart_env, true);
+        wait_ready(&c, root, wm);
+        thread::sleep(Duration::from_millis(300));
+    };
+    let mut made = Vec::new();
+    for class in [&b"one\0One\0"[..], b"two\0Two\0", b"three\0Three\0"] {
+        let w = create(&c, root, class);
+        wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![w]);
+        made.push(w);
+    }
+    let (a, b, w3) = (made[0], made[1], made[2]);
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![w3]);
+    assert!(niructl(&dir, &["layout", "set", "scroll"]).0);
+    let g = |w| geometry(&c, w);
+    // The default look: half-width columns, two on the screen.
+    wait(|| g(w3).2 > sw / 3 && g(w3).2 < sw * 2 / 3);
+    let col = |s: &serde_json::Value| {
+        s["monitors"][0]["scroll"]["column_width"]
+            .as_str()
+            .map(str::to_string)
+    };
+    wait(|| col(&niru_state(&c, root)).as_deref() == Some("1/2"));
+    for (width, lo, hi) in [
+        ("1/3", 0.28, 0.36),
+        ("2/3", 0.6, 0.7),
+        ("full", 0.9, 1.01),
+        ("1/2", 0.45, 0.52),
+    ] {
+        assert!(
+            niructl(&dir, &["layout", "scroll", "width", width]).0,
+            "{width}"
+        );
+        wait(|| col(&niru_state(&c, root)).as_deref() == Some(width));
+        let share = f64::from(g(w3).2) / f64::from(sw);
+        assert!((lo..hi).contains(&share), "{width}: {share}");
+    }
+    assert!(niructl(&dir, &["layout", "scroll", "width", "next"]).0);
+    wait(|| col(&niru_state(&c, root)).as_deref() == Some("2/3"));
+    assert!(niructl(&dir, &["layout", "scroll", "width", "prev"]).0);
+    wait(|| col(&niru_state(&c, root)).as_deref() == Some("1/2"));
+
+    // Consume: the next column's window joins the focused column, one above
+    // the other; expel puts it back in a column of its own.
+    let columns = || niru_state(&c, root)["monitors"][0]["scroll"]["columns"].as_u64();
+    assert_eq!(columns(), Some(3));
+    assert!(niructl(&dir, &["do", "scroll_consume"]).0);
+    wait(|| columns() == Some(2));
+    let joined: Vec<Window> = [a, b, w3]
+        .into_iter()
+        .filter(|w| *w != w3 && g(*w).0 == g(w3).0)
+        .collect();
+    assert_eq!(joined.len(), 1, "one window shares the column");
+    let mate = joined[0];
+    assert_eq!(g(mate).2, g(w3).2);
+    assert_ne!(g(mate).1, g(w3).1, "stacked, not on top of each other");
+    assert!(niructl(&dir, &["do", "scroll_expel"]).0);
+    wait(|| columns() == Some(3));
+    assert!(niructl(&dir, &["do", "scroll_consume"]).0);
+    wait(|| columns() == Some(2));
+    assert!(niructl(&dir, &["layout", "scroll", "width", "2/3"]).0);
+    wait(|| col(&niru_state(&c, root)).as_deref() == Some("2/3"));
+
+    // A restart in place keeps the columns and the width.
+    restart(&mut wm);
+    assert!(niructl(&dir, &["window", "focus", &hexid(w3)]).0);
+    let st = niru_state(&c, root);
+    assert_eq!(st["monitors"][0]["layout"], "scroll", "{st}");
+    assert_eq!(columns(), Some(2), "{st}");
+    wait(|| col(&niru_state(&c, root)).as_deref() == Some("2/3"));
+    wait(|| g(mate).0 == g(w3).0 && g(mate).2 == g(w3).2);
+
+    // A cfact in tile survives as well (b and w3 form the stack).
+    assert!(niructl(&dir, &["layout", "set", "tile"]).0);
+    assert!(niructl(&dir, &["window", "focus", &hexid(b)]).0);
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![b]);
+    assert!(niructl(&dir, &["layout", "cfact", "2"]).0);
+    wait(|| g(b).3 > g(w3).3 + 50);
+    let before = (g(b).3, g(w3).3);
+    restart(&mut wm);
+    wait(|| (g(b).3, g(w3).3) == before);
+
+    // Every layout, one restart each, comes back as it was.
+    let (_, out) = niructl(&dir, &["layouts", "--json"]);
+    let list: serde_json::Value = serde_json::from_str(&out).unwrap();
+    for l in list.as_array().unwrap() {
+        let name = l["name"].as_str().unwrap();
+        assert!(niructl(&dir, &["layout", "set", name]).0, "{name}");
+        wait(|| niru_state(&c, root)["monitors"][0]["layout"] == name);
+        restart(&mut wm);
+        let st = niru_state(&c, root);
+        assert_eq!(st["monitors"][0]["layout"], name, "{name} after restart-wm");
+        let list = values(&c, root, "_NET_CLIENT_LIST");
+        for w in [a, b, w3] {
+            assert!(list.contains(&w), "{name}: window lost in the restart");
+        }
+    }
+
+    for w in [a, b, w3] {
+        c.destroy_window(w).unwrap();
+    }
+    c.flush().unwrap();
+    quit_wm(&c, root, &mut wm);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires isolated X server"]
+fn desktop_modes_switch_restore_and_yield_to_auto_studio() {
+    let dir = std::env::temp_dir().join(format!("niruwm-p9-modes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let bin = studio_stubs(&dir);
+    let read = |name: &str| {
+        std::fs::read_to_string(dir.join(name))
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let set =
+        |name: &str, value: &str| std::fs::write(dir.join(name), format!("{value}\n")).unwrap();
+    std::fs::create_dir_all(dir.join("niruwm")).unwrap();
+    std::fs::write(
+        dir.join("niruwm/config.toml"),
+        "[bar]\nenabled = false\n[wallpaper]\nenabled = false\n\
+         [studio]\ndaw_classes = [\"REAPER\"]\ncompositor = false\n",
+    )
+    .unwrap();
+    set("dnd", "off");
+    set("power", "balanced");
+    set("pw", "clock.rate 48000\nclock.force-quantum 0");
+    let mut wm = studio_wm(&dir, &bin, false);
+    let (c, s) = x11rb::connect(None).unwrap();
+    let root = c.setup().roots[s].root;
+    wait(|| !values(&c, root, "_NET_SUPPORTING_WM_CHECK").is_empty());
+    wait(|| text(&c, root, "_NIRUWM_STUDIO") == "off");
+    let mut sub = Sub::start(&dir, &["--events", "mode"]);
+    let hello = sub.next("hello", |v| v["event"] == "hello");
+    assert_eq!(hello["state"]["mode"]["active"], "normal");
+    let ctl = |args: &[&str]| studio_ctl(&dir, &bin, args);
+    let idle = || text(&c, root, "_NIRU_IDLE_INHIBIT");
+    let wait_long = |f: &dyn Fn() -> bool| assert!(wait_for(Duration::from_secs(15), f));
+
+    // Focus: DND on; back to normal: DND off again.
+    ctl(&["mode", "set", "focus", "--minutes", "30"]);
+    let e = sub.next("focus", |v| v["active"] == "focus");
+    assert_eq!(e["source"], "manual");
+    let until = e["until"].as_u64().expect("a time limit");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(until.abs_diff(now + 1800) < 10);
+    wait(|| read("dnd") == "on");
+    assert_eq!(idle(), "", "focus does not keep the screen awake");
+
+    // Game: performance and keep-awake as well; DND stays.
+    ctl(&["mode", "set", "game"]);
+    sub.next("game", |v| v["active"] == "game");
+    wait(|| read("power") == "performance");
+    wait(|| idle() == "mode");
+    assert_eq!(read("dnd"), "on");
+
+    // Clear: everything as it was.
+    ctl(&["mode", "clear"]);
+    sub.next("normal", |v| v["active"] == "normal");
+    wait(|| read("power") == "balanced" && read("dnd") == "off" && idle().is_empty());
+
+    // DND already on by hand: a mode leaves it on when it ends.
+    set("dnd", "on");
+    ctl(&["mode", "set", "focus"]);
+    sub.next("focus", |v| v["active"] == "focus");
+    ctl(&["mode", "clear"]);
+    sub.next("normal", |v| v["active"] == "normal");
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(read("dnd"), "on", "DND that was on before stays on");
+    set("dnd", "off");
+
+    // Meeting without NIRUIO: no check, no complaint; DND and keep-awake.
+    ctl(&["mode", "set", "meeting"]);
+    sub.next("meeting", |v| v["active"] == "meeting");
+    wait(|| read("dnd") == "on" && idle() == "mode");
+
+    // REAPER opens: automatic studio comes first, the meeting stays below.
+    let daw = create(&c, root, b"reaper\0REAPER\0");
+    let e = sub.next("auto studio", |v| v["active"] == "studio");
+    assert_eq!(e["source"], "auto:reaper", "{e}");
+    assert!(
+        e["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l == "meeting"),
+        "{e}"
+    );
+    wait(|| idle() == "studio" && read("power") == "performance");
+    assert_eq!(read("dnd"), "on");
+    // REAPER closes: after the grace period studio ends and the meeting's
+    // effects are back.
+    c.destroy_window(daw).unwrap();
+    c.flush().unwrap();
+    wait_long(&|| text(&c, root, "_NIRUWM_STUDIO") == "off");
+    let e = sub.next("meeting again", |v| v["active"] == "meeting");
+    assert_eq!(e["source"], "manual");
+    wait(|| idle() == "mode" && read("power") == "balanced");
+    assert_eq!(read("dnd"), "on");
+    ctl(&["mode", "clear"]);
+    wait(|| read("dnd") == "off" && idle().is_empty());
+
+    // Present through the engine and through the old command.
+    ctl(&["mode", "set", "present"]);
+    sub.next("present", |v| v["active"] == "present");
+    wait(|| values(&c, root, "_NIRUWM_PRESENTING") == vec![1]);
+    ctl(&["mode", "clear"]);
+    sub.next("normal", |v| v["active"] == "normal");
+    wait(|| {
+        values(&c, root, "_NIRUWM_PRESENTING")
+            .first()
+            .copied()
+            .unwrap_or(0)
+            == 0
+    });
+    ctl(&["present", "on"]);
+    let e = sub.next("present by hand", |v| v["active"] == "present");
+    assert_eq!(e["source"], "manual");
+    ctl(&["present", "off"]);
+    sub.next("normal", |v| v["active"] == "normal");
+
+    // Studio by hand is the manual choice; `mode clear` turns it off.
+    ctl(&["studio", "on"]);
+    let e = sub.next("studio", |v| v["active"] == "studio");
+    assert_eq!(e["source"], "manual");
+    ctl(&["mode", "clear"]);
+    wait(|| text(&c, root, "_NIRUWM_STUDIO") == "off");
+    wait(|| read("power") == "balanced" && read("dnd") == "off");
+
+    // The 0.42 forms.
+    ctl(&["mode", "focus", "5"]);
+    sub.next("old focus", |v| v["active"] == "focus");
+    ctl(&["mode", "stop"]);
+    sub.next("old stop", |v| v["active"] == "normal");
+    let list: serde_json::Value = serde_json::from_str(&ctl(&["mode", "list", "--json"])).unwrap();
+    let list = list.as_array().unwrap();
+    assert_eq!(list.len(), 6);
+    assert!(list
+        .iter()
+        .any(|m| m["name"] == "normal" && m["active"] == true));
+    assert!(list
+        .iter()
+        .all(|m| m["takes_minutes"].is_boolean() && m["icon"].is_string()));
+
+    // A restart (here a crash) keeps the choice.
+    ctl(&["mode", "set", "focus"]);
+    sub.next("focus", |v| v["active"] == "focus");
+    let _ = wm.0.kill();
+    let _ = wm.0.wait();
+    let mut wm = studio_wm(&dir, &bin, true);
+    wait(|| !values(&c, root, "_NET_SUPPORTING_WM_CHECK").is_empty());
+    let mut again = Sub::start(&dir, &["--events", "mode"]);
+    let hello = again.next("hello", |v| v["event"] == "hello");
+    assert_eq!(hello["state"]["mode"]["active"], "focus");
+    // The session ends: everything goes back.
+    ctl(&["mode", "clear", "--session-end", "--quiet"]);
+    wait(|| read("dnd") == "off");
     quit_wm(&c, root, &mut wm);
     std::fs::remove_dir_all(dir).unwrap();
 }

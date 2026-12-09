@@ -144,6 +144,7 @@ fn window_event(change: &str, w: &WindowState, title: &str) -> Value {
         "event": "window",
         "change": change,
         "id": w.id,
+        "window": parse_id(&w.id),
         "class": w.class,
         "title": title,
         "monitor": w.monitor,
@@ -160,7 +161,10 @@ fn tabs_value(state: &State, m: &MonitorState, titles: &HashMap<String, String>)
     m.tabs
         .iter()
         .map(|id| {
-            let class = state.window(id).map(|w| w.class.clone()).unwrap_or_default();
+            let class = state
+                .window(id)
+                .map(|w| w.class.clone())
+                .unwrap_or_default();
             json!({
                 "id": id,
                 "class": class,
@@ -209,6 +213,7 @@ pub fn hello(state: &State, titles: &HashMap<String, String>) -> Value {
             if let Some(o) = v.as_object_mut() {
                 o.remove("event");
                 o.remove("change");
+                o.remove("window");
             }
             v
         })
@@ -279,7 +284,10 @@ pub fn diff(
     }
     // Workspaces and layouts, screen by screen.
     for m in &new.monitors {
-        let before = old.monitors.iter().find(|o| o.index == m.index && o.name == m.name);
+        let before = old
+            .monitors
+            .iter()
+            .find(|o| o.index == m.index && o.name == m.name);
         let moved = before.map_or(true, |b| b.workspace != m.workspace);
         let focus_arrived = m.focused && before.map_or(true, |b| !b.focused);
         if moved || focus_arrived {
@@ -298,7 +306,11 @@ pub fn diff(
                 x.layout.clone(),
                 x.master_ratio.to_bits(),
                 x.master_count,
-                if x.layout == "scroll" { x.scroll.clone() } else { None },
+                if x.layout == "scroll" {
+                    x.scroll.clone()
+                } else {
+                    None
+                },
             )
         };
         if before.map_or(true, |b| shape(b) != shape(m)) {
@@ -310,7 +322,8 @@ pub fn diff(
         if tabbed {
             let now = tabs_value(new, m, titles);
             let then = had.map(|b| tabs_value(old, b, old_titles));
-            let same_place = before.is_some_and(|b| b.workspace == m.workspace && b.layout == m.layout);
+            let same_place =
+                before.is_some_and(|b| b.workspace == m.workspace && b.layout == m.layout);
             if then.as_ref() != Some(&now) || !same_place {
                 out.push(tabs_event(new, m, titles));
             }
@@ -490,7 +503,11 @@ impl Stream {
             };
             titles.insert(w.id.clone(), t);
         }
-        let live: HashSet<Window> = state.windows.iter().filter_map(|w| parse_id(&w.id)).collect();
+        let live: HashSet<Window> = state
+            .windows
+            .iter()
+            .filter_map(|w| parse_id(&w.id))
+            .collect();
         self.watched.retain(|w| live.contains(w));
         titles
     }
@@ -533,7 +550,9 @@ impl Stream {
     }
 
     fn read_binding_mode(&self) -> String {
-        let m = self.text(self.root, self.a.binding_mode).unwrap_or_default();
+        let m = self
+            .text(self.root, self.a.binding_mode)
+            .unwrap_or_default();
         let m = m.trim();
         if m.is_empty() {
             "default".into()
@@ -677,7 +696,11 @@ pub fn parse_args(args: &[String]) -> std::result::Result<Option<HashSet<String>
                 i += 1;
                 let list = args.get(i).ok_or("--events needs a comma-separated list")?;
                 for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-                    let name = if name == "mode_binding" { "binding_mode" } else { name };
+                    let name = if name == "mode_binding" {
+                        "binding_mode"
+                    } else {
+                        name
+                    };
                     if !EVENTS.contains(&name) {
                         return Err(format!("subscribe: unknown event {name:?}\n{USAGE}"));
                     }
@@ -845,7 +868,10 @@ mod tests {
         assert_eq!(e[0]["scroll"]["column_width"], "1/2");
         let mut ratio = old.clone();
         ratio.monitors[0].master_ratio = 0.6;
-        assert_eq!(names(&diff(&old, &ratio, &titles(), &titles())), vec!["layout"]);
+        assert_eq!(
+            names(&diff(&old, &ratio, &titles(), &titles())),
+            vec!["layout"]
+        );
     }
 
     #[test]
@@ -866,7 +892,13 @@ mod tests {
         new.windows[0].workspace = Some(4);
         let e = diff(&old, &new, &titles(), &titles());
         let n = names(&e);
-        for want in ["window:new", "window:close", "window:move", "window:focus", "tabs"] {
+        for want in [
+            "window:new",
+            "window:close",
+            "window:move",
+            "window:focus",
+            "tabs",
+        ] {
             assert!(n.contains(&want.to_string()), "{want} missing in {n:?}");
         }
         let close = e.iter().find(|e| e["change"] == "close").unwrap();
@@ -919,7 +951,10 @@ mod tests {
         let a = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         let w = a(&["--events", "workspace,tabs"]).unwrap().unwrap();
         assert!(w.contains("workspace") && w.contains("tabs") && w.len() == 2);
-        assert!(a(&["--json", "layout"]).unwrap().unwrap().contains("layout"));
+        assert!(a(&["--json", "layout"])
+            .unwrap()
+            .unwrap()
+            .contains("layout"));
         assert!(a(&["--events", "bogus"]).is_err());
         assert!(a(&["--help"]).unwrap().is_none());
         assert!(a(&[]).unwrap().unwrap().is_empty());

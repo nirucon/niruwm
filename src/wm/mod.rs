@@ -1,6 +1,7 @@
 mod attention;
 mod clients;
 mod debug;
+mod desktop_mode;
 mod events;
 mod handoff;
 mod keys;
@@ -12,10 +13,9 @@ mod overview;
 mod pip;
 mod scratch;
 mod session_hooks;
+mod state;
 mod swallow;
 mod tiling;
-mod state;
-mod desktop_mode;
 pub(crate) use scratch::ScratchOp;
 
 /// Exposed for `--doctor`, which reports which keys the layout can deliver.

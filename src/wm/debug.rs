@@ -20,6 +20,8 @@ pub(crate) struct Row {
     pub parent: Option<u32>,
     pub pid: Option<u32>,
     pub marks: Vec<&'static str>,
+    /// The window's mark (`niructl mark set X`).
+    pub mark: Option<char>,
 }
 
 /// Everything the report shows.
@@ -75,6 +77,11 @@ pub(crate) fn render(r: &Report) -> String {
             if row.marks.is_empty() { "" } else { " " },
             row.marks.join(" "),
         ));
+        if let Some(m) = row.mark {
+            // Before the newline: one line per window.
+            out.pop();
+            out.push_str(&format!(" mark {m}\n"));
+        }
     }
     let list = |title: &str, items: Vec<String>, out: &mut String| {
         if items.is_empty() {
@@ -173,6 +180,7 @@ impl Wm {
                     parent: c.parent,
                     pid: c.pid,
                     marks,
+                    mark: c.mark,
                 }
             })
             .collect();
@@ -230,6 +238,7 @@ mod tests {
                 parent: Some(0x2000019),
                 pid: Some(42),
                 marks: vec!["floating", "orphan-popup"],
+                mark: Some('a'),
             }],
             stale: vec![(0x2000019, "withdrawn")],
             dismissed: vec![(0x200001c, "unmapped")],
@@ -237,7 +246,7 @@ mod tests {
         });
         assert!(text.starts_with("NIRUWM 0.37.17\nfocus: 0x2000017\nlast tray click: 3 s ago\n"));
         assert!(text.contains(
-            "  0x2000017 nextcloud screen 0 workspace 1 x:mapped parent 0x2000019 pid 42 floating orphan-popup\n"
+            "  0x2000017 nextcloud screen 0 workspace 1 x:mapped parent 0x2000019 pid 42 floating orphan-popup mark a\n"
         ));
         assert!(text.contains("kept off the screen (not managed): 0x200001c x:unmapped\n"));
         assert!(text.contains("waiting for a tray: 0x3000001 1 s\n"));

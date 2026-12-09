@@ -222,7 +222,11 @@ pub fn grid(area: Rect, n: usize, gap: u16) -> Vec<Rect> {
     while rows * rows < n {
         rows += 1;
     }
-    let cols = if (rows - 1) * rows >= n { rows - 1 } else { rows };
+    let cols = if (rows - 1) * rows >= n {
+        rows - 1
+    } else {
+        rows
+    };
     let g = outer_gap(area, rows, gap);
     let r = inner(area, g);
     let xs = split_weighted(r.w, g, cols, &[]);
@@ -580,6 +584,7 @@ pub enum Layout {
 }
 
 /// What every layout UI shows about a layout (`niructl layouts --json`).
+#[allow(dead_code)] // read by niructl, which shares this file
 pub struct LayoutInfo {
     pub label: &'static str,
     /// The default key that selects it.
@@ -621,6 +626,7 @@ impl Layout {
     }
 
     /// One line of explanation, shown by `niructl layouts`.
+    #[allow(dead_code)] // used by niructl or the tests
     pub fn describe(self) -> &'static str {
         match self {
             Layout::Tile => "master left, stack right (the default)",
@@ -641,6 +647,7 @@ impl Layout {
         }
     }
 
+    #[allow(dead_code)] // used by niructl or the tests
     pub fn info(self) -> LayoutInfo {
         let (label, key, icon) = match self {
             Layout::Tile => ("Tile", "Super+T", "\u{f0bd8}"),
@@ -662,6 +669,7 @@ impl Layout {
 
     /// Layouts that put several windows in one place, one on top: the bar
     /// shows those windows as tabs.
+    #[allow(dead_code)] // used by niructl or the tests
     pub fn has_tabs(self) -> bool {
         matches!(self, Layout::Monocle | Layout::Deck)
     }
@@ -1060,7 +1068,12 @@ mod tests {
     }
 
     fn overlap(a: Rect, b: Rect) -> bool {
-        let (ax, ay, bx, by) = (i32::from(a.x), i32::from(a.y), i32::from(b.x), i32::from(b.y));
+        let (ax, ay, bx, by) = (
+            i32::from(a.x),
+            i32::from(a.y),
+            i32::from(b.x),
+            i32::from(b.y),
+        );
         ax < bx + i32::from(b.w)
             && bx < ax + i32::from(a.w)
             && ay < by + i32::from(b.h)
@@ -1128,7 +1141,10 @@ mod tests {
         }
         assert!(!overlap(v[0], v[1]));
         // With a single stack window deck is tile.
-        assert_eq!(deck(area(), 2, 1, 0.55, 8, &[]), tile(area(), 2, 0.55, 8, false));
+        assert_eq!(
+            deck(area(), 2, 1, 0.55, 8, &[]),
+            tile(area(), 2, 0.55, 8, false)
+        );
     }
 
     #[test]
@@ -1138,7 +1154,7 @@ mod tests {
         assert_eq!(plain, ones);
         let heavy = tile_weighted(area(), 4, 1, 0.55, 8, &[1.0, 2.0, 1.0, 1.0]);
         assert!(heavy[1].h > heavy[2].h * 3 / 2, "{heavy:?}");
-        assert_eq!(heavy[2].h.abs_diff(heavy[3].h) <= 1, true);
+        assert!(heavy[2].h.abs_diff(heavy[3].h) <= 1);
         // The bottom edge stays exact.
         let last = heavy[3];
         assert_eq!(i32::from(last.y) + i32::from(last.h), 1080 - 8);

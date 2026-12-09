@@ -2035,8 +2035,7 @@ impl Wm {
                     target
                 };
                 let drawn = self.scroll_frame_offset(mi, target);
-                let placed =
-                    crate::layout::scroll_place(screen, &view.strip, &view.columns, drawn);
+                let placed = crate::layout::scroll_place(screen, &view.strip, &view.columns, drawn);
                 for (i, (_, in_view)) in placed.iter().enumerate() {
                     let col = view.column_of.get(i).copied().unwrap_or(0);
                     // While the view slides, a column that ends up in view
@@ -2045,7 +2044,8 @@ impl Wm {
                     scroll_shown.push(*in_view || view.strip.visible(col, target));
                     let full = view.strip.columns.get(col).map(|c| c.1) == Some(view.strip.view)
                         && view.strip.gap == 0;
-                    scroll_lone.push(full && view.columns.get(col).is_some_and(|c| c.weights.len() == 1));
+                    scroll_lone
+                        .push(full && view.columns.get(col).is_some_and(|c| c.weights.len() == 1));
                 }
                 placed.into_iter().map(|(r, _)| r).collect()
             } else {

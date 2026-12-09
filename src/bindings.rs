@@ -330,7 +330,6 @@ impl LayoutId {
     }
 
     /// The layout a control channel value names.
-    #[allow(dead_code)] // used by the window manager
     pub fn from_code(code: u32) -> Option<Self> {
         Self::ALL.get(code as usize).copied()
     }
@@ -877,7 +876,8 @@ pub fn parse_action(spec: &str) -> Result<Action, String> {
         "scroll_expel" => Action::ScrollExpel,
         "scroll_center" | "scroll_centre" => Action::ScrollCenter,
         "master_ratio" => Action::MasterRatio(
-            Step::parse(arg()?).ok_or_else(|| format!("master_ratio: 0.55, +0.05 or -0.05, not {rest:?}"))?,
+            Step::parse(arg()?)
+                .ok_or_else(|| format!("master_ratio: 0.55, +0.05 or -0.05, not {rest:?}"))?,
         ),
         "nmaster" | "master_count" => Action::MasterCount(
             Step::parse(arg()?)
@@ -1243,7 +1243,7 @@ pub const DO_ACTIONS: &[(&str, &str, &str)] = &[
 ];
 
 /// A window id as `niructl do goto` takes it: decimal or 0x hex.
-fn window_id(text: &str) -> Option<u32> {
+pub fn window_id(text: &str) -> Option<u32> {
     let t = text.trim();
     match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
         Some(hex) => u32::from_str_radix(hex, 16).ok(),

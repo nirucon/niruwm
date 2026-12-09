@@ -268,7 +268,7 @@ fn set_property(c: &RustConnection, root: Window, on: bool) -> Result<()> {
 
 /// Serialise `on` and `off` of one display (the window manager's `off` after
 /// a crash racing a new `on`).
-fn lock(display: &str) -> Option<std::fs::File> {
+pub fn lock(display: &str) -> Option<std::fs::File> {
     use std::os::unix::fs::DirBuilderExt;
     use std::os::unix::io::AsRawFd;
     let dir = runtime_dir();

@@ -589,7 +589,7 @@ pub fn power_target<'a>(cfg: &'a StudioConfig, source: &str) -> (Option<&'a str>
 
 /// Serialise studio commands of this display (a key pressed twice, a DAW
 /// window opening while the launcher toggles).
-fn lock(display: &str) -> Option<std::fs::File> {
+pub fn lock(display: &str) -> Option<std::fs::File> {
     use std::os::unix::io::AsRawFd;
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)

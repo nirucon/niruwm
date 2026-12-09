@@ -14,7 +14,10 @@ mod bindings;
 mod config;
 #[path = "../config_tools.rs"]
 mod config_tools;
+#[path = "../ctl/modes.rs"]
+mod ctl_modes;
 #[path = "../desktop_mode.rs"]
+#[allow(dead_code)] // the priorities are resolved by the window manager
 mod desktop_mode;
 #[path = "../display_auto.rs"]
 mod display_auto;
@@ -9342,7 +9345,7 @@ fn offline(cmd: &str) -> Result<()> {
         return powerprofile(&std::env::args().skip(2).collect::<Vec<_>>());
     }
     if cmd == "mode" {
-        return mode(&std::env::args().skip(2).collect::<Vec<_>>());
+        return ctl_modes::mode_command(&std::env::args().skip(2).collect::<Vec<_>>());
     }
     if cmd == "monitors" {
         // A read-only report that needs no window manager, and must not stop
@@ -9411,6 +9414,9 @@ fn offline(cmd: &str) -> Result<()> {
         // word is a layout name and is handled below, like `niructl layout
         // monocle`.
         let rest: Vec<String> = std::env::args().skip(2).collect();
+        if let Some(done) = ctl_modes::layout_subcommand(&rest) {
+            return done;
+        }
         match rest.first().map(String::as_str) {
             None | Some("show") => return layout_show(),
             Some("save") => return layout_save(),
@@ -9482,32 +9488,7 @@ fn offline(cmd: &str) -> Result<()> {
         }
     }
     if cmd == "layouts" {
-        // Print the layouts in the order Super+Ctrl+period cycles them, with
-        // the key that selects each one directly.
-        let keys = [
-            ("tile", "Super+T"),
-            ("left", "Super+Y"),
-            ("monocle", "Super+M"),
-            ("centered", "Super+C"),
-            ("centeredfloat", "Super+U"),
-            ("fibonacci", "Super+Ctrl+E"),
-            ("floating", "Super+F"),
-            ("scroll", "Super+Ctrl+S"),
-        ];
-        println!("NIRUWM layouts, in cycling order:");
-        for l in layout::Layout::all() {
-            let key = keys
-                .iter()
-                .find(|(n, _)| *n == l.name())
-                .map(|(_, k)| *k)
-                .unwrap_or("-");
-            println!("  {:<14} {:<12} {}", l.name(), key, l.describe());
-        }
-        println!();
-        println!("Change with the key above, or: niructl layout NAME");
-        println!("Scroll columns: Super+Ctrl+Shift+S or niructl layout columns 1|2|toggle.");
-        println!("Cycle with Super+Ctrl+period and Super+Ctrl+comma.");
-        return Ok(());
+        return ctl_modes::layouts_command(&std::env::args().skip(2).collect::<Vec<_>>());
     }
     if cmd == "theme-catalog" {
         let catalog = config::theme_catalog();
@@ -9712,6 +9693,9 @@ fn run() -> Result<()> {
     }
     if cmd == "subscribe" {
         return subscribe::run(&args[1..]);
+    }
+    if cmd == "window" {
+        return ctl_modes::window_command(&args[1..]);
     }
     if let Some(code) = power_user_command(&args) {
         std::process::exit(code);
@@ -10033,6 +10017,13 @@ fn power_user_command(args: &[String]) -> Option<i32> {
         ["tag", "back"] | ["workspace", "back"] => run("tag_back".into()),
         ["mark", "list"] => mark_list(false),
         ["mark", "list", "--json"] => mark_list(true),
+        ["mark", "jump"] => run("mark_goto".into()),
+        ["mark", "jump", letter] => {
+            if bindings::mark_letter(letter).is_none() {
+                return Some(fail("a mark is one letter or digit"));
+            }
+            run(format!("mark_goto {letter}"))
+        }
         ["mark", op @ ("set" | "goto" | "swap" | "clear")] => run(format!("mark_{op}")),
         ["mark", op @ ("set" | "goto" | "swap" | "clear"), letter] => {
             if bindings::mark_letter(letter).is_none() {
@@ -10040,7 +10031,9 @@ fn power_user_command(args: &[String]) -> Option<i32> {
             }
             run(format!("mark_{op} {letter}"))
         }
-        ["mark", ..] => fail("usage: niructl mark set|goto|swap [X] | clear [X] | list [--json]"),
+        ["mark", ..] => {
+            fail("usage: niructl mark set|jump|goto|swap [X] | clear [X] | list [--json]")
+        }
         ["keymode"] | ["keymode", "status"] => match keymode_status() {
             Ok(mode) => {
                 println!("{mode}");
