@@ -127,6 +127,9 @@ impl Wm {
         // A chord or mark prompt waiting for its key.
         at(self.pending.as_ref().map(|p| p.deadline));
         at(self.log_checked.map(|t| t + IDLE_TICK));
+        // A desktop mode with an end time, and a Scroll view on the move.
+        at(self.desk_next_due());
+        at((!self.scroll_anim.is_empty()).then(|| now + super::tiling::SCROLL_FRAME));
         due
     }
 
@@ -193,6 +196,8 @@ impl Wm {
             self.finish_placements_if_due()?;
             self.studio_tick();
             self.present_tick();
+            self.desk_tick()?;
+            self.scroll_anim_tick()?;
             self.session_hooks_tick();
             self.c.flush()?;
 
@@ -378,6 +383,16 @@ impl Wm {
                         && e.atom == self.atom(nirux_ipc::prop::LOCK_READY.name) =>
                 {
                     self.lock_marker = Some(self.read_lock_marker());
+                }
+                // Studio or presenting turned on or off: the desktop mode
+                // follows (`desktop_mode.rs`).
+                Event::PropertyNotify(e)
+                    if e.window == self.root
+                        && (e.atom == self.atom(nirux_ipc::prop::STUDIO.name)
+                            || e.atom == self.atom(nirux_ipc::prop::STUDIO_SAVED.name)
+                            || e.atom == self.atom(nirux_ipc::prop::PRESENTING.name)) =>
+                {
+                    self.desk_observe()?;
                 }
                 // A window asks for attention, or stops asking.
                 Event::PropertyNotify(e) if e.atom == u32::from(AtomEnum::WM_HINTS) => {

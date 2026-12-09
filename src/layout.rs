@@ -29,46 +29,351 @@ pub fn tile(area: Rect, n: usize, ratio: f32, gap: u16, monocle: bool) -> Vec<Re
 
 /// Tile with `nmaster` windows in the master column (dwm's `nmaster`).
 pub fn tile_with_master(area: Rect, n: usize, nmaster: usize, ratio: f32, gap: u16) -> Vec<Rect> {
+    tile_weighted(area, n, nmaster, ratio, gap, &[])
+}
+
+/// The default size weight of a window (dwm's cfact).
+pub const CFACT_DEFAULT: f32 = 1.0;
+/// The smallest and largest size weight a window can have.
+pub const CFACT_MIN: f32 = 0.25;
+pub const CFACT_MAX: f32 = 4.0;
+
+/// A size weight inside its limits; anything that is not a number is 1.
+pub fn clamp_cfact(f: f32) -> f32 {
+    if f.is_finite() {
+        f.clamp(CFACT_MIN, CFACT_MAX)
+    } else {
+        CFACT_DEFAULT
+    }
+}
+
+/// Weights as whole numbers, so equal weights split exactly like the plain
+/// integer division the layouts used before cfacts (no rounding drift).
+fn weight_units(weights: &[f32], n: usize) -> Vec<u64> {
+    (0..n)
+        .map(|i| {
+            let w = weights.get(i).copied().map(clamp_cfact).unwrap_or(1.0);
+            (w * 1000.0).round().max(1.0) as u64
+        })
+        .collect()
+}
+
+/// Split `len` pixels into `n` parts sized by `weights` (missing weights are
+/// 1), with `gap` pixels between parts. Returns (offset, size) per part; the
+/// last part ends exactly at `len`.
+pub fn split_weighted(len: u16, gap: u16, n: usize, weights: &[f32]) -> Vec<(u32, u16)> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let units = weight_units(weights, n);
+    let total: u64 = units.iter().sum();
+    let usable = u64::from(len).saturating_sub(u64::from(gap) * (n as u64 - 1));
+    let mut out = Vec::with_capacity(n);
+    let mut acc = 0u64;
+    for (i, u) in units.iter().enumerate() {
+        let start = usable * acc / total;
+        acc += u;
+        let end = usable * acc / total;
+        out.push((
+            (start + u64::from(gap) * i as u64) as u32,
+            (end - start).max(1).min(u64::from(u16::MAX)) as u16,
+        ));
+    }
+    out
+}
+
+/// The outer gap a layout keeps for `n` windows on `area`.
+fn outer_gap(area: Rect, n: usize, gap: u16) -> u16 {
+    gap.min(area.w / 8)
+        .min((u32::from(area.h) / (n as u32 * 2).max(1)) as u16)
+}
+
+fn inner(area: Rect, g: u16) -> Rect {
+    Rect {
+        x: area.x + i16::try_from(g).unwrap_or(0),
+        y: area.y + i16::try_from(g).unwrap_or(0),
+        w: area.w.saturating_sub(g * 2).max(1),
+        h: area.h.saturating_sub(g * 2).max(1),
+    }
+}
+
+/// [`tile_with_master`] with a size weight per window (in tiling order):
+/// the masters share the master column by their weights, the stack shares
+/// the stack column by theirs.
+pub fn tile_weighted(
+    area: Rect,
+    n: usize,
+    nmaster: usize,
+    ratio: f32,
+    gap: u16,
+    weights: &[f32],
+) -> Vec<Rect> {
     if n == 0 {
         return vec![];
     }
     if n == 1 || nmaster == 0 || nmaster >= n {
-        return tile(area, n, ratio, gap, false);
+        if n == 1 {
+            return tile(area, n, ratio, gap, false);
+        }
+        // Several windows and no stack: one master, as before.
+        return tile_weighted(area, n, 1, ratio, gap, weights);
     }
-    let g = gap
-        .min(area.w / 8)
-        .min((u32::from(area.h) / (n as u32 * 2).max(1)) as u16);
-    let x = area.x + i16::try_from(g).unwrap_or(0);
-    let y = area.y + i16::try_from(g).unwrap_or(0);
-    let w = area.w.saturating_sub(g * 2).max(1);
-    let h = area.h.saturating_sub(g * 2).max(1);
-    let mw = ((w.saturating_sub(g)) as f32 * ratio) as u16;
+    let g = outer_gap(area, n, gap);
+    let r = inner(area, g);
+    let mw = ((r.w.saturating_sub(g)) as f32 * ratio) as u16;
     let mut out = Vec::with_capacity(n);
-    let count = nmaster as u32;
-    let usable = u32::from(h).saturating_sub(u32::from(g) * (count - 1));
-    for i in 0..count {
-        let top = usable * i / count + u32::from(g) * i;
-        let bottom = usable * (i + 1) / count;
+    let masters = &weights[..weights.len().min(nmaster)];
+    for (top, h) in split_weighted(r.h, g, nmaster, masters) {
         out.push(Rect {
-            x,
-            y: y + top as i16,
+            x: r.x,
+            y: r.y + top as i16,
             w: mw.max(1),
-            h: (bottom - usable * i / count).max(1) as u16,
+            h,
         });
     }
-    let scount = (n - nmaster) as u32;
-    let susable = u32::from(h).saturating_sub(u32::from(g) * (scount - 1));
-    for i in 0..scount {
-        let top = susable * i / scount + u32::from(g) * i;
-        let bottom = susable * (i + 1) / scount;
+    let stack = weights.get(nmaster..).unwrap_or(&[]);
+    for (top, h) in split_weighted(r.h, g, n - nmaster, stack) {
         out.push(Rect {
-            x: x + mw as i16 + g as i16,
-            y: y + top as i16,
-            w: w.saturating_sub(mw + g).max(1),
-            h: (bottom - susable * i / scount).max(1) as u16,
+            x: r.x + mw as i16 + g as i16,
+            y: r.y + top as i16,
+            w: r.w.saturating_sub(mw + g).max(1),
+            h,
         });
     }
     out
+}
+
+/// dwm's bstack: the masters side by side on top (`ratio` of the height),
+/// the stack side by side below. With `horizontal` (bstackhoriz) the stack
+/// windows lie on top of each other below the masters, each full width.
+pub fn bstack(
+    area: Rect,
+    n: usize,
+    nmaster: usize,
+    ratio: f32,
+    gap: u16,
+    weights: &[f32],
+    horizontal: bool,
+) -> Vec<Rect> {
+    if n == 0 {
+        return vec![];
+    }
+    if n == 1 {
+        return tile(area, 1, ratio, gap, false);
+    }
+    let nmaster = nmaster.max(1).min(n);
+    let g = outer_gap(area, n, gap);
+    let r = inner(area, g);
+    let stack_n = n - nmaster;
+    let mh = if stack_n == 0 {
+        r.h
+    } else {
+        ((r.h.saturating_sub(g)) as f32 * ratio) as u16
+    }
+    .max(1);
+    let mut out = Vec::with_capacity(n);
+    let masters = &weights[..weights.len().min(nmaster)];
+    for (left, w) in split_weighted(r.w, g, nmaster, masters) {
+        out.push(Rect {
+            x: r.x + left as i16,
+            y: r.y,
+            w,
+            h: mh,
+        });
+    }
+    if stack_n == 0 {
+        return out;
+    }
+    let sy = r.y + mh as i16 + g as i16;
+    let sh = r.h.saturating_sub(mh + g).max(1);
+    let stack = weights.get(nmaster..).unwrap_or(&[]);
+    if horizontal {
+        for (top, h) in split_weighted(sh, g, stack_n, stack) {
+            out.push(Rect {
+                x: r.x,
+                y: sy + top as i16,
+                w: r.w,
+                h,
+            });
+        }
+    } else {
+        for (left, w) in split_weighted(r.w, g, stack_n, stack) {
+            out.push(Rect {
+                x: r.x + left as i16,
+                y: sy,
+                w,
+                h: sh,
+            });
+        }
+    }
+    out
+}
+
+/// dwm's grid: as many rows as columns (one column fewer when that is
+/// enough), filled column by column; the last column may have empty cells.
+pub fn grid(area: Rect, n: usize, gap: u16) -> Vec<Rect> {
+    if n == 0 {
+        return vec![];
+    }
+    if n == 1 {
+        return tile(area, 1, 0.5, gap, false);
+    }
+    let mut rows = 1usize;
+    while rows * rows < n {
+        rows += 1;
+    }
+    let cols = if (rows - 1) * rows >= n { rows - 1 } else { rows };
+    let g = outer_gap(area, rows, gap);
+    let r = inner(area, g);
+    let xs = split_weighted(r.w, g, cols, &[]);
+    let ys = split_weighted(r.h, g, rows, &[]);
+    (0..n)
+        .map(|i| {
+            let (x, w) = xs[(i / rows).min(cols - 1)];
+            let (y, h) = ys[i % rows];
+            Rect {
+                x: r.x + x as i16,
+                y: r.y + y as i16,
+                w,
+                h,
+            }
+        })
+        .collect()
+}
+
+/// dwm's gaplessgrid: columns of equal width, the right-hand columns one
+/// window taller, so no cell is ever empty.
+pub fn gapless_grid(area: Rect, n: usize, gap: u16) -> Vec<Rect> {
+    if n == 0 {
+        return vec![];
+    }
+    if n == 1 {
+        return tile(area, 1, 0.5, gap, false);
+    }
+    let mut cols = 1usize;
+    while cols * cols < n {
+        cols += 1;
+    }
+    if n == 5 {
+        cols = 2;
+    }
+    // Rows per column: the last `n % cols` columns hold one more.
+    let base = n / cols;
+    let extra = n % cols;
+    let g = outer_gap(area, base + 1, gap);
+    let r = inner(area, g);
+    let xs = split_weighted(r.w, g, cols, &[]);
+    let mut out = Vec::with_capacity(n);
+    for (c, (x, w)) in xs.into_iter().enumerate() {
+        let rows = if c >= cols - extra { base + 1 } else { base };
+        for (y, h) in split_weighted(r.h, g, rows, &[]) {
+            out.push(Rect {
+                x: r.x + x as i16,
+                y: r.y + y as i16,
+                w,
+                h,
+            });
+        }
+    }
+    out
+}
+
+/// dwm's deck: the masters as in tile, every stack window in the same
+/// place in the stack column (on top of each other, like a monocle).
+pub fn deck(
+    area: Rect,
+    n: usize,
+    nmaster: usize,
+    ratio: f32,
+    gap: u16,
+    weights: &[f32],
+) -> Vec<Rect> {
+    let nmaster = nmaster.max(1);
+    if n <= nmaster + 1 {
+        return tile_weighted(area, n, nmaster, ratio, gap, weights);
+    }
+    // Lay out masters and one stack window, then stack the rest there.
+    let mut out = tile_weighted(area, nmaster + 1, nmaster, ratio, gap, weights);
+    let slot = out[nmaster];
+    let g = outer_gap(area, n, gap);
+    let r = inner(area, g);
+    let slot = Rect {
+        y: r.y,
+        h: r.h,
+        ..slot
+    };
+    out[nmaster] = slot;
+    out.resize(n, slot);
+    out
+}
+
+/// How wide a Scroll column is, as a part of the screen (niri's presets).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollWidth {
+    Third,
+    Half,
+    TwoThirds,
+    Full,
+}
+
+impl ScrollWidth {
+    pub fn all() -> &'static [ScrollWidth] {
+        &[
+            ScrollWidth::Third,
+            ScrollWidth::Half,
+            ScrollWidth::TwoThirds,
+            ScrollWidth::Full,
+        ]
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ScrollWidth::Third => "1/3",
+            ScrollWidth::Half => "1/2",
+            ScrollWidth::TwoThirds => "2/3",
+            ScrollWidth::Full => "full",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "1/3" | "third" | "33" => Some(ScrollWidth::Third),
+            "1/2" | "half" | "50" => Some(ScrollWidth::Half),
+            "2/3" | "two-thirds" | "66" | "67" => Some(ScrollWidth::TwoThirds),
+            "full" | "1" | "1/1" | "100" => Some(ScrollWidth::Full),
+            _ => None,
+        }
+    }
+
+    /// The next preset, from full back to a third.
+    pub fn next(self) -> Self {
+        let all = Self::all();
+        let i = all.iter().position(|w| *w == self).unwrap_or(1);
+        all[(i + 1) % all.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        let all = Self::all();
+        let i = all.iter().position(|w| *w == self).unwrap_or(1);
+        all[(i + all.len() - 1) % all.len()]
+    }
+
+    fn parts(self) -> (u32, u32) {
+        match self {
+            ScrollWidth::Third => (1, 3),
+            ScrollWidth::Half => (1, 2),
+            ScrollWidth::TwoThirds => (2, 3),
+            ScrollWidth::Full => (1, 1),
+        }
+    }
+
+    /// The column width on a view `view` wide with `gap` between columns:
+    /// two halves (or three thirds) and their gaps fill the view exactly.
+    pub fn pixels(self, view: u16, gap: u16) -> u16 {
+        let (a, b) = self.parts();
+        let span = u32::from(view) + u32::from(gap);
+        ((span * a / b).saturating_sub(u32::from(gap))).max(1) as u16
+    }
 }
 
 /// How many adjacent Scroll columns are visible.
@@ -101,67 +406,155 @@ impl ScrollColumns {
             _ => None,
         }
     }
+
+    /// The width a new column gets on a workspace in this mode.
+    pub fn width(self) -> ScrollWidth {
+        match self {
+            Self::One => ScrollWidth::Full,
+            Self::Two => ScrollWidth::Half,
+        }
+    }
 }
 
-/// Minimum usable width for a two-column Scroll arrangement. Below this the
-/// window geometry falls back to one column while the selected mode is kept.
+/// Below this a column is too narrow to use: it is shown full width.
 pub const SCROLL_MIN_COLUMN_WIDTH: u16 = 240;
 
-/// Place a horizontal row of columns and expose `columns` of them starting at
-/// `start`. Every column gets a stable box, including boxes outside the work
-/// area; the window manager only maps the visible ones.
-pub fn scroll(area: Rect, n: usize, start: usize, columns: usize, gap: u16) -> Vec<Rect> {
-    if n == 0 {
-        return Vec::new();
+/// One Scroll column: its width and the size weights of its windows, top to
+/// bottom.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScrollColumn {
+    pub width: ScrollWidth,
+    pub weights: Vec<f32>,
+}
+
+/// Where the Scroll columns lie on the strip, and the view onto it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScrollStrip {
+    /// The gap between columns and around the view.
+    pub gap: u16,
+    /// The width of the view (the screen minus its outer gaps).
+    pub view: u16,
+    /// Each column's left edge on the strip and its width.
+    pub columns: Vec<(i32, u16)>,
+}
+
+impl ScrollStrip {
+    /// The whole strip's width.
+    pub fn total(&self) -> i32 {
+        self.columns
+            .last()
+            .map(|(x, w)| x + i32::from(*w))
+            .unwrap_or(0)
     }
-    let columns = columns.clamp(1, 2).min(n.max(1));
-    let effective = if columns == 2 && area.w < SCROLL_MIN_COLUMN_WIDTH.saturating_mul(2) {
-        1
-    } else {
-        columns
-    };
-    let g = if effective == 1 || n == 1 {
-        0
-    } else {
-        gap.min(area.w / 8)
-            .min((u32::from(area.h) / (n as u32 * 2).max(1)) as u16)
-    };
-    let x = area.x + i16::try_from(g).unwrap_or(0);
-    let y = area.y + i16::try_from(g).unwrap_or(0);
-    let w = area.w.saturating_sub(g * 2).max(1);
-    let h = area.h.saturating_sub(g * 2).max(1);
-    let cell = if effective == 2 {
-        w.saturating_sub(g) / 2
-    } else {
-        w
+
+    /// The largest view offset: the last column at the right edge.
+    pub fn max_offset(&self) -> i32 {
+        (self.total() - i32::from(self.view)).max(0)
     }
-    .max(1);
-    let second = if effective == 2 {
-        w.saturating_sub(g).saturating_sub(cell).max(1)
-    } else {
-        cell
-    };
-    let start = start.min(n.saturating_sub(effective));
-    (0..n)
-        .map(|i| {
-            let offset = i.saturating_sub(start);
-            let x = i32::from(x).saturating_add(
-                i32::try_from(offset)
-                    .unwrap_or(i32::MAX)
-                    .saturating_mul(i32::from(cell) + i32::from(g)),
-            );
-            Rect {
-                x: i16::try_from(x).unwrap_or(if x < 0 { i16::MIN } else { i16::MAX }),
-                y,
-                w: if effective == 2 && offset == 1 {
-                    second
-                } else {
-                    cell
-                },
-                h,
-            }
+
+    /// Whether column `i` lies wholly inside the view at `offset`.
+    pub fn visible(&self, i: usize, offset: i32) -> bool {
+        self.columns.get(i).is_some_and(|(x, w)| {
+            *x >= offset && x + i32::from(*w) <= offset + i32::from(self.view)
         })
-        .collect()
+    }
+
+    /// The view offset that shows column `focus`: unchanged when it is
+    /// visible already, otherwise moved as little as possible (`center`:
+    /// the column in the middle). Always within the strip.
+    pub fn reveal(&self, offset: i32, focus: Option<usize>, center: bool) -> i32 {
+        let mut offset = offset.clamp(0, self.max_offset());
+        if let Some(&(x, w)) = focus.and_then(|f| self.columns.get(f)) {
+            let view = i32::from(self.view);
+            let w = i32::from(w);
+            if center {
+                offset = x + w / 2 - view / 2;
+            } else if x < offset {
+                offset = x;
+            } else if x + w > offset + view {
+                offset = x + w - view;
+            }
+        }
+        offset.clamp(0, self.max_offset())
+    }
+}
+
+/// Lay out the strip of `columns` on `area`. A column narrower than
+/// [`SCROLL_MIN_COLUMN_WIDTH`] is shown full width.
+pub fn scroll_strip(area: Rect, columns: &[ScrollColumn], gap: u16) -> ScrollStrip {
+    let rows = columns.iter().map(|c| c.weights.len()).max().unwrap_or(1);
+    let effective = |c: &ScrollColumn, g: u16| -> ScrollWidth {
+        let view = area.w.saturating_sub(g * 2);
+        if c.width != ScrollWidth::Full && c.width.pixels(view, g) < SCROLL_MIN_COLUMN_WIDTH {
+            ScrollWidth::Full
+        } else {
+            c.width
+        }
+    };
+    let g0 = gap
+        .min(area.w / 8)
+        .min((u32::from(area.h) / (rows as u32 * 2).max(1)) as u16);
+    // One full column at a time and one window in each: no gaps, as a
+    // single window on any other layout.
+    let lone = columns
+        .iter()
+        .all(|c| effective(c, g0) == ScrollWidth::Full && c.weights.len() <= 1);
+    let g = if lone { 0 } else { g0 };
+    let view = area.w.saturating_sub(g * 2).max(1);
+    let mut x = 0i32;
+    let mut out = Vec::with_capacity(columns.len());
+    for c in columns {
+        let w = effective(c, g).pixels(view, g);
+        out.push((x, w));
+        x += i32::from(w) + i32::from(g);
+    }
+    ScrollStrip {
+        gap: g,
+        view,
+        columns: out,
+    }
+}
+
+/// Every window's rectangle on the screen for the view at `offset`, column
+/// by column and top to bottom, and whether its column is wholly visible.
+/// Columns outside the view get rectangles outside the screen.
+pub fn scroll_place(
+    area: Rect,
+    strip: &ScrollStrip,
+    columns: &[ScrollColumn],
+    offset: i32,
+) -> Vec<(Rect, bool)> {
+    let g = strip.gap;
+    let top = area.y + g as i16;
+    let height = area.h.saturating_sub(g * 2).max(1);
+    let mut out = Vec::new();
+    for (i, (c, &(x, w))) in columns.iter().zip(strip.columns.iter()).enumerate() {
+        let sx = i32::from(area.x) + i32::from(g) + x - offset;
+        let sx = sx.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let shown = strip.visible(i, offset);
+        for (y, h) in split_weighted(height, g, c.weights.len().max(1), &c.weights)
+            .into_iter()
+            .take(c.weights.len())
+        {
+            out.push((
+                Rect {
+                    x: sx,
+                    y: top + y as i16,
+                    w,
+                    h,
+                },
+                shown,
+            ));
+        }
+    }
+    out
+}
+
+/// The view offset `t` (0..=1) of the way from `from` to `to`, eased out.
+pub fn scroll_ease(from: i32, to: i32, t: f32) -> i32 {
+    let t = t.clamp(0.0, 1.0);
+    let eased = 1.0 - (1.0 - t).powi(3);
+    from + ((to - from) as f32 * eased).round() as i32
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -169,13 +562,30 @@ pub enum Layout {
     #[default]
     Tile,
     Left,
+    /// Masters on top, the stack side by side below (dwm's bstack).
+    Bstack,
+    /// Masters on top, the stack on top of each other below (bstackhoriz).
+    BstackHoriz,
     Monocle,
+    /// Masters left, the stack as a monocle on the right (dwm's deck).
+    Deck,
     Centered,
     /// Centered master with floating side windows (dwm's centeredfloatingmaster).
     CenteredFloat,
+    Grid,
+    GaplessGrid,
     Fibonacci,
     Floating,
     Scroll,
+}
+
+/// What every layout UI shows about a layout (`niructl layouts --json`).
+pub struct LayoutInfo {
+    pub label: &'static str,
+    /// The default key that selects it.
+    pub key: &'static str,
+    /// One Nerd Font glyph.
+    pub icon: &'static str,
 }
 
 impl Layout {
@@ -184,37 +594,99 @@ impl Layout {
         match self {
             Layout::Tile => "tile",
             Layout::Left => "left",
+            Layout::Bstack => "bstack",
+            Layout::BstackHoriz => "bstack-horizontal",
             Layout::Monocle => "monocle",
+            Layout::Deck => "deck",
             Layout::Centered => "centered",
             Layout::CenteredFloat => "centeredfloat",
+            Layout::Grid => "grid",
+            Layout::GaplessGrid => "gaplessgrid",
             Layout::Fibonacci => "fibonacci",
             Layout::Floating => "floating",
             Layout::Scroll => "scroll",
         }
     }
 
+    /// The layout a name (or a known alias) refers to.
+    pub fn from_name(name: &str) -> Option<Self> {
+        let name = name.trim();
+        let alias = match name {
+            "bstackhoriz" | "bstack-horiz" | "bstack_horizontal" => "bstack-horizontal",
+            "gapless-grid" | "gapless_grid" => "gaplessgrid",
+            "centered-float" | "centeredfloatingmaster" => "centeredfloat",
+            other => other,
+        };
+        Self::all().iter().copied().find(|l| l.name() == alias)
+    }
+
     /// One line of explanation, shown by `niructl layouts`.
-    #[allow(dead_code)]
     pub fn describe(self) -> &'static str {
         match self {
             Layout::Tile => "master left, stack right (the default)",
             Layout::Left => "master right, stack left",
-            Layout::Monocle => "one window fills the screen, the rest behind it",
+            Layout::Bstack => "master on top, the stack side by side below",
+            Layout::BstackHoriz => "master on top, the stack in rows below",
+            Layout::Monocle => "one window fills the screen, the rest behind it (tabs)",
+            Layout::Deck => "master left, the stack on top of each other right (tabs)",
             Layout::Centered => "master in the middle, stack either side",
             Layout::CenteredFloat => "master centred at 70% height, the rest floating",
+            Layout::Grid => "an even grid, filled column by column",
+            Layout::GaplessGrid => "a grid without empty cells",
             Layout::Fibonacci => "spiral split, each window half of the rest",
             Layout::Floating => "nothing is tiled, windows keep their own size",
-            Layout::Scroll => "one window per column, one or two columns visible",
+            Layout::Scroll => {
+                "columns on a strip that scrolls sideways; widths 1/3, 1/2, 2/3 or full"
+            }
         }
     }
 
+    pub fn info(self) -> LayoutInfo {
+        let (label, key, icon) = match self {
+            Layout::Tile => ("Tile", "Super+T", "\u{f0bd8}"),
+            Layout::Left => ("Left", "Super+Y", "\u{f0bd9}"),
+            Layout::Bstack => ("Bottom stack", "Super+Ctrl+B", "\u{f0bd7}"),
+            Layout::BstackHoriz => ("Bottom stack, rows", "Super+Ctrl+Shift+B", "\u{f0bd6}"),
+            Layout::Monocle => ("Monocle", "Super+M", "\u{f05af}"),
+            Layout::Deck => ("Deck", "Super+Ctrl+D", "\u{f1b7c}"),
+            Layout::Centered => ("Centered", "Super+C", "\u{f0bd5}"),
+            Layout::CenteredFloat => ("Centered floating", "Super+U", "\u{f1360}"),
+            Layout::Grid => ("Grid", "Super+Ctrl+G", "\u{f0570}"),
+            Layout::GaplessGrid => ("Gapless grid", "Super+Ctrl+Shift+G", "\u{f11d9}"),
+            Layout::Fibonacci => ("Fibonacci", "Super+Ctrl+E", "\u{f0bd4}"),
+            Layout::Floating => ("Floating", "Super+F", "\u{f05b0}"),
+            Layout::Scroll => ("Scroll", "Super+Ctrl+S", "\u{f0fcc}"),
+        };
+        LayoutInfo { label, key, icon }
+    }
+
+    /// Layouts that put several windows in one place, one on top: the bar
+    /// shows those windows as tabs.
+    pub fn has_tabs(self) -> bool {
+        matches!(self, Layout::Monocle | Layout::Deck)
+    }
+
+    /// Layouts where a window's size weight (cfact) counts.
+    pub fn uses_cfacts(self) -> bool {
+        matches!(
+            self,
+            Layout::Tile | Layout::Left | Layout::Bstack | Layout::BstackHoriz | Layout::Deck
+        )
+    }
+
+    /// In display and cycling order.
     pub fn all() -> &'static [Layout] {
         &[
             Layout::Tile,
             Layout::Left,
+            Layout::Bstack,
+            Layout::BstackHoriz,
             Layout::Monocle,
+            Layout::Deck,
             Layout::Centered,
             Layout::CenteredFloat,
+            Layout::Grid,
+            Layout::GaplessGrid,
             Layout::Fibonacci,
             Layout::Floating,
             Layout::Scroll,
@@ -246,9 +718,29 @@ impl Layout {
         ratio: f32,
         gap: u16,
     ) -> Vec<Rect> {
+        self.arrange_weighted(area, n, nmaster, ratio, gap, &[])
+    }
+
+    /// Lay out `n` tiles. `weights` are the windows' size weights (cfacts)
+    /// in tiling order; layouts that do not use them ignore them, and a
+    /// missing weight is 1. Scroll is laid out by [`scroll_place`].
+    pub fn arrange_weighted(
+        self,
+        area: Rect,
+        n: usize,
+        nmaster: usize,
+        ratio: f32,
+        gap: u16,
+        weights: &[f32],
+    ) -> Vec<Rect> {
         match self {
             Self::Monocle => tile(area, n, ratio, gap, true),
-            Self::Left => tile_with_master(area, n, nmaster, ratio, gap)
+            Self::Bstack => bstack(area, n, nmaster, ratio, gap, weights, false),
+            Self::BstackHoriz => bstack(area, n, nmaster, ratio, gap, weights, true),
+            Self::Deck => deck(area, n, nmaster, ratio, gap, weights),
+            Self::Grid => grid(area, n, gap),
+            Self::GaplessGrid => gapless_grid(area, n, gap),
+            Self::Left => tile_weighted(area, n, nmaster, ratio, gap, weights)
                 .into_iter()
                 .map(|r| Rect {
                     x: area.x
@@ -335,7 +827,19 @@ impl Layout {
                 }
                 out
             }
-            Self::Scroll => scroll(area, n, 0, 2, gap),
+            Self::Scroll => {
+                let columns: Vec<ScrollColumn> = (0..n)
+                    .map(|_| ScrollColumn {
+                        width: ScrollWidth::Half,
+                        weights: vec![1.0],
+                    })
+                    .collect();
+                let strip = scroll_strip(area, &columns, gap);
+                scroll_place(area, &strip, &columns, 0)
+                    .into_iter()
+                    .map(|(r, _)| r)
+                    .collect()
+            }
             Self::Fibonacci if n > 1 => {
                 let g = gap.min(area.w / 10).min(area.h / 10);
                 let mut r = Rect {
@@ -363,7 +867,7 @@ impl Layout {
                 out.push(r);
                 out
             }
-            _ => tile_with_master(area, n, nmaster, ratio, gap),
+            _ => tile_weighted(area, n, nmaster, ratio, gap, weights),
         }
     }
 }
@@ -419,7 +923,11 @@ mod tests {
     #[test]
     fn layouts_stay_in_bounds() {
         for layout in Layout::all() {
-            if matches!(*layout, Layout::Floating | Layout::Scroll) {
+            if matches!(*layout, Layout::Floating) {
+                continue;
+            }
+            if *layout == Layout::Scroll {
+                // Off-screen columns lie outside by design.
                 continue;
             }
             for n in 1..12 {
@@ -435,45 +943,230 @@ mod tests {
         }
     }
 
-    #[test]
-    fn scroll_exposes_an_adjacent_pair_and_one_column_fills() {
-        let area = area();
-        let pair = scroll(area, 4, 0, 2, 8);
-        assert_eq!(pair.len(), 4);
-        assert!(pair[0].x < pair[1].x);
-        assert!(pair[0].w > 0 && pair[1].w > 0);
-        assert!(i32::from(pair[1].x) + i32::from(pair[1].w) <= 1920);
-        let next = scroll(area, 4, 1, 2, 8);
-        assert!(next[1].x < next[2].x);
-        let one = scroll(area, 4, 2, 1, 8);
-        assert_eq!(one[2].x, area.x);
-        assert_eq!(one[2].w, area.w);
-        let narrow = scroll(
-            Rect {
-                x: 0,
-                y: 0,
-                w: 400,
-                h: 300,
-            },
-            3,
-            1,
-            2,
-            8,
-        );
-        assert_eq!(narrow[1].w, 400);
-        assert_eq!(narrow[1].x, 0);
+    fn cols(widths: &[ScrollWidth], rows: &[usize]) -> Vec<ScrollColumn> {
+        widths
+            .iter()
+            .zip(rows)
+            .map(|(w, r)| ScrollColumn {
+                width: *w,
+                weights: vec![1.0; *r],
+            })
+            .collect()
     }
 
     #[test]
-    fn scroll_mode_toggles_and_clamps_the_viewport() {
+    fn scroll_halves_show_an_adjacent_pair_and_a_full_column_fills() {
+        let area = area();
+        let c = cols(&[ScrollWidth::Half; 4], &[1, 1, 1, 1]);
+        let strip = scroll_strip(area, &c, 8);
+        let placed = scroll_place(area, &strip, &c, 0);
+        assert_eq!(placed.len(), 4);
+        assert!(placed[0].1 && placed[1].1 && !placed[2].1 && !placed[3].1);
+        // The pair fills the view exactly: gap, half, gap, half, gap.
+        let right = i32::from(placed[1].0.x) + i32::from(placed[1].0.w);
+        assert_eq!(right, 1920 - 8);
+        assert_eq!(placed[0].0.x, 8);
+        // Revealing the third column moves the view by one column.
+        let offset = strip.reveal(0, Some(2), false);
+        let placed = scroll_place(area, &strip, &c, offset);
+        assert!(!placed[0].1 && placed[1].1 && placed[2].1 && !placed[3].1);
+        // A lone full column has no gaps, like a lone tile.
+        let one = cols(&[ScrollWidth::Full], &[1]);
+        let strip = scroll_strip(area, &one, 8);
+        let placed = scroll_place(area, &strip, &one, 0);
+        assert_eq!(placed[0].0, area);
+    }
+
+    #[test]
+    fn scroll_presets_fill_the_view_and_narrow_screens_fall_back_to_full() {
+        for (w, n) in [(ScrollWidth::Third, 3), (ScrollWidth::Half, 2)] {
+            let total = u32::from(w.pixels(1904, 8)) * n + 8 * (n - 1);
+            assert!((1902..=1904).contains(&total), "{w:?}: {total}");
+        }
+        assert_eq!(ScrollWidth::Full.pixels(1904, 8), 1904);
+        assert!(ScrollWidth::TwoThirds.pixels(1904, 8) > ScrollWidth::Half.pixels(1904, 8));
+        let narrow = Rect {
+            x: 0,
+            y: 0,
+            w: 400,
+            h: 300,
+        };
+        let c = cols(&[ScrollWidth::Half; 3], &[1, 1, 1]);
+        let strip = scroll_strip(narrow, &c, 8);
+        assert_eq!(strip.columns[1].1, strip.view);
+        // Width presets cycle and parse.
+        assert_eq!(ScrollWidth::Full.next(), ScrollWidth::Third);
+        assert_eq!(ScrollWidth::Third.prev(), ScrollWidth::Full);
+        for w in ScrollWidth::all() {
+            assert_eq!(ScrollWidth::parse(w.name()), Some(*w));
+        }
+        assert_eq!(ScrollWidth::parse("3/4"), None);
+    }
+
+    #[test]
+    fn scroll_columns_stack_their_windows_by_weight() {
+        let area = area();
+        let mut c = cols(&[ScrollWidth::Half, ScrollWidth::Half], &[2, 1]);
+        c[0].weights = vec![3.0, 1.0];
+        let strip = scroll_strip(area, &c, 8);
+        let placed = scroll_place(area, &strip, &c, 0);
+        assert_eq!(placed.len(), 3);
+        let (a, b) = (placed[0].0, placed[1].0);
+        assert_eq!(a.x, b.x, "same column");
+        assert!(a.h > b.h * 2, "the heavier window is taller: {a:?} {b:?}");
+        assert_eq!(i32::from(b.y) + i32::from(b.h), 1080 - 8);
+    }
+
+    #[test]
+    fn scroll_reveal_moves_little_or_centres_and_stays_in_the_strip() {
+        let c = cols(&[ScrollWidth::Third; 6], &[1; 6]);
+        let strip = scroll_strip(area(), &c, 8);
+        // Visible already: unchanged.
+        assert_eq!(strip.reveal(0, Some(1), false), 0);
+        // To the right: the column ends at the right edge.
+        let o = strip.reveal(0, Some(4), false);
+        assert!(strip.visible(4, o) && strip.visible(2, o) && !strip.visible(1, o));
+        // Centring puts the column in the middle.
+        let o = strip.reveal(0, Some(3), true);
+        let (x, w) = strip.columns[3];
+        let mid = x + i32::from(w) / 2 - o;
+        assert!((mid - i32::from(strip.view) / 2).abs() <= 1);
+        // Never beyond either end.
+        assert_eq!(strip.reveal(0, Some(0), true), 0);
+        assert_eq!(strip.reveal(99_999, Some(5), true), strip.max_offset());
+        assert_eq!(scroll_ease(0, 100, 0.0), 0);
+        assert_eq!(scroll_ease(0, 100, 1.0), 100);
+        assert!(scroll_ease(0, 100, 0.5) > 50, "eased out");
+    }
+
+    #[test]
+    fn scroll_mode_toggles() {
         assert_eq!(ScrollColumns::default(), ScrollColumns::Two);
         assert_eq!(ScrollColumns::Two.toggle(), ScrollColumns::One);
         assert_eq!(ScrollColumns::One.toggle(), ScrollColumns::Two);
         assert_eq!(ScrollColumns::from_count(1), Some(ScrollColumns::One));
-        assert_eq!(ScrollColumns::from_count(2), Some(ScrollColumns::Two));
         assert_eq!(ScrollColumns::from_count(3), None);
-        let boxes = scroll(area(), 4, 99, 2, 8);
-        assert!(i32::from(boxes[3].x) + i32::from(boxes[3].w) <= 1920);
+        assert_eq!(ScrollColumns::Two.width(), ScrollWidth::Half);
+        assert_eq!(ScrollColumns::One.width(), ScrollWidth::Full);
+    }
+
+    fn inside(r: Rect) -> bool {
+        r.w > 0
+            && r.h > 0
+            && r.x >= 0
+            && r.y >= 28
+            && i32::from(r.x) + i32::from(r.w) <= 1920
+            && i32::from(r.y) + i32::from(r.h) <= 1080
+    }
+
+    fn overlap(a: Rect, b: Rect) -> bool {
+        let (ax, ay, bx, by) = (i32::from(a.x), i32::from(a.y), i32::from(b.x), i32::from(b.y));
+        ax < bx + i32::from(b.w)
+            && bx < ax + i32::from(a.w)
+            && ay < by + i32::from(b.h)
+            && by < ay + i32::from(a.h)
+    }
+
+    #[test]
+    fn bstack_puts_masters_on_top_and_the_stack_below() {
+        let v = bstack(area(), 4, 1, 0.6, 8, &[], false);
+        assert_eq!(v.len(), 4);
+        assert!(v[0].w > 1800, "one master spans the width");
+        for s in &v[1..] {
+            assert!(s.y > v[0].y + v[0].h as i16, "stack below the master");
+            assert_eq!(s.y, v[1].y, "side by side");
+        }
+        assert!(v[1].x < v[2].x && v[2].x < v[3].x);
+        assert!(f32::from(v[0].h) / f32::from(1080u16 - 28 - 24) > 0.55);
+        let rows = bstack(area(), 4, 1, 0.6, 8, &[], true);
+        for s in &rows[1..] {
+            assert_eq!(s.x, rows[1].x, "one row each");
+            assert_eq!(s.w, rows[1].w);
+        }
+        assert!(rows[1].y < rows[2].y && rows[2].y < rows[3].y);
+        // Two masters side by side on top.
+        let two = bstack(area(), 4, 2, 0.5, 8, &[], false);
+        assert_eq!(two[0].y, two[1].y);
+        assert!(two[0].x < two[1].x);
+        for (i, a) in two.iter().enumerate() {
+            for b in &two[i + 1..] {
+                assert!(!overlap(*a, *b), "{a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn grids_fill_without_overlap_and_gapless_has_no_hole() {
+        for n in 1..=12 {
+            for boxes in [grid(area(), n, 8), gapless_grid(area(), n, 8)] {
+                assert_eq!(boxes.len(), n);
+                for (i, a) in boxes.iter().enumerate() {
+                    assert!(inside(*a), "n={n} {a:?}");
+                    for b in &boxes[i + 1..] {
+                        assert!(!overlap(*a, *b), "n={n} {a:?} {b:?}");
+                    }
+                }
+            }
+        }
+        // Four windows: two by two.
+        let g = grid(area(), 4, 0);
+        assert_eq!(g[0].x, g[1].x);
+        assert_eq!(g[0].y, g[2].y);
+        // Gapless with five: columns of two and three reach the bottom.
+        let g = gapless_grid(area(), 5, 0);
+        assert_eq!(i32::from(g[1].y) + i32::from(g[1].h), 1080);
+        assert_eq!(i32::from(g[4].y) + i32::from(g[4].h), 1080);
+        assert_eq!(g[2].x, g[4].x);
+    }
+
+    #[test]
+    fn deck_stacks_every_stack_window_in_one_place() {
+        let v = deck(area(), 5, 1, 0.55, 8, &[]);
+        assert_eq!(v.len(), 5);
+        for s in &v[2..] {
+            assert_eq!(*s, v[1]);
+        }
+        assert!(!overlap(v[0], v[1]));
+        // With a single stack window deck is tile.
+        assert_eq!(deck(area(), 2, 1, 0.55, 8, &[]), tile(area(), 2, 0.55, 8, false));
+    }
+
+    #[test]
+    fn cfacts_weigh_the_stack_and_equal_weights_change_nothing() {
+        let plain = tile_with_master(area(), 4, 1, 0.55, 8);
+        let ones = tile_weighted(area(), 4, 1, 0.55, 8, &[1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(plain, ones);
+        let heavy = tile_weighted(area(), 4, 1, 0.55, 8, &[1.0, 2.0, 1.0, 1.0]);
+        assert!(heavy[1].h > heavy[2].h * 3 / 2, "{heavy:?}");
+        assert_eq!(heavy[2].h.abs_diff(heavy[3].h) <= 1, true);
+        // The bottom edge stays exact.
+        let last = heavy[3];
+        assert_eq!(i32::from(last.y) + i32::from(last.h), 1080 - 8);
+        assert_eq!(clamp_cfact(10.0), CFACT_MAX);
+        assert_eq!(clamp_cfact(0.0), CFACT_MIN);
+        assert_eq!(clamp_cfact(f32::NAN), CFACT_DEFAULT);
+        // bstack weighs widths.
+        let b = bstack(area(), 3, 1, 0.5, 8, &[1.0, 3.0, 1.0], false);
+        assert!(b[1].w > b[2].w * 2);
+        // Layouts without cfacts ignore them.
+        assert_eq!(
+            Layout::Grid.arrange_weighted(area(), 3, 1, 0.5, 8, &[4.0, 1.0, 1.0]),
+            grid(area(), 3, 8)
+        );
+    }
+
+    #[test]
+    fn names_round_trip_and_info_is_complete() {
+        for l in Layout::all() {
+            assert_eq!(Layout::from_name(l.name()), Some(*l));
+            let info = l.info();
+            assert!(!info.label.is_empty() && info.key.starts_with("Super+"));
+            assert_eq!(info.icon.chars().count(), 1);
+        }
+        assert_eq!(Layout::from_name("bstackhoriz"), Some(Layout::BstackHoriz));
+        assert_eq!(Layout::from_name("nope"), None);
+        assert!(Layout::Monocle.has_tabs() && Layout::Deck.has_tabs());
+        assert!(!Layout::Tile.has_tabs());
     }
 
     #[test]

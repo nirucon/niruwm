@@ -14,6 +14,8 @@ mod bindings;
 mod config;
 #[path = "../config_tools.rs"]
 mod config_tools;
+#[path = "../desktop_mode.rs"]
+mod desktop_mode;
 #[path = "../display_auto.rs"]
 mod display_auto;
 #[path = "../keysheet.rs"]

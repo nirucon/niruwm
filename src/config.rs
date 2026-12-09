@@ -63,6 +63,8 @@ pub struct Config {
     /// Picture-in-picture (`[pip]`, NIRUWM 0.32): a small window that stays
     /// in a corner on every workspace of its screen.
     pub pip: PipConfig,
+    /// The Scroll layout (`[scroll]`, NIRUWM 0.43).
+    pub scroll: ScrollConfig,
     /// Manual night-light settings shared by `niructl` and the WM.
     pub nightlight: NightlightConfig,
     /// Screensaver and lock timing. Read by NIRUIDLE, accepted here so the
@@ -108,6 +110,27 @@ impl Default for PipConfig {
             size: 25,
             corner: "bottom-right".into(),
             auto: true,
+        }
+    }
+}
+
+/// `[scroll]`: how the Scroll layout moves its view (NIRUWM 0.43).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScrollConfig {
+    /// How long the view takes to slide to the focused column, in
+    /// milliseconds (0 to 1000; 0 jumps at once).
+    pub animation_ms: u32,
+    /// `never` (default): the view moves only as far as needed to show the
+    /// focused column. `always`: the focused column is centred.
+    pub center: String,
+}
+
+impl Default for ScrollConfig {
+    fn default() -> Self {
+        Self {
+            animation_ms: 160,
+            center: "never".into(),
         }
     }
 }
@@ -866,12 +889,17 @@ impl BatteryConfig {
 }
 
 /// Every layout name a workspace can start with.
-pub const VALID_LAYOUTS: [&str; 8] = [
+pub const VALID_LAYOUTS: [&str; 13] = [
     "tile",
     "left",
+    "bstack",
+    "bstack-horizontal",
     "monocle",
+    "deck",
     "centered",
     "centeredfloat",
+    "grid",
+    "gaplessgrid",
     "floating",
     "fibonacci",
     "scroll",
@@ -1200,6 +1228,7 @@ impl Default for Config {
             studio: StudioConfig::default(),
             rules: Vec::new(),
             pip: PipConfig::default(),
+            scroll: ScrollConfig::default(),
             weather_latitude: 0.0,
             weather_longitude: 0.0,
             restore_session: false,
@@ -1684,6 +1713,12 @@ impl Config {
             || self.launcher.is_empty()
         {
             return Err("Invalid geometry or empty command".into());
+        }
+        if self.scroll.animation_ms > 1000 {
+            return Err("scroll.animation_ms must be 0 to 1000".into());
+        }
+        if !matches!(self.scroll.center.as_str(), "never" | "always") {
+            return Err("scroll.center must be never or always".into());
         }
         if !(10..=60).contains(&self.pip.size) {
             return Err("pip.size must be 10..60 (percent of the screen width)".into());
@@ -2288,6 +2323,9 @@ pub fn dump() -> Result<String> {
             p.name, p.workspaces, p.primary
         ));
     }
+    out.push_str("\n[scroll]\n");
+    out.push_str(&format!("animation_ms = {}\n", c.scroll.animation_ms));
+    out.push_str(&format!("center = {:?}\n", c.scroll.center));
     out.push_str("\n[wallpaper]\n");
     out.push_str(&format!("enabled = {}\n", c.wallpaper.enabled));
     out.push_str(&format!("dir = {:?}\n", c.wallpaper.dir));

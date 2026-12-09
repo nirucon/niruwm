@@ -142,7 +142,73 @@ pub enum Action {
     Mark(MarkOp, Option<char>),
     /// Enter a binding mode (`mode resize`); `mode default` leaves it.
     Mode(String),
+    /// The focused window's size weight in the stack (dwm's cfacts).
+    Cfact(CfactChange),
+    /// The focused Scroll column's width: a preset, or the next/previous.
+    ScrollWidth(ScrollWidthChange),
+    /// Scroll: take the first window of the next column into this one.
+    ScrollConsume,
+    /// Scroll: the focused window leaves its column for a column of its own.
+    ScrollExpel,
+    /// Scroll: put the focused column in the middle of the screen.
+    ScrollCenter,
+    /// The focused workspace's master ratio: set, or change by a step.
+    MasterRatio(Step),
+    /// The focused workspace's master count: set, or change by a step.
+    MasterCount(Step),
+    /// Focus a window by id, wherever it is (its screen and workspace).
+    FocusWindow(u32),
+    /// Close a window by id.
+    CloseWindow(u32),
+    /// The desktop mode (`normal` ends the chosen one), with an optional
+    /// time limit in minutes.
+    DesktopMode(String, Option<u32>),
 }
+
+/// A change of a window's size weight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CfactChange {
+    By(f32),
+    Set(f32),
+    Reset,
+}
+
+/// A change of the Scroll column width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScrollWidthChange {
+    Set(crate::layout::ScrollWidth),
+    Next,
+    Prev,
+}
+
+/// An absolute value or a relative step (`0.55`, `+0.05`, `-1`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Set(f32),
+    By(f32),
+}
+
+impl Step {
+    pub fn parse(text: &str) -> Option<Self> {
+        let t = text.trim();
+        let v: f32 = t.parse().ok().filter(|v: &f32| v.is_finite())?;
+        Some(if t.starts_with('+') || t.starts_with('-') {
+            Step::By(v)
+        } else {
+            Step::Set(v)
+        })
+    }
+
+    pub fn apply(self, current: f32) -> f32 {
+        match self {
+            Step::Set(v) => v,
+            Step::By(d) => current + d,
+        }
+    }
+}
+
+/// The desktop modes NIRUWM knows, in menu order.
+pub const DESKTOP_MODES: &[&str] = &["normal", "focus", "meeting", "present", "studio", "game"];
 
 /// A direction for focus, swap and resize.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,50 +292,66 @@ pub enum LayoutId {
     Floating,
     Fibonacci,
     Scroll,
+    Bstack,
+    #[serde(rename = "bstack-horizontal")]
+    BstackHoriz,
+    Deck,
+    Grid,
+    GaplessGrid,
 }
 
 impl LayoutId {
-    /// The layout a name refers to, if any.
+    const ALL: [LayoutId; 13] = [
+        LayoutId::Tile,
+        LayoutId::Monocle,
+        LayoutId::Left,
+        LayoutId::Centered,
+        LayoutId::Fibonacci,
+        LayoutId::Floating,
+        LayoutId::CenteredFloat,
+        LayoutId::Scroll,
+        LayoutId::Bstack,
+        LayoutId::BstackHoriz,
+        LayoutId::Deck,
+        LayoutId::Grid,
+        LayoutId::GaplessGrid,
+    ];
+
+    /// The layout a name (or alias) refers to, if any.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "tile" => Some(LayoutId::Tile),
-            "left" => Some(LayoutId::Left),
-            "monocle" => Some(LayoutId::Monocle),
-            "centered" => Some(LayoutId::Centered),
-            "centeredfloat" => Some(LayoutId::CenteredFloat),
-            "floating" => Some(LayoutId::Floating),
-            "fibonacci" => Some(LayoutId::Fibonacci),
-            "scroll" => Some(LayoutId::Scroll),
-            _ => None,
-        }
+        let layout = crate::layout::Layout::from_name(name)?;
+        Self::ALL.iter().copied().find(|id| id.layout() == layout)
     }
 
     /// The value the control channel carries for this layout.
     #[allow(dead_code)] // used by niructl, which shares this file
     pub fn code(self) -> u32 {
-        match self {
-            LayoutId::Tile => 0,
-            LayoutId::Monocle => 1,
-            LayoutId::Left => 2,
-            LayoutId::Centered => 3,
-            LayoutId::Fibonacci => 4,
-            LayoutId::Floating => 5,
-            LayoutId::CenteredFloat => 6,
-            LayoutId::Scroll => 7,
-        }
+        Self::ALL.iter().position(|id| *id == self).unwrap_or(0) as u32
+    }
+
+    /// The layout a control channel value names.
+    #[allow(dead_code)] // used by the window manager
+    pub fn from_code(code: u32) -> Option<Self> {
+        Self::ALL.get(code as usize).copied()
     }
 
     /// The layout itself.
     pub fn layout(self) -> crate::layout::Layout {
+        use crate::layout::Layout;
         match self {
-            LayoutId::Tile => crate::layout::Layout::Tile,
-            LayoutId::Left => crate::layout::Layout::Left,
-            LayoutId::Monocle => crate::layout::Layout::Monocle,
-            LayoutId::Centered => crate::layout::Layout::Centered,
-            LayoutId::CenteredFloat => crate::layout::Layout::CenteredFloat,
-            LayoutId::Floating => crate::layout::Layout::Floating,
-            LayoutId::Fibonacci => crate::layout::Layout::Fibonacci,
-            LayoutId::Scroll => crate::layout::Layout::Scroll,
+            LayoutId::Tile => Layout::Tile,
+            LayoutId::Left => Layout::Left,
+            LayoutId::Monocle => Layout::Monocle,
+            LayoutId::Centered => Layout::Centered,
+            LayoutId::CenteredFloat => Layout::CenteredFloat,
+            LayoutId::Floating => Layout::Floating,
+            LayoutId::Fibonacci => Layout::Fibonacci,
+            LayoutId::Scroll => Layout::Scroll,
+            LayoutId::Bstack => Layout::Bstack,
+            LayoutId::BstackHoriz => Layout::BstackHoriz,
+            LayoutId::Deck => Layout::Deck,
+            LayoutId::Grid => Layout::Grid,
+            LayoutId::GaplessGrid => Layout::GaplessGrid,
         }
     }
 }
@@ -532,6 +614,26 @@ impl Action {
         add("super+ctrl+e", "layout fibonacci");
         add("super+ctrl+s", "layout scroll");
         add("super+ctrl+shift+s", "scroll_columns toggle");
+        // NIRUWM 0.43 layouts, on Super+Ctrl with a letter for each; Shift
+        // gives the variant. All free before and the same on every layout
+        // (no AltGr symbol keys).
+        add("super+ctrl+b", "layout bstack");
+        add("super+ctrl+shift+b", "layout bstack-horizontal");
+        add("super+ctrl+d", "layout deck");
+        add("super+ctrl+g", "layout grid");
+        add("super+ctrl+shift+g", "layout gaplessgrid");
+        // Size weights in the stack (dwm's cfacts): Shift with the master
+        // ratio keys H and L, O resets.
+        add("super+shift+l", "cfact +0.25");
+        add("super+shift+h", "cfact -0.25");
+        add("super+shift+o", "cfact reset");
+        // Scroll (niri style): column width presets, columns of several
+        // windows, the focused column in the middle.
+        add("super+ctrl+w", "scroll_width next");
+        add("super+ctrl+shift+w", "scroll_width prev");
+        add("super+ctrl+i", "scroll_consume");
+        add("super+ctrl+x", "scroll_expel");
+        add("super+ctrl+shift+c", "scroll_center");
         add("super+ctrl+comma", "layout_prev");
         add("super+ctrl+period", "layout_next");
         add("super+shift+space", "toggle_float");
@@ -638,6 +740,7 @@ impl Action {
         // Marks: the next key press is the letter.
         add("super+alt+k", "mark_set");
         add("super+alt+g", "mark_goto");
+        add("super+alt+shift+k", "mark_clear");
         // The resize mode: arrows or H/J/K/L, Escape or Enter to leave.
         add("super+alt+r", "mode resize");
         let mut mode = |keys: &str, action: &str| {
@@ -752,17 +855,66 @@ pub fn parse_action(spec: &str) -> Result<Action, String> {
         "togglemovetotag" => Action::ToggleMoveToTag(num()?),
         "tag_next" => Action::NextTag(1),
         "tag_prev" => Action::NextTag(-1),
-        "layout" => Action::SetLayout(match arg()? {
-            "tile" => LayoutId::Tile,
-            "left" => LayoutId::Left,
-            "monocle" => LayoutId::Monocle,
-            "centered" => LayoutId::Centered,
-            "centeredfloat" => LayoutId::CenteredFloat,
-            "floating" => LayoutId::Floating,
-            "fibonacci" => LayoutId::Fibonacci,
-            "scroll" => LayoutId::Scroll,
-            other => return Err(format!("unknown layout: {other}")),
+        "layout" => Action::SetLayout(
+            LayoutId::from_name(arg()?).ok_or_else(|| format!("unknown layout: {rest}"))?,
+        ),
+        "cfact" => Action::Cfact(match arg()? {
+            "reset" | "default" => CfactChange::Reset,
+            text => match Step::parse(text) {
+                Some(Step::By(d)) => CfactChange::By(d),
+                Some(Step::Set(v)) if v > 0.0 => CfactChange::Set(v),
+                _ => return Err(format!("cfact: +N, -N, N or reset, not {text:?}")),
+            },
         }),
+        "scroll_width" => Action::ScrollWidth(match arg()? {
+            "next" | "cycle" => ScrollWidthChange::Next,
+            "prev" | "previous" => ScrollWidthChange::Prev,
+            text => ScrollWidthChange::Set(crate::layout::ScrollWidth::parse(text).ok_or_else(
+                || format!("scroll_width: 1/3, 1/2, 2/3, full, next or prev, not {text:?}"),
+            )?),
+        }),
+        "scroll_consume" => Action::ScrollConsume,
+        "scroll_expel" => Action::ScrollExpel,
+        "scroll_center" | "scroll_centre" => Action::ScrollCenter,
+        "master_ratio" => Action::MasterRatio(
+            Step::parse(arg()?).ok_or_else(|| format!("master_ratio: 0.55, +0.05 or -0.05, not {rest:?}"))?,
+        ),
+        "nmaster" | "master_count" => Action::MasterCount(
+            Step::parse(arg()?)
+                .filter(|s| match s {
+                    Step::Set(v) | Step::By(v) => v.fract() == 0.0,
+                })
+                .ok_or_else(|| format!("nmaster: N, +1 or -1, not {rest:?}"))?,
+        ),
+        "focus_window" | "close_window" => {
+            let id = window_id(arg()?)
+                .ok_or_else(|| format!("{verb}: {rest} is not a window id (decimal or 0x hex)"))?;
+            if verb == "focus_window" {
+                Action::FocusWindow(id)
+            } else {
+                Action::CloseWindow(id)
+            }
+        }
+        "desktop_mode" => {
+            let mut words = arg()?.split_whitespace();
+            let name = words.next().unwrap_or("");
+            if !DESKTOP_MODES.contains(&name) {
+                return Err(format!(
+                    "desktop_mode: one of {}, not {name:?}",
+                    DESKTOP_MODES.join(", ")
+                ));
+            }
+            let minutes = match words.next() {
+                None => None,
+                Some(m) => Some(
+                    m.parse::<u32>()
+                        .ok()
+                        .filter(|m| (1..=1440).contains(m))
+                        .ok_or_else(|| format!("desktop_mode: minutes 1 to 1440, not {m:?}"))?,
+                ),
+            };
+            Action::DesktopMode(name.to_string(), minutes)
+        }
         "scroll_columns" => match arg()? {
             "1" => Action::SetScrollColumns(crate::layout::ScrollColumns::One),
             "2" => Action::SetScrollColumns(crate::layout::ScrollColumns::Two),
@@ -823,10 +975,10 @@ pub fn parse_action(spec: &str) -> Result<Action, String> {
         "swap_dir" | "swap" => Action::SwapDir(dir_arg(verb, arg()?)?),
         "resize" => Action::Resize(dir_arg(verb, arg()?)?),
         "tag_back" | "workspace_back_and_forth" | "back_and_forth" => Action::TagBack,
-        "mark_set" | "mark_goto" | "mark_swap" | "mark_clear" => {
+        "mark_set" | "mark_goto" | "mark_jump" | "mark_swap" | "mark_clear" => {
             let op = match verb {
                 "mark_set" => MarkOp::Set,
-                "mark_goto" => MarkOp::Goto,
+                "mark_goto" | "mark_jump" => MarkOp::Goto,
                 "mark_swap" => MarkOp::Swap,
                 _ => MarkOp::Clear,
             };
@@ -973,6 +1125,7 @@ pub const DO_ACTIONS: &[(&str, &str, &str)] = &[
         "Mark the focused window with a letter or digit (none: the next key)",
     ),
     ("mark_goto", "[X]", "Go to the window with mark X"),
+    ("mark_jump", "[X]", "Go to the window with mark X (as mark_goto)"),
     (
         "mark_swap",
         "[X]",
@@ -1008,8 +1161,42 @@ pub const DO_ACTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "layout",
-        "tile|left|monocle|centered|centeredfloat|floating|fibonacci|scroll",
+        "tile|left|bstack|bstack-horizontal|monocle|deck|centered|centeredfloat|grid|gaplessgrid|fibonacci|floating|scroll",
         "Set the layout",
+    ),
+    (
+        "master_ratio",
+        "R|+D|-D",
+        "Set or change the master ratio (0.1 to 0.9)",
+    ),
+    ("nmaster", "N|+1|-1", "Set or change the number of masters"),
+    (
+        "cfact",
+        "+D|-D|F|reset",
+        "The window's size weight in the stack (0.25 to 4)",
+    ),
+    (
+        "scroll_width",
+        "1/3|1/2|2/3|full|next|prev",
+        "Scroll: width of the focused column",
+    ),
+    (
+        "scroll_consume",
+        "",
+        "Scroll: take the next column's first window into this column",
+    ),
+    (
+        "scroll_expel",
+        "",
+        "Scroll: the window leaves its column for one of its own",
+    ),
+    ("scroll_center", "", "Scroll: the focused column to the middle"),
+    ("focus_window", "ID", "Focus a window by id, on any screen"),
+    ("close_window", "ID", "Close a window by id"),
+    (
+        "desktop_mode",
+        "normal|focus|meeting|present|studio|game [MINUTES]",
+        "Choose the desktop mode, optionally for a time",
     ),
     ("layout_next", "", "Next layout"),
     ("layout_prev", "", "Previous layout"),
@@ -1245,6 +1432,11 @@ fn layout_words(id: LayoutId) -> &'static str {
         LayoutId::Floating => "Floating",
         LayoutId::Fibonacci => "Fibonacci spiral",
         LayoutId::Scroll => "Scroll",
+        LayoutId::Bstack => "Bottom stack (masters on top)",
+        LayoutId::BstackHoriz => "Bottom stack in rows",
+        LayoutId::Deck => "Deck (stack as tabs beside the master)",
+        LayoutId::Grid => "Grid",
+        LayoutId::GaplessGrid => "Gapless grid",
     }
 }
 
@@ -1462,6 +1654,32 @@ pub fn describe_action(spec: &str) -> (&'static str, String) {
         ),
         Action::Mode(name) if name == "default" => s(modes, "Leave the binding mode"),
         Action::Mode(name) => (modes, format!("Enter the {name} mode")),
+        Action::Cfact(CfactChange::By(d)) => (
+            layouts,
+            format!(
+                "{} the window in the stack (size weight)",
+                if d > 0.0 { "Grow" } else { "Shrink" }
+            ),
+        ),
+        Action::Cfact(CfactChange::Set(v)) => (layouts, format!("Size weight {v} in the stack")),
+        Action::Cfact(CfactChange::Reset) => s(layouts, "Reset the window's size weight"),
+        Action::ScrollWidth(ScrollWidthChange::Next) => {
+            s(layouts, "Scroll: next column width (1/3, 1/2, 2/3, full)")
+        }
+        Action::ScrollWidth(ScrollWidthChange::Prev) => {
+            s(layouts, "Scroll: previous column width")
+        }
+        Action::ScrollWidth(ScrollWidthChange::Set(w)) => {
+            (layouts, format!("Scroll: column width {}", w.name()))
+        }
+        Action::ScrollConsume => s(layouts, "Scroll: take the next column's window into this one"),
+        Action::ScrollExpel => s(layouts, "Scroll: move the window out to a column of its own"),
+        Action::ScrollCenter => s(layouts, "Scroll: centre the focused column"),
+        Action::MasterRatio(_) => s(layouts, "Set the master ratio"),
+        Action::MasterCount(_) => s(layouts, "Set the number of masters"),
+        Action::FocusWindow(_) => s(focus, "Focus a window by id"),
+        Action::CloseWindow(_) => s(focus, "Close a window by id"),
+        Action::DesktopMode(name, _) => (session, format!("Desktop mode: {name}")),
         Action::BrightnessStep(step) => (
             hardware,
             format!(
@@ -2041,6 +2259,10 @@ mod tests {
                 "KEYSYM" => format!("{name} XF86AudioMute"),
                 "DX DY" => format!("{name} 20 0"),
                 "MONITOR TAG [WINDOW]" => format!("{name} 0 1"),
+                "R|+D|-D" => format!("{name} 0.6"),
+                "+D|-D|F|reset" => format!("{name} +0.25"),
+                "ID" => format!("{name} 0x2a00007"),
+                "N|+1|-1" => format!("{name} 2"),
                 other => format!("{name} {}", other.split('|').next().unwrap()),
             };
             assert!(parse_do(&sample).is_ok(), "{sample}");

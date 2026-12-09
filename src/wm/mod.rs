@@ -13,6 +13,9 @@ mod pip;
 mod scratch;
 mod session_hooks;
 mod swallow;
+mod tiling;
+mod state;
+mod desktop_mode;
 pub(crate) use scratch::ScratchOp;
 
 /// Exposed for `--doctor`, which reports which keys the layout can deliver.
@@ -121,6 +124,14 @@ pub(crate) struct Client {
     /// The window's mark (`niructl mark set X`), also kept in the window's
     /// `_NIRUWM_MARK` property so a restart or crash keeps it.
     mark: Option<char>,
+    /// Size weight in the stack (dwm's cfact), 1 by default.
+    cfact: f32,
+    /// Scroll: neighbouring tiles with the same number share a column; 0 is
+    /// a column of its own.
+    scroll_col: u32,
+    /// Scroll: the width of the column this window starts; `None` is the
+    /// workspace default (`scroll_columns`).
+    scroll_width: Option<crate::layout::ScrollWidth>,
 }
 
 impl Client {
@@ -443,6 +454,14 @@ pub(crate) struct Wm {
     /// The time of the key press being handled, for a keyboard grab it
     /// starts (the mark prompt); `CURRENT_TIME` otherwise.
     pub(crate) key_time: u32,
+    /// The next Scroll column number to hand out.
+    pub(crate) next_scroll_col: u32,
+    /// Per screen: the workspace and Scroll view offset drawn last.
+    pub(crate) scroll_drawn: HashMap<usize, (usize, i32)>,
+    /// Per screen: a Scroll view sliding to a new offset.
+    pub(crate) scroll_anim: HashMap<usize, tiling::ScrollAnim>,
+    /// The desktop mode engine (`desktop_mode.rs`).
+    pub(crate) desk: desktop_mode::DeskModes,
 }
 
 impl Wm {
@@ -616,6 +635,10 @@ impl Wm {
             "_NIRUWM_HANDOFF_CONTROL",
             modes::MODE_PROPERTY,
             marks::MARK_PROPERTY,
+            nirux_ipc::prop::STUDIO_SAVED.name,
+            crate::desktop_mode::STATE,
+            tiling::TILE_PROPERTY,
+            state::STATE_PROPERTY,
         ] {
             atoms.insert(n, c.intern_atom(false, n.as_bytes())?.reply()?.atom);
         }
@@ -701,6 +724,10 @@ impl Wm {
             view_prev: None,
             do_problem: None,
             key_time: x11rb::CURRENT_TIME,
+            next_scroll_col: 1,
+            scroll_drawn: HashMap::new(),
+            scroll_anim: HashMap::new(),
+            desk: desktop_mode::DeskModes::default(),
         };
         let (monitors, multi) = randr::read(&wm.c, root, screen_w, screen_h, &wm.monitor_cfg);
         wm.wallpaper.set_outputs(randr::outputs(&wm.c, root));
@@ -718,6 +745,7 @@ impl Wm {
         };
         wm.announce()?;
         wm.publish_studio_support();
+        wm.desk_init();
         wm.resolve_bindings()?;
         wm.grab()?;
         let existing = wm.c.query_tree(root)?.reply()?.children;
@@ -949,6 +977,22 @@ impl Wm {
         }
         let mode = mode.unwrap_or_else(|| monitor.scroll_columns().toggle());
         monitor.set_scroll_columns(mode);
+        // One or two visible columns is the whole workspace's look: columns
+        // given a width of their own take the new default again.
+        let mi = self.focused_monitor;
+        let tag = self.active_tag();
+        let changed: Vec<Window> = self
+            .clients
+            .iter_mut()
+            .filter(|c| c.monitor == mi && c.tag == tag && c.scroll_width.is_some())
+            .map(|c| {
+                c.scroll_width = None;
+                c.win
+            })
+            .collect();
+        for w in changed {
+            self.store_tile_state(w);
+        }
         true
     }
 
@@ -2037,7 +2081,7 @@ mod layout_file_tests {
                 master_ratio: 0.55,
                 nmaster: 1,
                 scroll_columns: crate::layout::ScrollColumns::Two,
-                scroll_start: 0,
+                scroll_offset: 0,
             })
             .collect()
     }

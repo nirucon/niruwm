@@ -579,6 +579,19 @@ impl Wm {
                 self.mark(op, letter, time)?;
             }
             Action::Mode(name) => self.set_mode(&name)?,
+            Action::Cfact(change) => self.change_cfact(change)?,
+            Action::ScrollWidth(change) => {
+                self.change_scroll_width(change)?;
+                self.publish_layout_readonly()?;
+            }
+            Action::ScrollConsume => self.scroll_consume()?,
+            Action::ScrollExpel => self.scroll_expel()?,
+            Action::ScrollCenter => self.scroll_center()?,
+            Action::MasterRatio(step) => self.step_master_ratio(step)?,
+            Action::MasterCount(step) => self.step_master_count(step)?,
+            Action::FocusWindow(id) => return self.focus_window_id(id).map(|_| true),
+            Action::CloseWindow(id) => self.close_window_id(id)?,
+            Action::DesktopMode(name, minutes) => self.desktop_mode_request(&name, minutes),
         }
         self.arrange()?;
         Ok(true)

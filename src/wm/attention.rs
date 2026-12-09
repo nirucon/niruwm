@@ -93,6 +93,7 @@ impl Wm {
         }
         self.update_borders()?;
         self.publish_urgent()?;
+        self.publish_state();
         self.c.flush()?;
         Ok(())
     }

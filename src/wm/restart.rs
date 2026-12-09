@@ -64,6 +64,20 @@ pub(crate) struct SavedClient {
     /// as its workspace was shown.
     #[serde(default)]
     pub withdrawn: bool,
+    /// Size weight in the stack (cfact); absent means 1.
+    #[serde(default = "one")]
+    pub cfact: f32,
+    /// Scroll: the column number (0: a column of its own).
+    #[serde(default)]
+    pub scroll_col: u32,
+    /// Scroll: the width of the column it starts ("1/3", "1/2", "2/3",
+    /// "full"); absent for the workspace default.
+    #[serde(default)]
+    pub scroll_width: Option<String>,
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -72,7 +86,12 @@ pub(crate) struct SavedWorkspace {
     pub master_ratio: f32,
     pub nmaster: usize,
     pub scroll_columns: u32,
+    /// Written by NIRUWM 0.42 and older (a column index); ignored.
+    #[serde(default)]
     pub scroll_start: usize,
+    /// The Scroll view offset in pixels (NIRUWM 0.43).
+    #[serde(default)]
+    pub scroll_offset: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -134,7 +153,8 @@ fn workspace_to_saved(s: &WorkspaceState) -> SavedWorkspace {
         master_ratio: s.master_ratio,
         nmaster: s.nmaster,
         scroll_columns: s.scroll_columns.count() as u32,
-        scroll_start: s.scroll_start,
+        scroll_start: 0,
+        scroll_offset: s.scroll_offset,
     }
 }
 
@@ -154,7 +174,7 @@ fn saved_to_workspace(s: &SavedWorkspace, fallback: WorkspaceState) -> Workspace
         nmaster: s.nmaster.min(64),
         scroll_columns: ScrollColumns::from_count(s.scroll_columns)
             .unwrap_or(fallback.scroll_columns),
-        scroll_start: s.scroll_start,
+        scroll_offset: s.scroll_offset.max(0),
     }
 }
 
@@ -253,6 +273,9 @@ impl Wm {
                 urgent: c.urgent,
                 swallowed_by: c.swallowed_by,
                 withdrawn: self.withdrawn.contains(&c.win),
+                cfact: c.cfact,
+                scroll_col: c.scroll_col,
+                scroll_width: c.scroll_width.map(|w| w.name().to_string()),
             })
             .collect();
         let monitors = self
@@ -440,6 +463,12 @@ impl Wm {
             c.sticky = saved.sticky;
             c.scratch_floating = saved.scratch_floating;
             c.urgent = saved.urgent;
+            c.cfact = crate::layout::clamp_cfact(saved.cfact);
+            c.scroll_col = saved.scroll_col;
+            c.scroll_width = saved
+                .scroll_width
+                .as_deref()
+                .and_then(crate::layout::ScrollWidth::parse);
             // Linked at once, so no arrange during adoption shows the
             // terminal; relink_swallowed() confirms or undoes it.
             if c.swallowed_by.is_none() {
@@ -454,6 +483,7 @@ impl Wm {
                 c.geom = rect(saved.geom, c.geom);
             }
         }
+        self.next_scroll_col = self.next_scroll_col.max(saved.scroll_col.saturating_add(1));
         if saved.withdrawn && !saved.mapped {
             self.withdrawn.insert(w);
         }
@@ -545,6 +575,9 @@ mod tests {
                 urgent: true,
                 swallowed_by: None,
                 withdrawn: true,
+                cfact: 1.5,
+                scroll_col: 4,
+                scroll_width: Some("2/3".into()),
             }],
             monitors: vec![SavedMonitor {
                 name: "HDMI-1".into(),
@@ -554,7 +587,8 @@ mod tests {
                     master_ratio: 0.6,
                     nmaster: 2,
                     scroll_columns: 1,
-                    scroll_start: 3,
+                    scroll_start: 0,
+                    scroll_offset: 640,
                 }],
             }],
             focused_monitor: "HDMI-1".into(),
@@ -607,24 +641,44 @@ mod tests {
             master_ratio: 0.7,
             nmaster: 3,
             scroll_columns: ScrollColumns::One,
-            scroll_start: 2,
+            scroll_offset: 320,
         });
         let back = saved_to_workspace(&saved, fallback);
         assert_eq!(back.layout, Layout::Scroll);
         assert_eq!(back.nmaster, 3);
         assert_eq!(back.scroll_columns, ScrollColumns::One);
-        assert_eq!(back.scroll_start, 2);
+        assert_eq!(back.scroll_offset, 320);
         let broken = SavedWorkspace {
             layout: "nonsense".into(),
             master_ratio: f32::NAN,
             nmaster: 1,
             scroll_columns: 7,
             scroll_start: 0,
+            scroll_offset: -5,
         };
         let back = saved_to_workspace(&broken, fallback);
         assert_eq!(back.layout, fallback.layout);
         assert_eq!(back.master_ratio, 0.55);
         assert_eq!(back.scroll_columns, fallback.scroll_columns);
+        assert_eq!(back.scroll_offset, 0);
+    }
+
+    #[test]
+    fn a_state_from_0_42_reads_with_default_weights_and_columns() {
+        let mut value = serde_json::to_value(sample()).unwrap();
+        let client = value["clients"][0].as_object_mut().unwrap();
+        client.remove("cfact");
+        client.remove("scroll_col");
+        client.remove("scroll_width");
+        value["monitors"][0]["states"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("scroll_offset");
+        let back: RestartState = serde_json::from_value(value).unwrap();
+        assert_eq!(back.clients[0].cfact, 1.0);
+        assert_eq!(back.clients[0].scroll_col, 0);
+        assert_eq!(back.clients[0].scroll_width, None);
+        assert_eq!(back.monitors[0].states[0].scroll_offset, 0);
     }
 
     #[test]

@@ -889,7 +889,11 @@ impl Wm {
             pip: None,
             daw,
             mark: self.adopted_mark(w),
+            cfact: 1.0,
+            scroll_col: 0,
+            scroll_width: None,
         };
+        let client = self.adopted_tile_state(w, client);
         let mut client = client;
         if let Some((_, _, _, _, true, geom)) = swallowed {
             // A floating terminal hands over its rectangle.
@@ -925,17 +929,7 @@ impl Wm {
             // right after it, hidden.
             index
         } else if scroll && !floating {
-            self.focus
-                .and_then(|focused| {
-                    self.clients.iter().position(|c| {
-                        c.win == focused
-                            && c.monitor == monitor
-                            && c.tag == tag
-                            && !c.floating
-                            && !c.fullscreen
-                    })
-                })
-                .map(|index| index + 1)
+            self.scroll_insert_index(monitor, tag)
                 .unwrap_or(self.clients.len())
         } else {
             self.clients.len()
@@ -2002,23 +1996,12 @@ impl Wm {
                     && c.swallowed_by.is_none()
                     && !self.withdrawn.contains(&c.win)
             });
-            let (scroll_start, scroll_columns) = if layout == Layout::Scroll {
-                let effective = if self
-                    .monitors
-                    .get(mi)
-                    .map(Monitor::scroll_columns)
-                    .unwrap_or(crate::layout::ScrollColumns::Two)
-                    == crate::layout::ScrollColumns::Two
-                    && screen.w < crate::layout::SCROLL_MIN_COLUMN_WIDTH.saturating_mul(2)
-                {
-                    1
-                } else {
-                    self.monitors
-                        .get(mi)
-                        .map(Monitor::scroll_columns)
-                        .unwrap_or(crate::layout::ScrollColumns::Two)
-                        .count()
-                };
+            // Scroll: each tiled window's place on the strip, whether its
+            // column is in view, and whether it is alone and full width.
+            let mut scroll_shown: Vec<bool> = Vec::new();
+            let mut scroll_lone: Vec<bool> = Vec::new();
+            let boxes = if layout == Layout::Scroll {
+                let view = self.scroll_view(mi, screen, &tiled);
                 let focus = self.focus.and_then(|w| {
                     tiled
                         .iter()
@@ -2033,16 +2016,54 @@ impl Wm {
                                 })
                         })
                 });
-                let monitor = self.monitors.get_mut(mi).unwrap();
-                let (start, mode) = monitor.reveal_scroll(focus, n, effective);
-                (start, mode.count())
+                // Only the focused screen follows the focus; another screen
+                // keeps its view on the window last used there.
+                let focus = if mi == self.focused_monitor {
+                    focus
+                } else {
+                    let tag = active;
+                    self.last_focus
+                        .get(&(mi, tag))
+                        .and_then(|w| tiled.iter().position(|x| x == w))
+                };
+                let column = focus.and_then(|i| view.column_of.get(i).copied());
+                let center = self.cfg.scroll.center == "always";
+                let target = {
+                    let monitor = self.monitors.get_mut(mi).unwrap();
+                    let target = view.strip.reveal(monitor.scroll_offset(), column, center);
+                    monitor.set_scroll_offset(target);
+                    target
+                };
+                let drawn = self.scroll_frame_offset(mi, target);
+                let placed =
+                    crate::layout::scroll_place(screen, &view.strip, &view.columns, drawn);
+                for (i, (_, in_view)) in placed.iter().enumerate() {
+                    let col = view.column_of.get(i).copied().unwrap_or(0);
+                    // While the view slides, a column that ends up in view
+                    // is shown from the start and one leaving it until it
+                    // is out of the screen.
+                    scroll_shown.push(*in_view || view.strip.visible(col, target));
+                    let full = view.strip.columns.get(col).map(|c| c.1) == Some(view.strip.view)
+                        && view.strip.gap == 0;
+                    scroll_lone.push(full && view.columns.get(col).is_some_and(|c| c.weights.len() == 1));
+                }
+                placed.into_iter().map(|(r, _)| r).collect()
             } else {
-                (0, 1)
-            };
-            let boxes = if layout == Layout::Scroll {
-                crate::layout::scroll(screen, n, scroll_start, scroll_columns, self.cfg.gap)
-            } else {
-                layout.arrange_master(
+                let weights: Vec<f32> = if layout.uses_cfacts() {
+                    tiled
+                        .iter()
+                        .map(|w| {
+                            self.clients
+                                .iter()
+                                .find(|c| c.win == *w)
+                                .map(|c| c.cfact)
+                                .unwrap_or(1.0)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                layout.arrange_weighted(
                     screen,
                     n,
                     self.monitors.get(mi).map(|m| m.nmaster()).unwrap_or(1),
@@ -2051,6 +2072,7 @@ impl Wm {
                         .map(|m| m.master_ratio())
                         .unwrap_or(self.cfg.master_ratio),
                     self.cfg.gap,
+                    &weights,
                 )
             };
             let mut idx = 0;
@@ -2098,9 +2120,7 @@ impl Wm {
                         true
                     } else {
                         let at = tiled.iter().position(|candidate| *candidate == c.win);
-                        at.is_some_and(|at| {
-                            at >= scroll_start && at < scroll_start + scroll_columns
-                        })
+                        at.is_some_and(|at| scroll_shown.get(at).copied().unwrap_or(false))
                     }
                 } else {
                     true
@@ -2135,11 +2155,14 @@ impl Wm {
                         r
                     }
                 };
+                let lone_column = layout == Layout::Scroll
+                    && tiled
+                        .iter()
+                        .position(|x| *x == c.win)
+                        .is_some_and(|at| scroll_lone.get(at).copied().unwrap_or(false));
                 let smart = self.cfg.smart_gaps
                     && !c.floating
-                    && (n == 1
-                        || layout == Layout::Monocle
-                        || (layout == Layout::Scroll && scroll_columns == 1));
+                    && (n == 1 || layout == Layout::Monocle || lone_column);
                 let b = if c.fullscreen || smart {
                     0
                 } else {
@@ -2537,6 +2560,7 @@ impl Wm {
             AtomEnum::WINDOW.into(),
             &stacking,
         )?;
+        self.publish_state_with(&stacking);
         // Publish workspace names so a bar or pager can label them.
         let mut names = String::new();
         for m in &self.monitors {
@@ -2791,6 +2815,16 @@ impl Wm {
     /// Swap the focused window with its neighbour in the tiling order.
     pub(crate) fn swap(&mut self, delta: isize) -> Result<()> {
         let Some(w) = self.focus else { return Ok(()) };
+        // Scroll moves whole columns, so a column's windows stay together.
+        if self
+            .monitors
+            .get(self.focused_monitor)
+            .is_some_and(|m| m.layout() == Layout::Scroll)
+            && self.tiled_on(self.focused_monitor).contains(&w)
+        {
+            self.scroll_swap(w, delta.signum(), false);
+            return self.arrange();
+        }
         let visible: Vec<Window> = self
             .clients
             .iter()
@@ -3221,6 +3255,9 @@ mod tests {
             pip: None,
             daw: false,
             mark: None,
+            cfact: 1.0,
+            scroll_col: 0,
+            scroll_width: None,
         }
     }
 

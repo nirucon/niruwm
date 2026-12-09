@@ -203,6 +203,17 @@ impl Wm {
         }
         let floats = floating || scratch || layout == Layout::Floating;
         let horizontal = matches!(dir, Dir::Left | Dir::Right);
+        if !floats && layout == Layout::Scroll && self.tiled_on(monitor).contains(&w) {
+            // Left and right go from column to column, up and down within one.
+            let step = order_step(dir);
+            if let Some(t) = self.scroll_neighbour(w, step, !horizontal) {
+                return self.focus_reached(t);
+            }
+            if horizontal {
+                return self.focus_monitor_toward(dir, rect);
+            }
+            return Ok(());
+        }
         if !floats && (layout == Layout::Monocle || (layout == Layout::Scroll && horizontal)) {
             let order = self.stack_order(monitor);
             if let Some(i) = order.iter().position(|x| *x == w) {
@@ -320,6 +331,16 @@ impl Wm {
             if let Some(t) = nearest(rect, dir, &floats) {
                 self.trade_float_places(w, t);
                 return self.arrange();
+            }
+            return self.move_toward(w, dir);
+        }
+        if layout == Layout::Scroll && self.tiled_on(monitor).contains(&w) {
+            if self.scroll_swap(w, order_step(dir), !horizontal) {
+                self.focus = Some(w);
+                return self.arrange();
+            }
+            if !horizontal {
+                return Ok(());
             }
             return self.move_toward(w, dir);
         }

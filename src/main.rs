@@ -3,6 +3,7 @@ mod stdout;
 mod bindings;
 #[allow(dead_code)] // the catalogue is consumed by other binaries
 mod config;
+mod desktop_mode;
 mod doctor;
 mod keyboard;
 mod layout;

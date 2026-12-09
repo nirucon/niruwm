@@ -19,7 +19,8 @@ pub struct WorkspaceState {
     pub master_ratio: f32,
     pub nmaster: usize,
     pub scroll_columns: crate::layout::ScrollColumns,
-    pub scroll_start: usize,
+    /// The Scroll view's left edge on the strip of columns, in pixels.
+    pub scroll_offset: i32,
 }
 
 impl WorkspaceState {
@@ -29,7 +30,7 @@ impl WorkspaceState {
             master_ratio,
             nmaster: 1,
             scroll_columns: crate::layout::ScrollColumns::Two,
-            scroll_start: 0,
+            scroll_offset: 0,
         }
     }
 }
@@ -126,30 +127,13 @@ impl Monitor {
         self.state_mut().scroll_columns = mode;
     }
 
-    /// Keep the focused column visible while moving the viewport as little as
-    /// possible. Returns the start and mode for this frame.
-    pub fn reveal_scroll(
-        &mut self,
-        focus: Option<usize>,
-        n: usize,
-        effective_columns: usize,
-    ) -> (usize, crate::layout::ScrollColumns) {
-        self.ensure_state();
-        let state = self.state_mut();
-        let mode = state.scroll_columns;
-        let columns = effective_columns.clamp(1, 2).min(n.max(1));
-        let max_start = n.saturating_sub(columns);
-        let mut start = state.scroll_start.min(max_start);
-        if let Some(focus) = focus {
-            if focus < start {
-                start = focus;
-            } else if focus >= start.saturating_add(columns) {
-                start = focus.saturating_add(1).saturating_sub(columns);
-            }
-        }
-        start = start.min(max_start);
-        state.scroll_start = start;
-        (start, mode)
+    /// The Scroll view offset of the active workspace.
+    pub fn scroll_offset(&self) -> i32 {
+        self.state().scroll_offset
+    }
+
+    pub fn set_scroll_offset(&mut self, offset: i32) {
+        self.state_mut().scroll_offset = offset;
     }
 
     pub fn layout_label(&self) -> String {
@@ -584,37 +568,17 @@ mod layout_tests {
     }
 
     #[test]
-    fn scroll_reveals_the_focused_column_with_minimal_movement() {
+    fn scroll_label_and_offset_belong_to_the_workspace() {
         let mut m = two();
         m[0].set_layout(Layout::Scroll);
         assert_eq!(m[0].layout_label(), "scroll 2");
-        assert_eq!(
-            m[0].reveal_scroll(Some(2), 4, 2),
-            (1, crate::layout::ScrollColumns::Two)
-        );
-        assert_eq!(
-            m[0].reveal_scroll(Some(1), 4, 2),
-            (1, crate::layout::ScrollColumns::Two)
-        );
-        assert_eq!(
-            m[0].reveal_scroll(Some(0), 4, 2),
-            (0, crate::layout::ScrollColumns::Two)
-        );
-        assert_eq!(
-            m[0].reveal_scroll(Some(3), 4, 2),
-            (2, crate::layout::ScrollColumns::Two)
-        );
         m[0].set_scroll_columns(crate::layout::ScrollColumns::One);
         assert_eq!(m[0].layout_label(), "scroll 1");
-        assert_eq!(
-            m[0].reveal_scroll(Some(3), 4, 1),
-            (3, crate::layout::ScrollColumns::One)
-        );
-        m[0].set_scroll_columns(crate::layout::ScrollColumns::Two);
-        assert_eq!(
-            m[0].reveal_scroll(Some(1), 1, 2),
-            (0, crate::layout::ScrollColumns::Two)
-        );
+        m[0].set_scroll_offset(640);
+        m[0].active = 1;
+        assert_eq!(m[0].scroll_offset(), 0);
+        m[0].active = 0;
+        assert_eq!(m[0].scroll_offset(), 640);
     }
 
     #[test]
