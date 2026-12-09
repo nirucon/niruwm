@@ -1118,6 +1118,10 @@ pub struct Bar {
     pub presenting_hide: Vec<String>,
     /// Visibility of the optional microphone module. Read by NIRUBAR.
     pub microphone_visibility: String,
+    /// When the bar shows the desktop mode icon: `always` (default) or
+    /// `active` (hidden while the mode is normal). Read by NIRUBAR; an
+    /// unknown value is reported and read as `always`.
+    pub mode_visibility: String,
     /// Workspace labels shown instead of 1..10.
     #[serde(default = "default_tags")]
     #[allow(dead_code)] // read by nirubar; accepted here so the shared file loads
@@ -1291,6 +1295,7 @@ impl Default for Bar {
             separator: "|".into(),
             modules: vec![
                 "workspaces".into(),
+                "tabs".into(),
                 "dictation".into(),
                 "privacy".into(),
                 "recording".into(),
@@ -1325,6 +1330,7 @@ impl Default for Bar {
             tags: default_tags(),
             workspace_layout: None,
             microphone_visibility: "always".into(),
+            mode_visibility: "always".into(),
             show_date: true,
             show_time: true,
             date_format: "%Y-%m-%d".into(),
@@ -1477,6 +1483,7 @@ impl Config {
                         let value = toml::Value::Table(Default::default());
                         let mut c: Self = value.clone().try_into()?;
                         apply_appearance_defaults(&mut c, &value);
+                        c.normalize();
                         c.validate()?;
                         return Ok(c);
                     }
@@ -1505,8 +1512,21 @@ impl Config {
         let value: toml::Value = text.parse()?;
         let mut c: Self = value.clone().try_into()?;
         apply_appearance_defaults(&mut c, &value);
+        c.normalize();
         c.validate()?;
         Ok(c)
+    }
+
+    /// Values that are read leniently: a wrong one is reported and replaced
+    /// by its default instead of failing the session.
+    pub fn normalize(&mut self) {
+        if !matches!(self.bar.mode_visibility.as_str(), "always" | "active") {
+            eprintln!(
+                "niruwm: bar.mode_visibility {:?} is not always or active; using always",
+                self.bar.mode_visibility
+            );
+            self.bar.mode_visibility = "always".into();
+        }
     }
 
     /// The configuration for starting a session, which a typing error must
@@ -2350,6 +2370,7 @@ pub fn dump() -> Result<String> {
         c.bar.follow_default_modules
     ));
     out.push_str(&format!("disk_warn = {}\n", c.bar.disk_warn));
+    out.push_str(&format!("mode_visibility = {:?}\n", c.bar.mode_visibility));
     out.push_str(&format!("tags = {:?}\n", c.bar.tags));
     out.push_str(&format!("date_format = {:?}\n", c.bar.date_format));
     out.push_str(&format!("time_format = {:?}\n", c.bar.time_format));
@@ -3108,6 +3129,17 @@ mod tests {
             ..Default::default()
         };
         assert!(!cfg.matches_class("kitty Kitty"));
+    }
+
+    #[test]
+    fn mode_visibility_defaults_to_always_and_a_wrong_value_is_not_fatal() {
+        let c = Config::from_text("[bar]\nmode_visibility = \"active\"\n").unwrap();
+        assert_eq!(c.bar.mode_visibility, "active");
+        let c = Config::from_text("[bar]\nmode_visibility = \"sometimes\"\n").unwrap();
+        assert_eq!(c.bar.mode_visibility, "always");
+        assert_eq!(Config::default().bar.mode_visibility, "always");
+        let modules = &Config::default().bar.modules;
+        assert_eq!(modules[1], "tabs", "tabs follows workspaces");
     }
 
     #[test]
