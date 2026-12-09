@@ -21,6 +21,9 @@ pub struct WorkspaceState {
     pub scroll_columns: crate::layout::ScrollColumns,
     /// The Scroll view's left edge on the strip of columns, in pixels.
     pub scroll_offset: i32,
+    /// The width of a new Scroll column, when set apart from
+    /// `scroll_columns` (`niructl layout scroll width W` with no column).
+    pub scroll_default: Option<crate::layout::ScrollWidth>,
 }
 
 impl WorkspaceState {
@@ -31,6 +34,7 @@ impl WorkspaceState {
             nmaster: 1,
             scroll_columns: crate::layout::ScrollColumns::Two,
             scroll_offset: 0,
+            scroll_default: None,
         }
     }
 }
@@ -125,6 +129,17 @@ impl Monitor {
 
     pub fn set_scroll_columns(&mut self, mode: crate::layout::ScrollColumns) {
         self.state_mut().scroll_columns = mode;
+        self.state_mut().scroll_default = None;
+    }
+
+    /// The width a new Scroll column of the active workspace gets.
+    pub fn scroll_default_width(&self) -> crate::layout::ScrollWidth {
+        let s = self.state();
+        s.scroll_default.unwrap_or_else(|| s.scroll_columns.width())
+    }
+
+    pub fn set_scroll_default(&mut self, width: crate::layout::ScrollWidth) {
+        self.state_mut().scroll_default = Some(width);
     }
 
     /// The Scroll view offset of the active workspace.

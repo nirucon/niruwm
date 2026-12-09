@@ -108,7 +108,7 @@ impl Wm {
     pub(crate) fn scroll_default_width(&self, mi: usize) -> ScrollWidth {
         self.monitors
             .get(mi)
-            .map(|m| m.scroll_columns().width())
+            .map(|m| m.scroll_default_width())
             .unwrap_or(ScrollWidth::Half)
     }
 
@@ -254,10 +254,50 @@ impl Wm {
         Ok(())
     }
 
+    /// The column a width change applies to: the focused one, or, while a
+    /// floating window (a picker such as NIRULAYOUT) or nothing has the
+    /// focus, the workspace's last focused column. `Err(screen)`: a Scroll
+    /// workspace with no column to change; `None`: not Scroll.
+    fn width_target(&self) -> Option<std::result::Result<(usize, Groups, usize), usize>> {
+        if let Some((mi, _, groups, i)) = self.focused_column() {
+            return Some(Ok((mi, groups, i)));
+        }
+        let mi = self.focused_monitor;
+        let m = self.monitors.get(mi)?;
+        if m.layout() != Layout::Scroll {
+            return None;
+        }
+        let groups = self.scroll_groups(mi, &self.tiled_on(mi));
+        if groups.is_empty() {
+            return Some(Err(mi));
+        }
+        let last = self.last_focus.get(&(mi, m.active as u32)).copied();
+        let i = last
+            .and_then(|w| groups.iter().position(|(_, ws)| ws.contains(&w)))
+            .unwrap_or(groups.len() - 1);
+        Some(Ok((mi, groups, i)))
+    }
+
     pub(crate) fn change_scroll_width(&mut self, change: ScrollWidthChange) -> Result<()> {
-        let Some((mi, _, mut groups, i)) = self.focused_column() else {
-            self.do_problem = Some("the focused window is not in a Scroll column".into());
-            return Ok(());
+        let (mi, mut groups, i) = match self.width_target() {
+            Some(Ok(t)) => t,
+            Some(Err(mi)) => {
+                // No column yet: the width new columns get.
+                let now = self.scroll_default_width(mi);
+                let width = match change {
+                    ScrollWidthChange::Set(w) => w,
+                    ScrollWidthChange::Next => now.next(),
+                    ScrollWidthChange::Prev => now.prev(),
+                };
+                if let Some(m) = self.monitors.get_mut(mi) {
+                    m.set_scroll_default(width);
+                }
+                return Ok(());
+            }
+            None => {
+                self.do_problem = Some("this workspace does not use the Scroll layout".into());
+                return Ok(());
+            }
         };
         let now = groups[i].0;
         groups[i].0 = match change {

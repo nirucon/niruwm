@@ -92,6 +92,9 @@ pub(crate) struct SavedWorkspace {
     /// The Scroll view offset in pixels (NIRUWM 0.43).
     #[serde(default)]
     pub scroll_offset: i32,
+    /// The width of new Scroll columns, when set (NIRUWM 0.43).
+    #[serde(default)]
+    pub scroll_default: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -155,6 +158,7 @@ fn workspace_to_saved(s: &WorkspaceState) -> SavedWorkspace {
         scroll_columns: s.scroll_columns.count() as u32,
         scroll_start: 0,
         scroll_offset: s.scroll_offset,
+        scroll_default: s.scroll_default.map(|w| w.name().to_string()),
     }
 }
 
@@ -175,6 +179,10 @@ fn saved_to_workspace(s: &SavedWorkspace, fallback: WorkspaceState) -> Workspace
         scroll_columns: ScrollColumns::from_count(s.scroll_columns)
             .unwrap_or(fallback.scroll_columns),
         scroll_offset: s.scroll_offset.max(0),
+        scroll_default: s
+            .scroll_default
+            .as_deref()
+            .and_then(crate::layout::ScrollWidth::parse),
     }
 }
 
@@ -589,6 +597,7 @@ mod tests {
                     scroll_columns: 1,
                     scroll_start: 0,
                     scroll_offset: 640,
+                    scroll_default: None,
                 }],
             }],
             focused_monitor: "HDMI-1".into(),
@@ -642,12 +651,17 @@ mod tests {
             nmaster: 3,
             scroll_columns: ScrollColumns::One,
             scroll_offset: 320,
+            scroll_default: Some(crate::layout::ScrollWidth::TwoThirds),
         });
         let back = saved_to_workspace(&saved, fallback);
         assert_eq!(back.layout, Layout::Scroll);
         assert_eq!(back.nmaster, 3);
         assert_eq!(back.scroll_columns, ScrollColumns::One);
         assert_eq!(back.scroll_offset, 320);
+        assert_eq!(
+            back.scroll_default,
+            Some(crate::layout::ScrollWidth::TwoThirds)
+        );
         let broken = SavedWorkspace {
             layout: "nonsense".into(),
             master_ratio: f32::NAN,
@@ -655,6 +669,7 @@ mod tests {
             scroll_columns: 7,
             scroll_start: 0,
             scroll_offset: -5,
+            scroll_default: Some("7/8".into()),
         };
         let back = saved_to_workspace(&broken, fallback);
         assert_eq!(back.layout, fallback.layout);

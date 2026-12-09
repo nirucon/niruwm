@@ -6750,6 +6750,31 @@ fn scroll_columns_widths_consume_expel_and_every_layout_survive_restart_wm() {
     assert!(niructl(&dir, &["layout", "scroll", "width", "prev"]).0);
     wait(|| col(&niru_state(&c, root)).as_deref() == Some("1/2"));
 
+    // A floating window (a picker such as NIRULAYOUT) has the focus: the
+    // width goes to the column focused last.
+    let picker = create(&c, root, b"picker\0Picker\0");
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![picker]);
+    assert!(niructl(&dir, &["do", "toggle_float"]).0);
+    wait(|| {
+        niru_state(&c, root)["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["id"] == hexid(picker) && w["floating"] == true)
+    });
+    let before = g(w3).2;
+    assert!(
+        niructl(&dir, &["layout", "scroll", "width", "1/3"]).0,
+        "with a floating window focused"
+    );
+    wait(|| g(w3).2 < before);
+    assert!(niructl(&dir, &["layout", "scroll", "width", "1/2"]).0);
+    wait(|| g(w3).2 == before);
+    c.destroy_window(picker).unwrap();
+    c.flush().unwrap();
+    assert!(niructl(&dir, &["window", "focus", &hexid(w3)]).0);
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![w3]);
+
     // Consume: the next column's window joins the focused column, one above
     // the other; expel puts it back in a column of its own.
     let columns = || niru_state(&c, root)["monitors"][0]["scroll"]["columns"].as_u64();
@@ -6781,9 +6806,15 @@ fn scroll_columns_widths_consume_expel_and_every_layout_survive_restart_wm() {
     let strip = &ov["monitors"][0]["tags"][0]["scroll"];
     let cols = strip["columns"].as_array().expect("a Scroll strip");
     assert_eq!(cols.len(), 2, "{strip}");
-    assert!(cols.iter().any(|c| c["visible"] == true && c["preset"] == "2/3"), "{strip}");
+    assert!(
+        cols.iter()
+            .any(|c| c["visible"] == true && c["preset"] == "2/3"),
+        "{strip}"
+    );
     assert!(cols.iter().any(|c| c["visible"] == false), "{strip}");
-    assert!(cols.iter().all(|c| !c["windows"].as_array().unwrap().is_empty()));
+    assert!(cols
+        .iter()
+        .all(|c| !c["windows"].as_array().unwrap().is_empty()));
     assert!(strip["total"].as_i64().unwrap() > strip["view"].as_i64().unwrap());
 
     // A restart in place keeps the columns and the width.
@@ -6987,5 +7018,6 @@ fn desktop_modes_switch_restore_and_yield_to_auto_studio() {
     ctl(&["mode", "clear", "--session-end", "--quiet"]);
     wait(|| read("dnd") == "off");
     quit_wm(&c, root, &mut wm);
-    std::fs::remove_dir_all(dir).unwrap();
+    // A helper the manager started may still be writing its log.
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -621,6 +621,8 @@ impl Action {
         add("super+ctrl+d", "layout deck");
         add("super+ctrl+g", "layout grid");
         add("super+ctrl+shift+g", "layout gaplessgrid");
+        // NIRULAYOUT: pick a layout from live diagrams (NIRUX 0.15).
+        add("super+alt+l", "start nirulayout");
         // Size weights in the stack (dwm's cfacts): Shift with the master
         // ratio keys H and L, O resets.
         add("super+shift+l", "cfact +0.25");
@@ -1494,6 +1496,8 @@ pub fn describe_action(spec: &str) -> (&'static str, String) {
         Action::Start(cmd) => {
             if cmd.trim() == "nirufm" {
                 s(apps, "Open the file manager (NIRUFM)")
+            } else if cmd.trim() == "nirulayout" {
+                s(layouts, "Pick a layout from live diagrams (NIRULAYOUT)")
             } else if cmd.trim() == "pcmanfm" {
                 s(apps, "Open the file manager (pcmanfm)")
             } else {

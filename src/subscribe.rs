@@ -296,6 +296,9 @@ pub fn diff(
                 "monitor": m.index,
                 "workspace": m.workspace,
                 "layout": m.layout,
+                "master_ratio": m.master_ratio,
+                "master_count": m.master_count,
+                "scroll": if m.layout == "scroll" { m.scroll.clone().unwrap_or(Value::Null) } else { Value::Null },
                 "name": m.name,
                 "focused": m.focused,
             }));
@@ -860,6 +863,9 @@ mod tests {
         assert_eq!(names(&e), vec!["workspace", "layout"]);
         assert_eq!(e[0]["monitor"], 0);
         assert_eq!(e[0]["workspace"], 5);
+        assert_eq!(e[0]["master_ratio"], 0.55);
+        assert_eq!(e[0]["master_count"], 1);
+        assert!(e[0]["scroll"].is_null());
         let mut scroll = old.clone();
         scroll.monitors[0].layout = "scroll".into();
         scroll.monitors[0].scroll = Some(json!({"column_width": "1/2"}));

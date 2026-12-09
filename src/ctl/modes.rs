@@ -328,7 +328,7 @@ pub(crate) fn layout_subcommand(rest: &[String]) -> Option<Result<()>> {
         ["master", "set", v] | ["master", v] => run_do(format!("nmaster {v}")),
         ["scroll", "width", v] => run_do(format!("scroll_width {v}")),
         ["cfact", v] => run_do(format!("cfact {v}")),
-        ["set"] | ["ratio", ..] | ["master", ..] | ["scroll", ..] | ["cfact", ..] => Err(
+        ["set"] | ["ratio", ..] | ["master", ..] | ["scroll", "width", ..] | ["cfact", ..] => Err(
             "usage: niructl layout set NAME | next | prev | ratio set R | master set N | scroll width W | cfact F"
                 .into(),
         ),
@@ -347,5 +347,27 @@ pub(crate) fn window_command(args: &[String]) -> Result<()> {
             run_do(format!("{op}_window {id}"))
         }
         _ => Err("usage: niructl window focus|close ID".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_names_and_the_older_forms_are_left_to_the_old_code() {
+        for words in [
+            &["scroll"][..],
+            &["monocle"],
+            &["columns", "2"],
+            &["show"],
+            &["save"],
+            &[],
+        ] {
+            let rest: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+            assert!(layout_subcommand(&rest).is_none(), "{words:?}");
+        }
+        let bad: Vec<String> = ["scroll", "width"].iter().map(|w| w.to_string()).collect();
+        assert!(matches!(layout_subcommand(&bad), Some(Err(_))));
     }
 }

@@ -72,6 +72,7 @@ Run `niructl keys --update-doc docs/KEYBINDINGS.md` after changing a default.
 | `Super+Ctrl+D` | Layout: Deck (stack as tabs beside the master) |
 | `Super+Ctrl+G` | Layout: Grid |
 | `Super+Ctrl+Shift+G` | Layout: Gapless grid |
+| `Super+Alt+L` | Pick a layout from live diagrams (NIRULAYOUT) |
 | `Super+Shift+L` | Grow the window in the stack (size weight) |
 | `Super+Shift+H` | Shrink the window in the stack (size weight) |
 | `Super+Shift+O` | Reset the window's size weight |

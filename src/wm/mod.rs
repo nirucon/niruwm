@@ -2082,6 +2082,7 @@ mod layout_file_tests {
                 nmaster: 1,
                 scroll_columns: crate::layout::ScrollColumns::Two,
                 scroll_offset: 0,
+                scroll_default: None,
             })
             .collect()
     }

@@ -64,13 +64,16 @@ impl Wm {
                 let scroll = (layout == Layout::Scroll).then(|| {
                     let groups = self.scroll_groups(mi, &tiled);
                     let tag = m.active as u32;
-                    let focus = if mi == self.focused_monitor {
-                        self.focus
-                    } else {
-                        self.last_focus.get(&(mi, tag)).copied()
+                    // The focused column; with a floating window or nothing
+                    // focused, the last focused one (what a width change
+                    // applies to), else the width new columns get.
+                    let column = |w: Option<Window>| {
+                        w.and_then(|w| groups.iter().find(|(_, ws)| ws.contains(&w)))
                     };
-                    let width = focus
-                        .and_then(|w| groups.iter().find(|(_, ws)| ws.contains(&w)))
+                    let focus = (mi == self.focused_monitor).then_some(self.focus).flatten();
+                    let width = column(focus)
+                        .or_else(|| column(self.last_focus.get(&(mi, tag)).copied()))
+                        .or(groups.last())
                         .map(|(w, _)| *w)
                         .unwrap_or_else(|| self.scroll_default_width(mi));
                     json!({
