@@ -732,6 +732,37 @@ struct Frugal {
     restore_waiting: bool,
 }
 
+fn root_text(c: &RustConnection, root: Window, name: &str) -> Option<Vec<u8>> {
+    let atom = atom_named(c, name).ok()?;
+    let reply = c
+        .get_property(false, root, atom, AtomEnum::ANY, 0, 1024)
+        .ok()?
+        .reply()
+        .ok()?;
+    (reply.type_ != u32::from(AtomEnum::NONE)).then_some(reply.value)
+}
+
+fn set_root_text(c: &RustConnection, root: Window, name: &str, value: Option<&[u8]>) {
+    let Ok(atom) = atom_named(c, name) else {
+        return;
+    };
+    let _ = match value {
+        Some(v) => c
+            .change_property(
+                PropMode::REPLACE,
+                root,
+                atom,
+                AtomEnum::STRING,
+                8,
+                v.len() as u32,
+                v,
+            )
+            .map(|_| ()),
+        None => c.delete_property(root, atom).map(|_| ()),
+    };
+    let _ = c.flush();
+}
+
 /// Whether the screensaver and the lock screen have their own battery saver
 /// on (`battery_saver = true` in `~/.config/niruui/screensaver.toml` and
 /// `lock.toml`): only then do they turn still in frugal mode.
@@ -759,15 +790,13 @@ pub(crate) fn frugal_effects(savers: (bool, bool), compositor: &str) -> String {
     let mut parts = vec!["the bar's title stops scrolling".to_string()];
     match savers {
         (true, true) => parts.push("the screensaver and lock screen are still".into()),
-        (true, false) => parts.push(
-            "the screensaver is still (the lock screen keeps its look)".into(),
-        ),
-        (false, true) => parts.push(
-            "the lock screen is still (the screensaver keeps its look)".into(),
-        ),
-        (false, false) => {
-            parts.push("the screensaver and lock screen keep their look".into())
+        (true, false) => {
+            parts.push("the screensaver is still (the lock screen keeps its look)".into())
         }
+        (false, true) => {
+            parts.push("the lock screen is still (the screensaver keeps its look)".into())
+        }
+        (false, false) => parts.push("the screensaver and lock screen keep their look".into()),
     }
     if !compositor.is_empty() {
         parts.push(compositor.to_string());
@@ -790,11 +819,14 @@ impl Frugal {
 
     fn look(&mut self, x: &X, source: &str, studio: bool, config: bool) {
         if config {
-            let battery = Config::load().map(|c| c.battery).unwrap_or(crate::config::BatteryConfig {
-                frugal: self.enabled,
-                frugal_compositor: self.compositor,
-                ..crate::config::BatteryConfig::default()
-            });
+            let battery =
+                Config::load()
+                    .map(|c| c.battery)
+                    .unwrap_or(crate::config::BatteryConfig {
+                        frugal: self.enabled,
+                        frugal_compositor: self.compositor,
+                        ..crate::config::BatteryConfig::default()
+                    });
             if battery.frugal != self.enabled {
                 log(format!(
                     "frugal mode {} ([battery] frugal)",
@@ -2292,11 +2324,16 @@ mod tests {
             "the bar's title stops scrolling, the screensaver and lock screen keep their look, compositor stopped"
         );
         assert!(!plain.contains("animation off"));
-        assert!(frugal_effects((true, true), "").ends_with("the screensaver and lock screen are still"));
+        assert!(
+            frugal_effects((true, true), "").ends_with("the screensaver and lock screen are still")
+        );
         assert!(frugal_effects((true, false), "").contains("the lock screen keeps its look"));
         assert!(frugal_effects((false, true), "").contains("the screensaver keeps its look"));
-        assert!(frugal_effects((false, false), "compositor kept ([battery] frugal_compositor = false)")
-            .ends_with("compositor kept ([battery] frugal_compositor = false)"));
+        assert!(frugal_effects(
+            (false, false),
+            "compositor kept ([battery] frugal_compositor = false)"
+        )
+        .ends_with("compositor kept ([battery] frugal_compositor = false)"));
     }
 
     #[test]

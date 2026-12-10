@@ -66,21 +66,18 @@ until xprop -root >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -gt 100 ] && fail 'Xv
 # A real picom when there is one; else a stand-in named picom (the daemon
 # finds compositors by process name), so the stop/start/reap path always runs.
 if command -v picom >/dev/null 2>&1; then
-  PICOM=picom
+  PICOM=picom ARGS='--backend xrender --no-vsync'
 else
-  PICOM=$T/bin/picom
-  printf '#!/bin/sh\ntrap "exit 0" TERM\nwhile :; do sleep 1; done\n' > "$PICOM"
-  chmod +x "$PICOM"
+  # `sleep` under the name picom: a program (not a script, whose command
+  # line would start with the shell) that TERM ends.
+  PICOM=$T/bin/picom ARGS=600
+  ln -s "$(command -v sleep)" "$PICOM"
 fi
-"$PICOM" --backend xrender --no-vsync >/dev/null 2>&1 &
+# shellcheck disable=SC2086
+"$PICOM" $ARGS >/dev/null 2>&1 &
 until_true '[ -n "$(picoms)" ]' 'picom to start'
 # Children of the daemon that have ended but were never waited for.
-zombies() {
-  for f in /proc/[0-9]*/stat; do
-    awk -v want="$1" '{ sub(/^.*\) /, ""); if ($1 == "Z" && $2 == want) print }' "$f" 2>/dev/null
-  done
-  :
-}
+zombies() { ps -o pid=,stat=,args= --ppid "$1" 2>/dev/null | awk '$2 ~ /^Z/' || :; }
 
 plug 1
 "$BIN" session --quiet --no-sleep-lock --only frugal > "$T/daemon.log" 2>&1 & DAEMON=$!
@@ -103,7 +100,7 @@ plug 1
 until_true '[ -z "$(prop)" ]' '_NIRUX_FRUGAL cleared on AC'
 until_true '[ -n "$(picoms)" ]' 'the compositor to come back on AC'
 p=$(picoms | head -n1)
-tr '\0' ' ' < "/proc/$p/cmdline" | grep -q -- '--backend xrender --no-vsync' \
+tr '\0' ' ' < "/proc/$p/cmdline" | grep -q -- "$ARGS" \
   || fail 'the compositor came back with another command line'
 echo 'PASS: on AC the property goes and the compositor comes back as it was'
 until_true '[ "$(notices "Frugal mode off: on AC")" = 1 ]' 'one notice that frugal mode is off'
