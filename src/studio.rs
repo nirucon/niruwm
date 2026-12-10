@@ -358,7 +358,9 @@ fn alive(pid: u32) -> bool {
             != Some(true)
 }
 
-/// Stop picom processes: TERM, then KILL after three seconds.
+/// Stop picom processes: TERM, then KILL after three seconds. A stopped
+/// picom that is a child of this process is reaped, so a long-lived session
+/// daemon never keeps a `[picom] <defunct>` around.
 pub fn stop_picoms(pids: &[u32]) -> bool {
     for &pid in pids {
         unsafe {
@@ -377,10 +379,28 @@ pub fn stop_picoms(pids: &[u32]) -> bool {
         }
     }
     std::thread::sleep(Duration::from_millis(50));
+    for &pid in pids {
+        reap(pid);
+    }
     !pids.iter().any(|&p| alive(p))
 }
 
-/// Start picom again with the command line it had.
+/// Collect the exit status of `pid` when it is a finished child of this
+/// process; nothing otherwise (ECHILD for anyone else's process, 0 while it
+/// runs). Only this one PID is waited for, never "any child", so a status
+/// another thread waits for is never taken from it.
+fn reap(pid: u32) {
+    let mut status = 0;
+    // SAFETY: waitpid with WNOHANG on one PID; no memory is shared.
+    unsafe {
+        libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG);
+    }
+}
+
+/// Start picom again with the command line it had. The child is waited for
+/// on a thread of its own that sleeps in waitpid (no wakeups): `picom -b`
+/// forks and its parent exits at once, a plain picom runs until frugal or
+/// studio mode stops it; either way no zombie stays behind.
 pub fn start_picom(argv: &[String], display: &str) -> std::result::Result<(), String> {
     use std::os::unix::process::CommandExt;
     let mut child = std::process::Command::new(&argv[0])
@@ -391,17 +411,28 @@ pub fn start_picom(argv: &[String], display: &str) -> std::result::Result<(), St
         .process_group(0)
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reaper = std::thread::Builder::new()
+        .name("picom-reaper".into())
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let _ = tx.send(child.wait());
+        });
+    if reaper.is_err() {
+        // No thread: stop_picoms still reaps it by PID when it stops it.
+        eprintln!("niruwm: compositor {pid}: no reaper thread");
+    }
     for _ in 0..60 {
         std::thread::sleep(Duration::from_millis(50));
-        if !session_picoms(display).is_empty() {
-            // Reap it later from init; this process exits soon.
-            return Ok(());
-        }
-        if let Ok(Some(status)) = child.try_wait() {
+        if let Ok(Ok(status)) = rx.try_recv() {
             // `picom -b` forks and the parent exits 0.
             if !status.success() {
                 return Err(format!("picom exited: {status}"));
             }
+        }
+        if !session_picoms(display).is_empty() {
+            return Ok(());
         }
     }
     if session_picoms(display).is_empty() {

@@ -25,8 +25,9 @@
 //!
 //! The daemon also owns frugal mode: on battery (`[battery] frugal`, on by
 //! default) it sets the root property `_NIRUX_FRUGAL` (NIRUBAR stops the
-//! title scroll, NIRUSCREENSAVER and NIRULOCK pick a still scene) and stops
-//! the compositor; on AC both come back.
+//! title scroll; NIRUSCREENSAVER and NIRULOCK pick a still scene only with
+//! their own `battery_saver = true`) and stops the compositor unless
+//! `[battery] frugal_compositor = false`; on AC all of it comes back.
 
 use super::*;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -724,49 +725,64 @@ pub(crate) fn frugal_wanted(enabled: bool, source: &str) -> bool {
 
 struct Frugal {
     enabled: bool,
+    /// `[battery] frugal_compositor`: frugal mode stops the compositor.
+    compositor: bool,
     active: bool,
     /// A compositor to start again once studio mode lets go.
     restore_waiting: bool,
 }
 
-fn root_text(c: &RustConnection, root: Window, name: &str) -> Option<Vec<u8>> {
-    let atom = atom_named(c, name).ok()?;
-    let reply = c
-        .get_property(false, root, atom, AtomEnum::ANY, 0, 1024)
-        .ok()?
-        .reply()
-        .ok()?;
-    (reply.type_ != u32::from(AtomEnum::NONE)).then_some(reply.value)
+/// Whether the screensaver and the lock screen have their own battery saver
+/// on (`battery_saver = true` in `~/.config/niruui/screensaver.toml` and
+/// `lock.toml`): only then do they turn still in frugal mode.
+fn battery_savers() -> (bool, bool) {
+    let dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+        })
+        .join("niruui");
+    let on = |name: &str| {
+        std::fs::read_to_string(dir.join(name))
+            .ok()
+            .and_then(|t| t.parse::<toml::Table>().ok())
+            .and_then(|t| t.get("battery_saver").and_then(toml::Value::as_bool))
+            .unwrap_or(false)
+    };
+    (on("screensaver.toml"), on("lock.toml"))
 }
 
-fn set_root_text(c: &RustConnection, root: Window, name: &str, value: Option<&[u8]>) {
-    let Ok(atom) = atom_named(c, name) else {
-        return;
-    };
-    let _ = match value {
-        Some(v) => c
-            .change_property(
-                PropMode::REPLACE,
-                root,
-                atom,
-                AtomEnum::STRING,
-                8,
-                v.len() as u32,
-                v,
-            )
-            .map(|_| ()),
-        None => c.delete_property(root, atom).map(|_| ()),
-    };
-    let _ = c.flush();
+/// What frugal mode does, said truthfully: the bar always, the screensaver
+/// and lock only with their own battery saver, the compositor as
+/// `compositor` says ("" when there is nothing to say about it).
+pub(crate) fn frugal_effects(savers: (bool, bool), compositor: &str) -> String {
+    let mut parts = vec!["the bar's title stops scrolling".to_string()];
+    match savers {
+        (true, true) => parts.push("the screensaver and lock screen are still".into()),
+        (true, false) => parts.push(
+            "the screensaver is still (the lock screen keeps its look)".into(),
+        ),
+        (false, true) => parts.push(
+            "the lock screen is still (the screensaver keeps its look)".into(),
+        ),
+        (false, false) => {
+            parts.push("the screensaver and lock screen keep their look".into())
+        }
+    }
+    if !compositor.is_empty() {
+        parts.push(compositor.to_string());
+    }
+    parts.join(", ")
 }
 
 impl Frugal {
     fn start(x: Option<&X>) -> Option<Self> {
         let x = x?;
-        let enabled = Config::load().map(|c| c.battery.frugal).unwrap_or(true);
+        let battery = Config::load().map(|c| c.battery).unwrap_or_default();
         let active = root_text(&x.c, x.root, FRUGAL_PROPERTY).is_some_and(|v| v == b"1");
         Some(Frugal {
-            enabled,
+            enabled: battery.frugal,
+            compositor: battery.frugal_compositor,
             active,
             restore_waiting: root_text(&x.c, x.root, FRUGAL_PICOM).is_some(),
         })
@@ -774,16 +790,38 @@ impl Frugal {
 
     fn look(&mut self, x: &X, source: &str, studio: bool, config: bool) {
         if config {
-            let enabled = Config::load()
-                .map(|c| c.battery.frugal)
-                .unwrap_or(self.enabled);
-            if enabled != self.enabled {
+            let battery = Config::load().map(|c| c.battery).unwrap_or(crate::config::BatteryConfig {
+                frugal: self.enabled,
+                frugal_compositor: self.compositor,
+                ..crate::config::BatteryConfig::default()
+            });
+            if battery.frugal != self.enabled {
                 log(format!(
                     "frugal mode {} ([battery] frugal)",
-                    if enabled { "allowed" } else { "switched off" }
+                    if battery.frugal {
+                        "allowed"
+                    } else {
+                        "switched off"
+                    }
                 ));
             }
-            self.enabled = enabled;
+            self.enabled = battery.frugal;
+            if battery.frugal_compositor != self.compositor {
+                self.compositor = battery.frugal_compositor;
+                log(format!(
+                    "frugal mode {} the compositor ([battery] frugal_compositor)",
+                    if self.compositor { "stops" } else { "keeps" }
+                ));
+                if self.active && frugal_wanted(self.enabled, source) {
+                    if self.compositor {
+                        if let Some(what) = self.stop_compositor(x) {
+                            log(format!("frugal mode: {what}"));
+                        }
+                    } else {
+                        self.restore(x, studio);
+                    }
+                }
+            }
         }
         let wanted = frugal_wanted(self.enabled, source);
         if wanted && !self.active {
@@ -795,24 +833,33 @@ impl Frugal {
         }
     }
 
+    /// Stop the session's compositor and remember its command line. `None`
+    /// when none runs.
+    fn stop_compositor(&mut self, x: &X) -> Option<&'static str> {
+        let display = std::env::var("DISPLAY").unwrap_or_default();
+        let running = studio::session_picoms(&display);
+        let (_, argv) = running.first()?;
+        if root_text(&x.c, x.root, FRUGAL_PICOM).is_none() {
+            set_root_text(&x.c, x.root, FRUGAL_PICOM, Some(argv.join("\0").as_bytes()));
+        }
+        let pids: Vec<u32> = running.iter().map(|(p, _)| *p).collect();
+        self.restore_waiting = true;
+        Some(if studio::stop_picoms(&pids) {
+            "compositor stopped"
+        } else {
+            "the compositor did not stop"
+        })
+    }
+
     fn enter(&mut self, x: &X) {
         self.active = true;
         set_root_text(&x.c, x.root, FRUGAL_PROPERTY, Some(b"1"));
-        let display = std::env::var("DISPLAY").unwrap_or_default();
-        let running = studio::session_picoms(&display);
-        let mut what = "title scroll and screensaver/lock animation off".to_string();
-        if let Some((_, argv)) = running.first() {
-            if root_text(&x.c, x.root, FRUGAL_PICOM).is_none() {
-                set_root_text(&x.c, x.root, FRUGAL_PICOM, Some(argv.join("\0").as_bytes()));
-            }
-            let pids: Vec<u32> = running.iter().map(|(p, _)| *p).collect();
-            if studio::stop_picoms(&pids) {
-                what.push_str(", compositor stopped");
-            } else {
-                what.push_str(", the compositor did not stop");
-            }
-            self.restore_waiting = true;
-        }
+        let compositor = if self.compositor {
+            self.stop_compositor(x).unwrap_or("")
+        } else {
+            "compositor kept ([battery] frugal_compositor = false)"
+        };
+        let what = frugal_effects(battery_savers(), compositor);
         log(format!("on battery: frugal mode on ({what})"));
         notice(Notice {
             summary: "Frugal mode on: on battery".into(),
@@ -826,11 +873,20 @@ impl Frugal {
         self.active = false;
         set_root_text(&x.c, x.root, FRUGAL_PROPERTY, None);
         log("frugal mode off");
+        let back = match (
+            root_text(&x.c, x.root, FRUGAL_PICOM).is_some(),
+            battery_savers(),
+        ) {
+            (true, (false, false)) => "The bar's title scroll and the compositor are back.",
+            (true, _) => {
+                "The bar's title scroll, the animated screensaver and lock and the compositor are back."
+            }
+            (false, (false, false)) => "The bar's title scroll is back.",
+            (false, _) => "The bar's title scroll and the animated screensaver and lock are back.",
+        };
         notice(Notice {
             summary: "Frugal mode off: on AC".into(),
-            detail:
-                "The title scroll, the animated screensaver and lock and the compositor are back."
-                    .into(),
+            detail: back.into(),
             how: BATTERY_HOW,
             setting: FRUGAL_SETTING,
         });
@@ -870,7 +926,7 @@ impl Frugal {
     }
 
     fn status(&self, source: &str) -> String {
-        frugal_line(self.enabled, self.active, source)
+        frugal_line(self.enabled, self.compositor, self.active, source)
     }
 }
 
@@ -883,7 +939,7 @@ fn capitalise(text: &str) -> String {
 }
 
 /// The one line `niructl frugal` and `niructl session status` print.
-pub(crate) fn frugal_line(enabled: bool, active: bool, source: &str) -> String {
+pub(crate) fn frugal_line(enabled: bool, compositor: bool, active: bool, source: &str) -> String {
     if source == "unknown" {
         return "off (no system battery)".into();
     }
@@ -891,7 +947,12 @@ pub(crate) fn frugal_line(enabled: bool, active: bool, source: &str) -> String {
         return "off ([battery] frugal = false)".into();
     }
     if active {
-        "on (on battery: no title scroll, still screensaver and lock, compositor off)".into()
+        let c = if compositor {
+            "the compositor is off"
+        } else {
+            "the compositor stays on"
+        };
+        format!("on (on battery: {})", frugal_effects(battery_savers(), c))
     } else {
         format!("off (on {source}; on battery it turns on)")
     }
@@ -2087,11 +2148,11 @@ pub(crate) fn command(args: &[String]) -> Result<()> {
 /// Frugal mode as the session sees it now.
 pub(crate) fn frugal_now() -> String {
     let source = power_source();
-    let enabled = Config::load().map(|c| c.battery.frugal).unwrap_or(true);
+    let battery = Config::load().map(|c| c.battery).unwrap_or_default();
     let active = X::open(false)
         .and_then(|x| root_text(&x.c, x.root, FRUGAL_PROPERTY))
         .is_some_and(|v| v == b"1");
-    frugal_line(enabled, active, &source)
+    frugal_line(battery.frugal, battery.frugal_compositor, active, &source)
 }
 
 /// `niructl frugal [status]`.
@@ -2208,16 +2269,34 @@ mod tests {
         assert!(!frugal_wanted(true, "ac"));
         assert!(!frugal_wanted(true, "unknown"));
         assert!(!frugal_wanted(false, "battery"));
-        assert!(frugal_line(true, true, "battery").starts_with("on "));
-        assert!(frugal_line(true, false, "ac").starts_with("off (on ac"));
+        assert!(frugal_line(true, true, true, "battery").starts_with("on "));
+        assert!(frugal_line(true, false, true, "battery").contains("the compositor stays on"));
+        assert!(frugal_line(true, true, false, "ac").starts_with("off (on ac"));
         assert_eq!(
-            frugal_line(false, false, "battery"),
+            frugal_line(false, true, false, "battery"),
             "off ([battery] frugal = false)"
         );
         assert_eq!(
-            frugal_line(true, false, "unknown"),
+            frugal_line(true, true, false, "unknown"),
             "off (no system battery)"
         );
+    }
+
+    /// niruxwork 2026-12-10: the log said "screensaver/lock animation off"
+    /// although both keep their look unless their own battery saver is on.
+    #[test]
+    fn frugal_says_only_what_it_does() {
+        let plain = frugal_effects((false, false), "compositor stopped");
+        assert_eq!(
+            plain,
+            "the bar's title stops scrolling, the screensaver and lock screen keep their look, compositor stopped"
+        );
+        assert!(!plain.contains("animation off"));
+        assert!(frugal_effects((true, true), "").ends_with("the screensaver and lock screen are still"));
+        assert!(frugal_effects((true, false), "").contains("the lock screen keeps its look"));
+        assert!(frugal_effects((false, true), "").contains("the screensaver keeps its look"));
+        assert!(frugal_effects((false, false), "compositor kept ([battery] frugal_compositor = false)")
+            .ends_with("compositor kept ([battery] frugal_compositor = false)"));
     }
 
     #[test]

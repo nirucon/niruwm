@@ -1027,7 +1027,14 @@ default; it only applies to a computer with a battery of its own):
   `battery_saver = true` (in `screensaver.toml` or `lock.toml`, or NIRU
   Settings) the screensaver shows the still `dark` scene (NIRUSCREENSAVER
   0.22.1) and the lock screen a still scene (NIRULOCK 0.39.1);
-- the compositor (picom) stops.
+- the compositor (picom) stops, unless `[battery] frugal_compositor = false`
+  (NIRUWM 0.44): then transparency and shadows stay while the rest still
+  applies. Changing the key on battery takes effect at once.
+
+The log and the notice say exactly this: what the bar does, whether the
+screensaver and lock screen turn still (only with their own battery saver)
+and what happened to the compositor. A compositor the session daemon starts
+again is waited for, so stopping it later leaves no `<defunct>` process.
 
 When AC comes back everything returns, picom with the command line it had.
 Studio mode wins: while it is on, picom is left to it. The session daemon

@@ -270,6 +270,9 @@ charge_limit = 80
 # too only with their own battery_saver = true. `niructl frugal` shows the
 # state. On by default on a laptop.
 # frugal = true
+# false keeps the compositor (transparency and shadows) on battery while
+# frugal mode does the rest (NIRUWM 0.44).
+# frugal_compositor = true
 
 # ── Notices ─────────────────────────────────────────────────────────────────
 # When NIRUX changes something by itself (frugal mode, the power profile, the

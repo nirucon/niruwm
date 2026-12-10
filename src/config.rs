@@ -853,6 +853,10 @@ pub struct BatteryConfig {
     /// still screensaver and lock scene, and the compositor off; on AC all
     /// of it returns. `niructl session` switches it with the power source.
     pub frugal: bool,
+    /// Whether frugal mode stops the compositor (NIRUWM 0.44). false keeps
+    /// picom (transparency, shadows) on battery while frugal mode does the
+    /// rest.
+    pub frugal_compositor: bool,
 }
 
 impl Default for BatteryConfig {
@@ -864,6 +868,7 @@ impl Default for BatteryConfig {
             profile_on_ac: "balanced".into(),
             hibernate_after_minutes: 120,
             frugal: true,
+            frugal_compositor: true,
         }
     }
 }
@@ -3666,6 +3671,9 @@ cell_width = 34
             toml::from_str("[battery]\nhibernate_after_minutes = 20000\n").unwrap();
         assert!(too_long.validate().is_err());
         assert_eq!(Config::default().battery.hibernate_after_minutes, 120);
+        assert!(Config::default().battery.frugal_compositor);
+        let keep: Config = toml::from_str("[battery]\nfrugal_compositor = false\n").unwrap();
+        assert!(!keep.battery.frugal_compositor && keep.battery.frugal);
         let c: Config = toml::from_str("[battery]\ncharge_limit = 80\n").unwrap();
         assert!(c.validate().is_ok());
         assert_eq!(c.battery.profile_for("battery"), Some("power-saver"));

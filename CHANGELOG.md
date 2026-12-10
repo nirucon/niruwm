@@ -2,6 +2,20 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.44.0 (2026-12-10)
+
+- `[battery] frugal_compositor` (default true): false keeps the compositor
+  (transparency, shadows) on battery while frugal mode still stops the
+  bar's title scroll. A change on battery applies at once. NIRU Settings
+  shows it under Window manager, Battery and power.
+- The session daemon (also inside NIRU-SESSIOND) waits for the compositor it
+  starts again on AC (one thread asleep in waitpid, no wakeups) and reaps a
+  compositor it stops: no more `[picom] <defunct>` after frugal or studio
+  mode stopped it (found on niruxwork). tests/frugal.sh checks for zombies.
+- The frugal mode log line, notice and `niructl frugal` say what it really
+  does: the screensaver and lock screen keep their look unless their own
+  `battery_saver` is on (it said "screensaver/lock animation off").
+
 ## 0.43.3 (2026-12-09)
 
 Bundles NIRUBAR 0.41.3: in the layout list and the mode panel the icons get
