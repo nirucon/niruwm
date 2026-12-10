@@ -823,6 +823,10 @@ pub struct BrightnessConfig {
     pub device: String,
     /// Percentage step for `niructl brightness up/down`.
     pub step: u32,
+    /// 0.45.0: below the backlight's own floor (0 to 9 % on the perceptual
+    /// scale) dim the picture in software through the X gamma, together with
+    /// the night light. The lowest step stays clearly visible.
+    pub dim_below_floor: bool,
 }
 
 impl Default for BrightnessConfig {
@@ -830,6 +834,7 @@ impl Default for BrightnessConfig {
         Self {
             device: String::new(),
             step: 5,
+            dim_below_floor: true,
         }
     }
 }
@@ -2391,6 +2396,10 @@ pub fn dump() -> Result<String> {
     out.push_str("\n[brightness]\n");
     out.push_str(&format!("device = {:?}\n", c.brightness.device));
     out.push_str(&format!("step = {}\n", c.brightness.step));
+    out.push_str(&format!(
+        "dim_below_floor = {}\n",
+        c.brightness.dim_below_floor
+    ));
     out.push_str("\n[scratchpad]\n");
     out.push_str("# Super+Shift+S shows or hides this one.\n");
     out.push_str(&format!("command = {:?}\n", c.scratchpad.command));
@@ -3484,6 +3493,9 @@ cell_width = 34
         .unwrap();
         assert!(c.validate().is_ok());
         assert_eq!(c.brightness.step, 7);
+        assert!(c.brightness.dim_below_floor, "on by default");
+        let off: Config = toml::from_str("[brightness]\ndim_below_floor = false\n").unwrap();
+        assert!(!off.brightness.dim_below_floor);
         assert_eq!(c.nightlight.mode, "fixed");
         let bad: Config = toml::from_str("[nightlight]\nmode = \"sometimes\"\n").unwrap();
         assert!(bad.validate().is_err());

@@ -125,6 +125,9 @@ the same commands, the same history file and the same gestures.
   terminal colours.
 - Native integration for notifications, DND, audio, microphone, Bluetooth,
   power profiles, brightness, night light and screenshots.
+- Brightness on the eye's scale (the `brightnessctl -e` curve), with optional
+  software dimming below the backlight's own floor (`[brightness]
+  dim_below_floor`, on by default) that works together with the night light.
 - A night light that glides: by default it starts at sunset (not before
   19:00), fades in over 15 minutes to 5500 K and warms slowly to a moderate
   3500 K by 22:00, then goes back to daylight before sunrise or 07:00. Super+N switches it by hand, and edits to

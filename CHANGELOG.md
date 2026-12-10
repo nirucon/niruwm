@@ -2,6 +2,39 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.45.0 (2026-12-10)
+
+Brightness that follows the eye, and a dimmer bottom end (bundles NIRUBAR
+0.42.0, which shows the same percent).
+
+- `niructl brightness up|down|set N|status` use the exponential curve of
+  `brightnessctl -e` (exponent 4): raw = floor + (p/100)^4 x (max - floor).
+  Every step looks about as big as the next; before, the linear steps did
+  little in the upper half and jumped at the bottom. The lowest raw value
+  written is 1, never 0, so no panel switches off. A step that would round to
+  the same raw value moves by one raw unit, so a key press always changes
+  something until the end of the scale.
+- `[brightness] dim_below_floor` (default true): many laptop panels (amdgpu
+  on HP models) still give about 5 % of the real backlight at the lowest raw
+  value. With it on, 0 to 9 % keep the backlight at its floor and dim the
+  picture in software through the X gamma: 5 % is a factor of 0.725, 0 % is
+  0.45 (dim but clearly visible, never black), 10 % is the backlight floor at
+  full picture. Night light and the dim go through one gammastep call
+  (colour temperature and dim together, under a lock), so neither undoes the
+  other and nothing flashes in between. Needs gammastep and the X display;
+  without them the scale stops at the floor. A dim belongs to one X server:
+  after a new login it no longer counts.
+- `niructl brightness info`: device, raw value, percent, dim setting, the
+  software dim in force and the top of each gamma ramp.
+- niructl reads the backlight from sysfs itself and writes it there when the
+  user may (the NIRUX udev rule), else through brightnessctl.
+  `NIRUCTL_BACKLIGHT_DIR` points it at a fake backlight for tests.
+- niructl sends no OSD or sound while `NIRUCTL_NO_NOTICES` is set (tests).
+- tests/brightness.sh: curve, dim steps, night light combined both ways,
+  reset at 10 %, a dim from another X server, dim_below_floor = false; runs
+  in CI in a private Xvfb (the gammastep calls are logged and checked, since
+  Xvfb reports its gamma ramps unreliably).
+
 ## 0.44.1 (2026-12-10)
 
 Bundles NIRUBAR 0.41.4: a workspace NIRUWM saves with one of the 0.43

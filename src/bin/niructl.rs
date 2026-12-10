@@ -6,6 +6,8 @@
 #[path = "../stdout.rs"]
 #[macro_use]
 mod stdout;
+#[path = "../backlight.rs"]
+mod backlight;
 #[path = "../bindings.rs"]
 #[allow(dead_code)] // niructl only reads the shared config shape.
 mod bindings;
@@ -75,7 +77,7 @@ use x11rb::{
 const USAGE: &str = "Usage: niructl status | tag N | movetotag N | \
 theme NAME | themes | theme-catalog | theme-import | theme-remove | theme-hide | theme-show | keys | monitors | reload | restart-bar | restart-wm [--check] | debug windows | session-dump | handoff-place [FILE|-] | autostart [list|snapshot|revive [--keep]] | bar top|bottom|hide|show|toggle|cycle|status | quit | save | save-session | \
 layout NAME|columns 1|2|toggle | layout set NAME|next|prev | layout ratio set R | layout master set N | layout cfact F | layout scroll width 1/3|1/2|2/3|full|next|prev | layouts [--json] | window focus|close ID | \
-clear-session | brightness up|down|set N|status | nightlight on|off|toggle|status|temperature K|apply|watch | \
+clear-session | brightness up|down|set N|status|info | nightlight on|off|toggle|status|temperature K|apply|watch | \
 compositor on|off|toggle|status | notifications | session [run] [--quiet] [--no-sleep-lock] [--only PARTS]|status | frugal [status] | \
 timing show|set KEY MINUTES | \
 wallpaper list|status|apply [--json]|set PATH|mode VALUE|rotation MINUTES|scale VALUE|follow-theme on|off|style art|signature|toggle | \
@@ -134,21 +136,16 @@ fn command(program: &str, args: &[String]) -> Result<std::process::Output> {
     Ok(out)
 }
 
-fn backlight_percent(device: &str) -> Option<u32> {
-    let mut args = vec!["-m".to_string()];
-    if !device.is_empty() {
-        args.push("-d".into());
-        args.push(device.to_string());
-    }
-    let out = std::process::Command::new("brightnessctl")
-        .args(&args)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    text.split(',').nth(3)?.trim_end_matches('%').parse().ok()
+/// The backlight percent on the perceptual scale (see `backlight`), with the
+/// software dimming below the hardware floor. NIRUBAR shows the same number.
+fn backlight_percent(cfg: &config::BrightnessConfig) -> Option<u32> {
+    let device = backlight::find(&backlight::class_dir(), &cfg.device)?;
+    Some(backlight::percent(
+        device.raw,
+        device.max,
+        cfg.dim_below_floor,
+        backlight::read_dim(),
+    ))
 }
 
 /// The sound for a microphone mute change: `mic-mute` or `mic-unmute`, and
@@ -193,6 +190,10 @@ fn notify(summary: &str, body: &str, value: Option<u32>) {
 /// and the new level) in the same call. NIRUNOTIFY decides whether the
 /// event is switched on in `~/.config/nirux/sounds.toml`.
 fn notify_with_sound(summary: &str, body: &str, value: Option<u32>, sound: Option<(&str, u32)>) {
+    // Tests: no OSD or sound from a private display reaches a real desktop.
+    if std::env::var_os("NIRUCTL_NO_NOTICES").is_some() {
+        return;
+    }
     // Prefer the suite's coalesced hardware OSD when its daemon is running.
     // The CLI exits nonzero without a socket, so a Dunst session falls back
     // to the ordinary notification path.
@@ -230,47 +231,103 @@ fn notify_with_sound(summary: &str, body: &str, value: Option<u32>, sound: Optio
     let _ = std::process::Command::new("notify-send").args(args).spawn();
 }
 
-fn brightness(args: &[String]) -> Result<()> {
-    if !which("brightnessctl") {
-        return Err("brightnessctl is not installed".into());
+/// Write a raw backlight value: straight to sysfs when this user may (the
+/// NIRUX udev rule, or a test's fake folder), else through brightnessctl
+/// (logind or its setuid helper).
+fn write_backlight(device: &backlight::Device, raw: u64) -> Result<()> {
+    if raw == device.raw {
+        return Ok(());
     }
+    if std::fs::write(device.dir.join("brightness"), raw.to_string()).is_ok() {
+        return Ok(());
+    }
+    if !which("brightnessctl") {
+        return Err("cannot write the backlight and brightnessctl is not installed".into());
+    }
+    command(
+        "brightnessctl",
+        &[
+            "-q".into(),
+            "-d".into(),
+            device.name.clone(),
+            "set".into(),
+            raw.to_string(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Software dimming needs gammastep and the X display.
+fn can_dim() -> bool {
+    std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()) && which("gammastep")
+}
+
+fn brightness(args: &[String]) -> Result<()> {
     let cfg = Config::load().unwrap_or_default();
-    let device = cfg.brightness.device.clone();
-    let step = cfg.brightness.step.clamp(1, 50);
+    let bc = cfg.brightness.clone();
+    let step = bc.step.clamp(1, 50) as i32;
     let action = args.first().map(String::as_str).unwrap_or("status");
-    let set = |value: &str| -> Result<()> {
-        let mut full = vec!["-q".to_string()];
-        if !device.is_empty() {
-            full.push("-d".into());
-            full.push(device.clone());
-        }
-        full.push("set".into());
-        full.push(value.into());
-        command("brightnessctl", &full)?;
-        Ok(())
-    };
-    match action {
-        "up" => set(&format!("{step}%+"))?,
-        "down" => set(&format!("{step}%-"))?,
+    let device = backlight::find(&backlight::class_dir(), &bc.device)
+        .ok_or("no backlight device is available")?;
+    let dim_now = backlight::read_dim();
+    let zone = bc.dim_below_floor;
+    let mut next = match action {
+        "up" => backlight::step(device.raw, device.max, zone, dim_now, step),
+        "down" => backlight::step(device.raw, device.max, zone, dim_now, -step),
         "set" => {
             let value: u32 = args
                 .get(1)
                 .ok_or("brightness set needs a percentage")?
+                .trim_end_matches('%')
                 .parse()
                 .map_err(|_| "brightness set: not a number")?;
             if value > 100 {
                 return Err("brightness set: use 0..100".into());
             }
-            set(&format!("{value}%"))?;
+            backlight::level(value, device.max, zone)
         }
         "status" => {
-            let percent = backlight_percent(&device).ok_or("no backlight device is available")?;
+            let percent = backlight::percent(device.raw, device.max, zone, dim_now);
             println!("{percent}%");
             return Ok(());
         }
-        _ => return Err("brightness needs up, down, set N or status".into()),
+        "info" => {
+            println!("device: {} ({})", device.name, device.dir.display());
+            println!("raw: {} of {}", device.raw, device.max);
+            println!(
+                "percent: {}% (exponential curve, exponent {})",
+                backlight::percent(device.raw, device.max, zone, dim_now),
+                backlight::EXPONENT
+            );
+            println!(
+                "dim below floor: {}{}",
+                if zone { "on" } else { "off" },
+                if zone && !can_dim() {
+                    " (needs gammastep and an X display)"
+                } else {
+                    ""
+                }
+            );
+            println!("software dim: {:.3}", dim_now);
+            for (crtc, peaks) in gamma_peaks() {
+                println!(
+                    "gamma: crtc {crtc} peak red {:.3} green {:.3} blue {:.3}",
+                    peaks[0], peaks[1], peaks[2]
+                );
+            }
+            return Ok(());
+        }
+        _ => return Err("brightness needs up, down, set N, status or info".into()),
+    };
+    if next.dim < 0.999 && !can_dim() {
+        // Without gamma the floor is as low as it goes.
+        next.dim = 1.0;
     }
-    let percent = backlight_percent(&device);
+    write_backlight(&device, next.raw)?;
+    if (next.dim - dim_now).abs() >= 0.001 {
+        set_dim(&cfg, next.dim)?;
+    }
+    let percent = backlight_percent(&bc);
     let sound = match action {
         "up" => Some("brightness-up"),
         "down" => Some("brightness-down"),
@@ -287,6 +344,98 @@ fn brightness(args: &[String]) -> Result<()> {
         percent,
         sound.map(|event| (event, percent.unwrap_or(0))),
     );
+    Ok(())
+}
+
+/// The top of each CRTC's gamma ramps (1.0 = undimmed), read straight from
+/// RandR: what the dim and the night light left on the display.
+fn gamma_peaks() -> Vec<(u32, [f64; 3])> {
+    let Ok((c, screen)) = x11rb::connect(None) else {
+        return Vec::new();
+    };
+    let root = c.setup().roots[screen].root;
+    let Ok(Ok(res)) = c
+        .randr_get_screen_resources_current(root)
+        .map(|r| r.reply())
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for crtc in res.crtcs {
+        let Ok(Ok(g)) = c.randr_get_crtc_gamma(crtc).map(|r| r.reply()) else {
+            continue;
+        };
+        let peak = |ramp: &[u16]| ramp.iter().copied().max().unwrap_or(0) as f64 / 65535.0;
+        out.push((crtc, [peak(&g.red), peak(&g.green), peak(&g.blue)]));
+    }
+    out
+}
+
+/// Record a new software dim factor and apply it together with whatever the
+/// night light shows, under the gamma lock.
+fn set_dim(cfg: &Config, dim: f64) -> Result<()> {
+    let light = NightLight::new(cfg);
+    let _lock = gamma_lock();
+    backlight::write_dim(dim)?;
+    set_gamma(&light.location, light.shown(), dim)
+}
+
+/// The lock every gamma change holds from reading the other half (night
+/// light or dim) to writing its own state, so a brightness key and the
+/// night-light watcher never apply a stale combination.
+fn gamma_lock() -> Option<fs::File> {
+    use std::os::fd::AsRawFd;
+    let path = nightlight_state().with_file_name("gamma.lock");
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()?;
+    // SAFETY: flock on a descriptor this function owns; released on drop.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+    Some(file)
+}
+
+/// The one place that sets the display gamma: the night-light colour
+/// temperature (None: neutral) times the software dim factor, in a single
+/// gammastep call that replaces the ramps (-P), so there is no flash of full
+/// brightness between the two. Neutral and undimmed resets the ramps.
+fn set_gamma(location: &str, kelvin: Option<u32>, dim: f64) -> Result<()> {
+    if kelvin.is_none() && dim >= 0.999 {
+        command("gammastep", &["-m".into(), "randr".into(), "-x".into()])?;
+        return Ok(());
+    }
+    let kelvin = kelvin.unwrap_or(6500);
+    let mut args: Vec<String> = vec![
+        "-m".into(),
+        "randr".into(),
+        // 0.32.3: -P resets the ramps first. gammastep 2.x preserves
+        // the current gamma and multiplies onto it, so the schedule's
+        // step every 30 s compounded into a deep red (measured on
+        // othala: three calls at 3733 K gave 1.0:1.9:3.2 instead of
+        // 1.0:1.3:1.7).
+        "-P".into(),
+        // gammastep needs the location to apply a manual temperature:
+        // without it, it refuses with a GeoClue2 error. `-t K:K` forces
+        // the same temperature day and night, which is what a manual
+        // setting means; with `-O K` gammastep recomputes from the sun
+        // and silently ignores the requested value during the day
+        // (measured on a QXL display: gamma stayed at 1.0:1.0:1.0).
+        "-l".into(),
+        location.to_string(),
+        "-t".into(),
+        format!("{kelvin}:{kelvin}"),
+    ];
+    if dim < 0.999 {
+        // 0.45.0: the software dim below the backlight floor.
+        let dim = format!("{:.3}", dim.max(backlight::DIM_FLOOR));
+        args.extend(["-b".into(), format!("{dim}:{dim}")]);
+    }
+    args.push("-o".into());
+    command("gammastep", &args)?;
     Ok(())
 }
 
@@ -529,32 +678,16 @@ impl NightLight {
         // refusal. Only a notified change, the first one or a large step is
         // checked against the display, and never 6500 K or more, which can
         // be the display's own neutral gamma (the gradual and solar day).
-        let check = kelvin < 6500 && (loud || previous.map_or(true, |p| p.abs_diff(kelvin) >= 300));
+        // 0.45.0: not while a software dim is in force either: xrandr derives
+        // its gamma text from the dimmed ramps, which a test X server (Xvfb)
+        // reports unreliably.
+        let _lock = gamma_lock();
+        let dim = backlight::read_dim();
+        let check = dim >= 0.999
+            && kelvin < 6500
+            && (loud || previous.map_or(true, |p| p.abs_diff(kelvin) >= 300));
         let before = if check { gamma_signature() } else { None };
-        command(
-            "gammastep",
-            &[
-                "-m".into(),
-                "randr".into(),
-                // 0.32.3: -P resets the ramps first. gammastep 2.x preserves
-                // the current gamma and multiplies onto it, so the schedule's
-                // step every 30 s compounded into a deep red (measured on
-                // othala: three calls at 3733 K gave 1.0:1.9:3.2 instead of
-                // 1.0:1.3:1.7).
-                "-P".into(),
-                // gammastep needs the location to apply a manual temperature:
-                // without it, it refuses with a GeoClue2 error. `-t K:K` forces
-                // the same temperature day and night, which is what a manual
-                // setting means; with `-O K` gammastep recomputes from the sun
-                // and silently ignores the requested value during the day
-                // (measured on a QXL display: gamma stayed at 1.0:1.0:1.0).
-                "-l".into(),
-                self.location.clone(),
-                "-t".into(),
-                format!("{kelvin}:{kelvin}"),
-                "-o".into(),
-            ],
-        )?;
+        set_gamma(&self.location, Some(kelvin), dim)?;
         if let (Some(before), Some(after)) = (before, gamma_signature()) {
             if before == after && previous != Some(kelvin) {
                 let _ = std::fs::remove_file(&self.state);
@@ -577,8 +710,12 @@ impl NightLight {
     }
 
     fn off(&self, loud: bool) -> Result<()> {
-        command("gammastep", &["-x".into()])?;
-        let _ = std::fs::remove_file(&self.state);
+        {
+            // A software dim below the backlight floor stays.
+            let _lock = gamma_lock();
+            set_gamma(&self.location, None, backlight::read_dim())?;
+            let _ = std::fs::remove_file(&self.state);
+        }
         if loud {
             notify("Night light", "off", None);
         }
@@ -7288,7 +7425,7 @@ fn explain(
         }),
     }
 
-    if backlight_percent(&cfg.brightness.device).is_none() {
+    if backlight_percent(&cfg.brightness).is_none() {
         rows.push(Explanation {
             level: "WARN",
             name: "Brightness".into(),
@@ -9867,7 +10004,7 @@ fn run() -> Result<()> {
         );
         println!(
             "brightness={}",
-            backlight_percent(&Config::load()?.brightness.device)
+            backlight_percent(&Config::load()?.brightness)
                 .map(|p| format!("{p}%"))
                 .unwrap_or_else(|| "unavailable".into())
         );

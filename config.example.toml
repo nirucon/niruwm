@@ -239,9 +239,18 @@ not_before = "19:00"
 deepest_at = "22:00"
 
 [brightness]
-# Empty uses brightnessctl's default device; step is the up/down percentage.
+# device: a /sys/class/backlight name or pattern (intel_backlight, amdgpu_bl*);
+# empty uses the first one. step is the up/down percentage.
+# The percent follows the eye, like `brightnessctl -e`: raw = (p/100)^4 x max,
+# so every step looks about as big as the next. The bar shows the same number.
 device = ""
 step = 5
+# Many laptop panels are still fairly bright at the backlight's lowest value.
+# true: 0 to 9 % keep the backlight at its floor and dim the picture in
+# software (X gamma, combined with the night light); 0 % is 45 % of the
+# picture, dim but clearly visible, never black. 10 % is the backlight floor.
+# false: 0 % is the backlight floor and nothing is dimmed in software.
+dim_below_floor = true
 
 [battery]
 # Stop charging at this percentage, which is kinder to the battery when the
