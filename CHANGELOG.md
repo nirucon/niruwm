@@ -2,6 +2,12 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.44.1 (2026-12-10)
+
+Bundles NIRUBAR 0.41.4: a workspace NIRUWM saves with one of the 0.43
+layouts (bstack, bstack-horizontal, deck, grid, gaplessgrid) no longer makes
+the shared configuration file invalid for the bar.
+
 ## 0.44.0 (2026-12-10)
 
 - `[battery] frugal_compositor` (default true): false keeps the compositor
