@@ -68,10 +68,18 @@ until xprop -root >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -gt 100 ] && fail 'Xv
 if command -v picom >/dev/null 2>&1; then
   PICOM=picom ARGS='--backend xrender --no-vsync'
 else
-  # `sleep` under the name picom: a program (not a script, whose command
-  # line would start with the shell) that TERM ends.
+  # A stand-in that names itself picom (prctl), so the daemon finds it and
+  # its saved command line (python3 SCRIPT ARGS) starts it again. Not a
+  # symlink to sleep: a multicall coreutils refuses to run as "picom".
   PICOM=$T/bin/picom ARGS=600
-  ln -s "$(command -v sleep)" "$PICOM"
+  cat > "$PICOM" <<'PY'
+#!/usr/bin/env python3
+import ctypes, signal, sys, time
+ctypes.CDLL(None).prctl(15, b"picom", 0, 0, 0)  # PR_SET_NAME
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+time.sleep(int(sys.argv[1]))
+PY
+  chmod +x "$PICOM"
 fi
 # shellcheck disable=SC2086
 "$PICOM" $ARGS >/dev/null 2>&1 &
