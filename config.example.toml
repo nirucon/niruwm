@@ -100,6 +100,9 @@ browser = ["brave"]
 launcher = ["nirulauncher", "--apps"]
 
 # ── Font ────────────────────────────────────────────────────────────────────
+# The bar's text font is Nirufont Mono with its icons (JetBrains Mono, then
+# DejaVu Sans Mono, without Nirufont). A font_path you set wins; Nirufont's
+# icons then still come from Nirufont Icons.
 font_size = 15.0
 # font_path = "/path/to/your/monospace.ttf"
 
@@ -473,9 +476,10 @@ layout_icon = "classic" # "classic" (one icon + the name) or "per-layout" (each 
 # Numbered (default):
 tags = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
 #
-# Icon labels: comment out the numbered line and uncomment this one. Use a
-# Nerd Font; the bar falls back to text per glyph. Super+1…0 still selects
-# workspace 1…10.
+# Icon labels: comment out the numbered line and uncomment this one. The bar
+# draws each of these Font Awesome glyphs as its Nirufont icon and keeps the
+# old glyph without Nirufont; a Nirufont icon code point (U+100000 and up)
+# works too. Super+1…0 still selects workspace 1…10.
 # tags = ["\uf015", "\uf121", "\uf086", "\uf0c0", "\uf001", "\uf03d", "\uf0f3", "\uf0ac", "\uf013", "\uf02d"]
 #
 # Text labels: comment out the numbered line and uncomment this one. Empty
@@ -487,7 +491,7 @@ cell_width = 30
 # Super+1..0 shortcuts are identical in every preset.
 #
 #   1  numbers   1 2 3 4 5 6 7 8 9 10          (default)
-#   2  icons     web code chat terminal mail folder ...   (needs a Nerd Font)
+#   2  icons     web code chat terminal mail folder ...   (Nirufont icons)
 #   3  text      web ai ai ai term chat mail folder pchat term
 #
 # Default: 1. Unset or an unknown number keeps `tags` below, which is the
@@ -519,7 +523,8 @@ date_format = "%Y-%m-%d"
 time_format = "%H:%M"
 # Separator between status modules.
 separator = "|"
-# Use Nerd Font glyphs for battery and network. Falls back per glyph.
+# Use icons: Nirufont icons, else the old Font Awesome / Nerd Font glyphs,
+# else plain words, chosen per glyph. false gives plain ASCII labels.
 icons = true
 # Clicking a module opens a small panel with more detail.
 popups = true

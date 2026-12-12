@@ -54,7 +54,7 @@ niructl mark set|jump|goto|swap|clear X # marks (Super+Alt+K, Super+Alt+G, Super
 niructl mark list [--json]
 niructl keymode resize|default # binding modes (Super+Alt+R); keymode alone prints it
 niructl subscribe [--events LIST]  # hello, then line-delimited JSON events
-niructl layouts [--json]       # every layout: name, label, key, icon, description
+niructl layouts [--json]       # every layout: name, label, key, icon, nirufont_icon, icon_name, description
 niructl layout set NAME | next | prev
 niructl layout ratio set 0.6 | master set 2 | cfact 1.5
 niructl layout scroll width 1/3|1/2|2/3|full|next|prev
@@ -984,7 +984,7 @@ One engine chooses the desktop mode: `normal`, `focus`, `meeting`,
 `present`, `studio` or `game`.
 
 ```sh
-niructl mode list [--json]           # name, label, icon, description, active, takes_minutes
+niructl mode list [--json]           # name, label, icon, nirufont_icon, icon_name, description, active, takes_minutes
 niructl mode set focus --minutes 25  # ends by itself after 25 minutes
 niructl mode set meeting
 niructl mode clear                   # back to normal

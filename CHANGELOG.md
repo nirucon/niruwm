@@ -2,6 +2,30 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.46.0 (2026-12-12)
+
+Nirufont is the suite's look (bundles NIRUBAR 0.43.0, which draws its text in
+Nirufont Mono and every module, layout and mode icon from Nirufont's icon
+set, with the old fonts as fallback).
+
+### Added
+
+- `niructl layouts --json` and `niructl mode list --json` give each layout
+  and mode its Nirufont icon: `nirufont_icon` (the character; the Solid
+  drawing is at + 0x8000, for an active mode) and `icon_name` (`layout-tile`,
+  `layout-monocle`, `layout-scroll`, `mode-focus`, `mode-meeting`,
+  `mode-present`, `mode-studio`, `mode-game` ...). `icon` is unchanged (the
+  Nerd Font / Font Awesome 4 glyph), so a program that has not learnt the new
+  keys, or a computer without Nirufont, draws as before.
+
+### Changed
+
+- The config example and reference describe the Nirufont defaults: the bar's
+  font is Nirufont Mono (JetBrains Mono and DejaVu Sans Mono without it), a
+  `font_path` still wins, and the icon workspace preset draws Nirufont icons.
+  No key changed; `icons`, `tags`, `workspace_layout` and `font_path` mean
+  what they meant.
+
 ## 0.45.0 (2026-12-10)
 
 Brightness that follows the eye, and a dimmer bottom end (bundles NIRUBAR

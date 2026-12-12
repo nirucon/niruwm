@@ -108,6 +108,8 @@ pub(crate) fn mode_command(args: &[String]) -> Result<()> {
                             "name": m.name,
                             "label": m.label,
                             "icon": m.icon,
+                            "nirufont_icon": m.nirufont.to_string(),
+                            "icon_name": m.icon_name(),
                             "description": m.description,
                             "active": m.name == active,
                             "takes_minutes": m.takes_minutes,
@@ -294,6 +296,8 @@ pub(crate) fn layouts_command(args: &[String]) -> Result<()> {
                     "label": info.label,
                     "key": info.key,
                     "icon": info.icon,
+                    "nirufont_icon": info.nirufont.to_string(),
+                    "icon_name": nirufont_icons::name_of(info.nirufont).unwrap_or("layout"),
                     "description": l.describe(),
                 })
             })

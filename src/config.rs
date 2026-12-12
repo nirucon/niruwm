@@ -1194,7 +1194,8 @@ pub struct Bar {
     pub battery: bool,
     /// Network icon in the bar. Read by NIRUBAR.
     pub network: bool,
-    /// Nerd Font glyphs in the bar. Read by NIRUBAR.
+    /// Icons in the bar (Nirufont, else the old Font Awesome / Nerd Font
+    /// glyphs, else words). Read by NIRUBAR.
     pub icons: bool,
     /// Seconds before the focused window's title is shown. Read by NIRUBAR.
     pub title_delay_seconds: u32,
@@ -1258,9 +1259,9 @@ fn default_tags() -> Vec<String> {
 /// Workspace label presets, selected by `[bar] workspace_layout`.
 ///
 /// Only the presentation changes; the workspace count and the Super+1..0
-/// shortcuts are the same in every preset. Private-use Nerd Font glyphs render
-/// as text when the font lacks them, which is why the icon preset is not the
-/// default.
+/// shortcuts are the same in every preset. The icon preset keeps its Font
+/// Awesome glyphs here (the shared data); NIRUBAR draws each as its Nirufont
+/// icon (ws-web, ws-code ...) and keeps the old glyph without Nirufont.
 #[allow(dead_code)] // the table lives in nirubar; accepted here for validation
 pub const WORKSPACE_LAYOUTS: u32 = 3;
 

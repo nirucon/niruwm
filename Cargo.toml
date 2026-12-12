@@ -1,6 +1,6 @@
 [package]
 name = "niruwm"
-version = "0.45.0"
+version = "0.46.0"
 edition = "2021"
 rust-version = "1.75"
 license = "MIT"
@@ -28,6 +28,8 @@ sha2 = "0.10"
 # Keep the lockfile compatible with the declared Rust 1.75 baseline.
 indexmap = "=2.7.1"
 nirux-ipc = { git = "https://github.com/nirucon/nirux-ipc", tag = "v0.3.0", features = ["uevent"] }
+# Nirufont's icon codepoints: the layout and mode icons niructl lists.
+nirufont-icons = { git = "https://github.com/nirucon/nirufont", tag = "v0.1.0" }
 
 [profile.release]
 lto = true

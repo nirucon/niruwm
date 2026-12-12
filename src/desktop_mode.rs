@@ -32,8 +32,12 @@ pub const IDLE_HOLDER: &str = "mode";
 pub struct ModeInfo {
     pub name: &'static str,
     pub label: &'static str,
-    /// One Nerd Font glyph.
+    /// The old glyph: one Font Awesome 4 glyph (every Nerd Font has it), for
+    /// a computer without Nirufont.
     pub icon: &'static str,
+    /// The Nirufont icon (`mode-focus` ...); Solid at + 0x8000 for the active
+    /// mode.
+    pub nirufont: char,
     pub description: &'static str,
     /// Whether a time limit makes sense (`--minutes`).
     pub takes_minutes: bool,
@@ -44,6 +48,7 @@ pub const MODES: &[ModeInfo] = &[
         name: "normal",
         label: "Normal",
         icon: "\u{f017}", // fa-clock-o
+        nirufont: nirufont_icons::MODE_NORMAL,
         description: "No mode: notifications, power and the screen saver as set",
         takes_minutes: false,
     },
@@ -51,6 +56,7 @@ pub const MODES: &[ModeInfo] = &[
         name: "focus",
         label: "Focus",
         icon: "\u{f05b}", // fa-crosshairs
+        nirufont: nirufont_icons::MODE_FOCUS,
         description: "Do Not Disturb, optionally for a time",
         takes_minutes: true,
     },
@@ -58,6 +64,7 @@ pub const MODES: &[ModeInfo] = &[
         name: "meeting",
         label: "Meeting",
         icon: "\u{f0c0}", // fa-users
+        nirufont: nirufont_icons::MODE_MEETING,
         description: "Microphone and camera check, Do Not Disturb, private bar modules hidden, screen kept awake",
         takes_minutes: true,
     },
@@ -65,6 +72,7 @@ pub const MODES: &[ModeInfo] = &[
         name: "present",
         label: "Present",
         icon: "\u{f108}", // fa-desktop
+        nirufont: nirufont_icons::MODE_PRESENT,
         description: "Presenting: Do Not Disturb, private bar modules hidden, screen kept awake",
         takes_minutes: true,
     },
@@ -72,6 +80,7 @@ pub const MODES: &[ModeInfo] = &[
         name: "studio",
         label: "Studio",
         icon: "\u{f025}", // fa-headphones
+        nirufont: nirufont_icons::MODE_STUDIO,
         description: "Studio: no screen saver, lock or popups; compositor off; performance; PipeWire buffer. On by itself while a DAW is open",
         takes_minutes: false,
     },
@@ -79,10 +88,19 @@ pub const MODES: &[ModeInfo] = &[
         name: "game",
         label: "Game",
         icon: "\u{f11b}", // fa-gamepad
+        nirufont: nirufont_icons::MODE_GAME,
         description: "Performance power profile, Do Not Disturb, screen kept awake",
         takes_minutes: true,
     },
 ];
+
+impl ModeInfo {
+    /// Nirufont's name for the mode's icon (`mode-focus` ...).
+    #[allow(dead_code)] // read by niructl
+    pub fn icon_name(&self) -> &'static str {
+        nirufont_icons::name_of(self.nirufont).unwrap_or("mode-normal")
+    }
+}
 
 pub fn info(name: &str) -> Option<&'static ModeInfo> {
     MODES.iter().find(|m| m.name == name)
@@ -361,6 +379,13 @@ mod tests {
                 m.name,
                 m.icon
             );
+        }
+    }
+
+    #[test]
+    fn every_mode_has_its_nirufont_icon() {
+        for m in super::MODES {
+            assert_eq!(m.icon_name(), format!("mode-{}", m.name));
         }
     }
 

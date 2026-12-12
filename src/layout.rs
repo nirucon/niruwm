@@ -589,8 +589,11 @@ pub struct LayoutInfo {
     pub label: &'static str,
     /// The default key that selects it.
     pub key: &'static str,
-    /// One Nerd Font glyph.
+    /// The old glyph: one Material Design Nerd Font glyph, for a computer
+    /// without Nirufont.
     pub icon: &'static str,
+    /// The Nirufont icon (`layout-tile` ...).
+    pub nirufont: char,
 }
 
 impl Layout {
@@ -664,7 +667,33 @@ impl Layout {
             Layout::Floating => ("Floating", "Super+F", "\u{f05b0}"),
             Layout::Scroll => ("Scroll", "Super+Ctrl+S", "\u{f0fcc}"),
         };
-        LayoutInfo { label, key, icon }
+        LayoutInfo {
+            label,
+            key,
+            icon,
+            nirufont: self.nirufont_icon(),
+        }
+    }
+
+    /// The layout's Nirufont icon (`layout-tile`, `layout-monocle` ...).
+    #[allow(dead_code)] // used by niructl or the tests
+    pub fn nirufont_icon(self) -> char {
+        use nirufont_icons as nf;
+        match self {
+            Layout::Tile => nf::LAYOUT_TILE,
+            Layout::Left => nf::LAYOUT_LEFT,
+            Layout::Bstack => nf::LAYOUT_BSTACK,
+            Layout::BstackHoriz => nf::LAYOUT_BSTACK_HORIZ,
+            Layout::Monocle => nf::LAYOUT_MONOCLE,
+            Layout::Deck => nf::LAYOUT_DECK,
+            Layout::Centered => nf::LAYOUT_CENTERED,
+            Layout::CenteredFloat => nf::LAYOUT_CENTERED_FLOAT,
+            Layout::Grid => nf::LAYOUT_GRID,
+            Layout::GaplessGrid => nf::LAYOUT_GAPLESS_GRID,
+            Layout::Fibonacci => nf::LAYOUT_FIBONACCI,
+            Layout::Floating => nf::LAYOUT_FLOATING,
+            Layout::Scroll => nf::LAYOUT_SCROLL,
+        }
     }
 
     /// Layouts that put several windows in one place, one on top: the bar
@@ -901,6 +930,17 @@ mod tests {
         for l in super::Layout::all() {
             let info = l.info();
             assert!(ok(info.icon), "{}: {:?}", info.label, info.icon);
+        }
+    }
+
+    #[test]
+    fn every_layout_has_a_nirufont_icon_of_its_own() {
+        let mut seen = std::collections::HashSet::new();
+        for l in super::Layout::all() {
+            let icon = l.info().nirufont;
+            let name = nirufont_icons::name_of(icon).expect("a Nirufont icon");
+            assert!(name.starts_with("layout-"), "{name}");
+            assert!(seen.insert(icon), "{name} used twice");
         }
     }
 
