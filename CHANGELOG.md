@@ -41,6 +41,9 @@ Earlier versions are described in their release notes and commit messages.
   until other screens are connected; never probed on a timer. The built-in
   panel's path is unchanged.
 
+- The shared config accepts NIRUBAR's new `[bar]` keys `quiet_hide`,
+  `[bar.contextual]` and `[bar.history]` (read by the bar, ignored here).
+
 ### Changed
 
 - Logging out no longer forgets the desktop mode; it puts back the

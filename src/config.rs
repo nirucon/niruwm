@@ -1392,6 +1392,18 @@ pub struct Bar {
     /// NIRUBAR 0.27; accepted here so the shared file loads.
     #[allow(dead_code)]
     pub presenting_hide: Vec<String>,
+    /// Bar modules hidden in a desktop mode with `bar = "quiet"` (focus).
+    /// Read by NIRUBAR 0.44; accepted here so the shared file loads.
+    #[allow(dead_code)]
+    pub quiet_hide: Vec<String>,
+    /// `[bar.contextual]`: modules shown only when relevant (headset,
+    /// drives, recording, dictation, media). Read by NIRUBAR.
+    #[allow(dead_code)]
+    pub contextual: Option<toml::Value>,
+    /// `[bar.history]`: the bar's sampler (enabled, keep_hours). Read by
+    /// NIRUBAR.
+    #[allow(dead_code)]
+    pub history: Option<toml::Value>,
     /// Visibility of the optional microphone module. Read by NIRUBAR.
     pub microphone_visibility: String,
     /// When the bar shows the desktop mode icon: `always` (default) or
@@ -1611,6 +1623,9 @@ impl Default for Bar {
             follow_default_modules: true,
             disk_warn: 90,
             presenting_hide: default_presenting_hide(),
+            quiet_hide: Vec::new(),
+            contextual: None,
+            history: None,
             tags: default_tags(),
             workspace_layout: None,
             microphone_visibility: "always".into(),
@@ -3652,6 +3667,18 @@ mod tests {
         let d = Bar::default();
         assert!(d.presenting_hide.iter().any(|m| m == "notifications"));
         assert!(!d.presenting_hide.iter().any(|m| m == "clock"));
+    }
+
+    #[test]
+    fn the_nirubar_0_44_keys_are_accepted_in_the_bar_table() {
+        let text = "[bar]\nquiet_hide = [\"weather\", \"media\"]\n\
+                    [bar.contextual]\nmedia = false\nheadset = true\n\
+                    [bar.history]\nenabled = true\nkeep_hours = 24\n";
+        let c = Config::from_text(text).expect("nirubar's keys load");
+        assert_eq!(c.bar.quiet_hide, ["weather", "media"]);
+        assert!(c.bar.contextual.is_some() && c.bar.history.is_some());
+        let d = Config::from_text("").unwrap();
+        assert!(d.bar.quiet_hide.is_empty() && d.bar.contextual.is_none());
     }
 
     #[test]

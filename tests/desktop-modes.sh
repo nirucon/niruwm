@@ -103,6 +103,12 @@ launcher = ["true"]
 [wallpaper]
 [bar]
 enabled = false
+quiet_hide = ["weather", "media"]
+[bar.contextual]
+media = false
+[bar.history]
+enabled = true
+keep_hours = 24
 [nightlight]
 mode = "manual"
 latitude = 59.33
@@ -176,6 +182,8 @@ is ddc 30 'brightness set --display'
 ctl brightness set 60 --display DP-9
 ok 'brightness set --display DP-9'
 
+"$BIN/niruwm" --check-config >/dev/null 2>"$T/err" || fail "nirubar's [bar] keys are refused: $(cat "$T/err")"
+ok 'niruwm --check-config accepts quiet_hide, [bar.contextual] and [bar.history]'
 start_wm
 ctl mode list --json
 for want in '"name":"default"' '"name":"strict"' '"label":"Strict focus"' '"nirufont":"eye-off"' \
