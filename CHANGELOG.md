@@ -46,6 +46,9 @@ Earlier versions are described in their release notes and commit messages.
 - Logging out no longer forgets the desktop mode; it puts back the
   baseline's Do Not Disturb and power profile, and the mode comes back at
   the next login.
+- `niructl studio on|off` and `present on|off` typed by hand still become
+  the desktop mode, but keep their own exact undo: no baseline is applied
+  when they come or go.
 
 ## 0.46.0 (2026-12-12)
 

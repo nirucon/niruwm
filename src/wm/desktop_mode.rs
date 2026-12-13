@@ -315,6 +315,7 @@ impl Wm {
                     name: name.to_string(),
                     until,
                     since: unix_now(),
+                    by_hand: false,
                 });
             }
         }
@@ -351,6 +352,7 @@ impl Wm {
                     name: "studio".into(),
                     until: None,
                     since: unix_now(),
+                    by_hand: true,
                 });
                 self.publish_desk_choice();
             } else if !now.0 && manual_studio {
@@ -371,6 +373,7 @@ impl Wm {
                     name: "studio".into(),
                     until: None,
                     since: unix_now(),
+                    by_hand: true,
                 });
                 self.publish_desk_choice();
             }
@@ -388,6 +391,7 @@ impl Wm {
                     name: "present".into(),
                     until: None,
                     since: unix_now(),
+                    by_hand: true,
                 });
                 self.publish_desk_choice();
             } else if !now.1 && manual.as_deref() == Some("present") {

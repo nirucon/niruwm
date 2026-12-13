@@ -296,6 +296,10 @@ pub struct Manual {
     /// Unix seconds when it ends by itself.
     pub until: Option<u64>,
     pub since: u64,
+    /// Turned on by its own command (`niructl studio on`, `present on`),
+    /// not chosen as a mode: that command undoes what it did, and nothing
+    /// of the baseline is applied when it comes or goes.
+    pub by_hand: bool,
 }
 
 impl Manual {
@@ -303,6 +307,9 @@ impl Manual {
         let mut out = format!("version=1\nname={}\nsince={}\n", self.name, self.since);
         if let Some(u) = self.until {
             out.push_str(&format!("until={u}\n"));
+        }
+        if self.by_hand {
+            out.push_str("via=command\n");
         }
         out
     }
@@ -317,6 +324,7 @@ impl Manual {
                 Some(("name", v)) => m.name = v.trim().to_string(),
                 Some(("until", v)) => m.until = v.trim().parse().ok(),
                 Some(("since", v)) => m.since = v.trim().parse().unwrap_or(0),
+                Some(("via", v)) => m.by_hand = v.trim() == "command",
                 _ => {}
             }
         }
@@ -595,15 +603,18 @@ pub struct Record {
     pub held: Vec<Held>,
     /// A record of NIRUWM 0.43 to 0.46: what it had changed.
     pub legacy: Option<Owned>,
+    /// The mode applied last was turned on by its own command.
+    pub by_hand: bool,
 }
 
 impl Record {
     pub fn format(&self) -> String {
         let held: Vec<&str> = self.held.iter().map(|h| h.word()).collect();
         format!(
-            "version=2\napplied={}\nheld={}\n",
+            "version=2\napplied={}\nheld={}\nhand={}\n",
             self.applied.as_deref().unwrap_or(""),
-            held.join(",")
+            held.join(","),
+            u8::from(self.by_hand)
         )
     }
 
@@ -614,6 +625,7 @@ impl Record {
             match line.split_once('=') {
                 Some(("version", v)) => version = v,
                 Some(("applied", v)) if !v.is_empty() => r.applied = Some(v.to_string()),
+                Some(("hand", v)) => r.by_hand = v == "1",
                 Some(("held", v)) => {
                     r.held = v
                         .split(',')
@@ -729,7 +741,7 @@ pub fn plan(
         Record {
             applied: Some(applied.to_string()),
             held,
-            legacy: None,
+            ..Record::default()
         },
     )
 }
@@ -940,7 +952,14 @@ mod tests {
             name: "game".into(),
             until: Some(1_800_000_000),
             since: 1_799_999_000,
+            by_hand: false,
         };
+        let hand = Manual {
+            name: "studio".into(),
+            by_hand: true,
+            ..Manual::default()
+        };
+        assert_eq!(Manual::parse(&hand.format()), Some(hand));
         assert_eq!(Manual::parse(&m.format()), Some(m.clone()));
         assert!(m.expired(1_800_000_000));
         assert!(!m.expired(1_799_999_999));
@@ -1162,6 +1181,7 @@ mod tests {
             applied: Some("strict".into()),
             held: vec![Held::Dnd],
             legacy: None,
+            by_hand: true,
         };
         assert_eq!(Record::parse(&r.format()), r);
         let old =

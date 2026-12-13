@@ -465,7 +465,10 @@ fn mode_apply(release: bool, quiet: bool) -> Result<()> {
     // The baseline: taken from the computer the first time a mode is chosen.
     let baseline = match dm::Baseline::load() {
         Some(b) => Some(b),
-        None if !release && mode.name != dm::DEFAULT => {
+        None if !release
+            && mode.name != dm::DEFAULT
+            && !manual.as_ref().is_some_and(|m| m.by_hand) =>
+        {
             let mut b = dm::capture(&mut backend);
             if let Some(owned) = &record.legacy {
                 owned.correct(&mut b);
@@ -508,7 +511,19 @@ fn mode_apply(release: bool, quiet: bool) -> Result<()> {
         Some(b) => dm::target(b, &mode.def),
         None => dm::Target::default(),
     };
-    let (todo, next) = if release {
+    let by_hand = manual.as_ref().is_some_and(|m| m.by_hand);
+    let (todo, next) = if by_hand || (record.by_hand && mode.name == dm::DEFAULT && !release) {
+        // `niructl studio on|off` and `present on|off` by hand: their own
+        // command changes and puts back; the baseline is not involved.
+        (
+            dm::Target::default(),
+            dm::Record {
+                applied: Some(mode.name.clone()),
+                by_hand,
+                ..dm::Record::default()
+            },
+        )
+    } else if release {
         let mut t = dm::Target::default();
         if let Some(b) = &baseline {
             let base = dm::target(b, &crate::config::ModeDef::default());
