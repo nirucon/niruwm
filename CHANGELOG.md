@@ -2,7 +2,9 @@
 
 Earlier versions are described in their release notes and commit messages.
 
-## Unreleased
+## 0.47.0 (2026-12-13)
+
+Bundles NIRUBAR 0.44.0.
 
 ### Added
 
