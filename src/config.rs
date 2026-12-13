@@ -63,6 +63,9 @@ pub struct Config {
     /// Picture-in-picture (`[pip]`, NIRUWM 0.32): a small window that stays
     /// in a corner on every workspace of its screen.
     pub pip: PipConfig,
+    /// Desktop modes (`[modes.NAME]` changes a built-in mode,
+    /// `[[modes.custom]]` adds one; NIRUWM 0.47).
+    pub modes: ModesConfig,
     /// The Scroll layout (`[scroll]`, NIRUWM 0.43).
     pub scroll: ScrollConfig,
     /// Manual night-light settings shared by `niructl` and the WM.
@@ -497,6 +500,241 @@ pub struct StudioConfig {
     /// the time flickered under picom. Applies whether studio mode is on or
     /// off; `false` leaves them to the compositor's settings.
     pub daw_opaque: bool,
+}
+
+/// The built-in desktop modes, in menu order (`desktop_mode.rs` has their
+/// words and definitions).
+pub const BUILTIN_MODES: &[&str] = &[
+    "default", "meeting", "focus", "strict", "studio", "evening", "present", "game",
+];
+
+/// Other names for the default mode.
+pub const DEFAULT_ALIASES: &[&str] = &["normal", "clear"];
+
+/// What a desktop mode changes (`[modes.NAME]`, `[[modes.custom]]`). Every
+/// key is optional: a key left out keeps this computer's own value (the
+/// baseline, `~/.config/niruwm/mode-baseline.toml`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModeDef {
+    /// Custom modes only: the name for `niructl mode set NAME`.
+    pub name: Option<String>,
+    pub label: Option<String>,
+    /// A Nirufont icon name (`mode-focus`, `eye-off` ...).
+    pub icon: Option<String>,
+    pub description: Option<String>,
+    /// `off`, `on`, `meeting` or `hold`.
+    pub dnd: Option<String>,
+    /// `power-saver`, `balanced` or `performance`.
+    pub power_profile: Option<String>,
+    /// Every screen at this percent.
+    pub brightness: Option<u32>,
+    /// Every screen this many points from its baseline.
+    pub brightness_delta: Option<i32>,
+    /// `off`, `on` or a colour temperature in Kelvin.
+    pub night_light: Option<NightLightSetting>,
+    pub volume: Option<u32>,
+    pub volume_delta: Option<i32>,
+    /// `unmute` or `mute`.
+    pub mic: Option<String>,
+    pub mic_level: Option<u32>,
+    /// `full`, `quiet` or `strict`.
+    pub bar: Option<String>,
+    /// Studio mode with it (`niructl studio`).
+    pub studio: Option<bool>,
+    /// Keep the screen awake.
+    pub idle_inhibit: Option<bool>,
+    /// The default time limit in minutes; 0 for none.
+    pub minutes: Option<u32>,
+}
+
+/// `night_light = "off" | "on" | 2700`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum NightLightSetting {
+    Kelvin(u32),
+    Word(String),
+}
+
+impl ModeDef {
+    /// This definition with the keys `over` sets replacing its own. An
+    /// absolute brightness or volume replaces a delta and the other way
+    /// round.
+    pub fn merged(&self, over: &ModeDef) -> ModeDef {
+        let mut m = self.clone();
+        macro_rules! take {
+            ($($f:ident),*) => {$(
+                if over.$f.is_some() {
+                    m.$f = over.$f.clone();
+                }
+            )*};
+        }
+        take!(
+            name,
+            label,
+            icon,
+            description,
+            dnd,
+            power_profile,
+            night_light,
+            mic,
+            mic_level,
+            bar,
+            studio,
+            idle_inhibit,
+            minutes
+        );
+        if over.brightness.is_some() || over.brightness_delta.is_some() {
+            m.brightness = over.brightness;
+            m.brightness_delta = over.brightness_delta;
+        }
+        if over.volume.is_some() || over.volume_delta.is_some() {
+            m.volume = over.volume;
+            m.volume_delta = over.volume_delta;
+        }
+        m
+    }
+
+    /// The values a mode cannot use, in words.
+    pub fn validate(&self, what: &str) -> std::result::Result<(), String> {
+        let one_of = |key: &str, v: &Option<String>, allowed: &[&str]| match v {
+            Some(v) if !allowed.contains(&v.as_str()) => Err(format!(
+                "{what}.{key} must be {}, not {v:?}",
+                allowed.join(", ")
+            )),
+            _ => Ok(()),
+        };
+        one_of("dnd", &self.dnd, &["off", "on", "meeting", "hold"])?;
+        one_of(
+            "power_profile",
+            &self.power_profile,
+            &["power-saver", "balanced", "performance"],
+        )?;
+        one_of("mic", &self.mic, &["unmute", "mute"])?;
+        one_of("bar", &self.bar, &["full", "quiet", "strict"])?;
+        let percent = |key: &str, v: Option<u32>| match v {
+            Some(v) if v > 100 => Err(format!("{what}.{key} must be 0 to 100")),
+            _ => Ok(()),
+        };
+        percent("brightness", self.brightness)?;
+        percent("volume", self.volume)?;
+        percent("mic_level", self.mic_level)?;
+        let delta = |key: &str, v: Option<i32>| match v {
+            Some(v) if !(-100..=100).contains(&v) => {
+                Err(format!("{what}.{key} must be -100 to 100"))
+            }
+            _ => Ok(()),
+        };
+        delta("brightness_delta", self.brightness_delta)?;
+        delta("volume_delta", self.volume_delta)?;
+        if self.brightness.is_some() && self.brightness_delta.is_some() {
+            return Err(format!("{what}: brightness or brightness_delta, not both"));
+        }
+        if self.volume.is_some() && self.volume_delta.is_some() {
+            return Err(format!("{what}: volume or volume_delta, not both"));
+        }
+        match &self.night_light {
+            Some(NightLightSetting::Kelvin(k)) if !(1000..=10000).contains(k) => {
+                return Err(format!("{what}.night_light must be 1000 to 10000 K"));
+            }
+            Some(NightLightSetting::Word(w)) if !matches!(w.as_str(), "on" | "off") => {
+                return Err(format!(
+                    "{what}.night_light must be off, on or a temperature in Kelvin"
+                ));
+            }
+            _ => {}
+        }
+        if self.minutes.is_some_and(|m| m > 1440) {
+            return Err(format!("{what}.minutes must be 0 to 1440"));
+        }
+        if let Some(icon) = &self.icon {
+            if nirufont_icons::by_name(icon).is_none() {
+                return Err(format!("{what}.icon {icon:?} is not a Nirufont icon name"));
+            }
+        }
+        if let Some(label) = &self.label {
+            if label.trim().is_empty() || label.chars().count() > 40 {
+                return Err(format!("{what}.label must be 1 to 40 characters"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether NAME can name a custom mode: 1 to 24 of a-z, 0-9 and `-`.
+pub fn valid_mode_name(name: &str) -> bool {
+    (1..=24).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !name.starts_with('-')
+}
+
+/// `[modes]`: `[modes.focus]` and the others change a built-in mode,
+/// `[[modes.custom]]` adds a mode.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "toml::Value")]
+pub struct ModesConfig {
+    pub builtin: std::collections::BTreeMap<String, ModeDef>,
+    pub custom: Vec<ModeDef>,
+}
+
+impl TryFrom<toml::Value> for ModesConfig {
+    type Error = String;
+    fn try_from(v: toml::Value) -> std::result::Result<Self, String> {
+        let toml::Value::Table(t) = v else {
+            return Err("[modes] must be a table".into());
+        };
+        let mut out = ModesConfig::default();
+        for (key, value) in t {
+            if key == "custom" {
+                out.custom = value.try_into().map_err(|e| format!("modes.custom: {e}"))?;
+            } else {
+                let def: ModeDef = value.try_into().map_err(|e| format!("modes.{key}: {e}"))?;
+                out.builtin.insert(key, def);
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl ModesConfig {
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        for (name, def) in &self.builtin {
+            if !BUILTIN_MODES.contains(&name.as_str()) {
+                return Err(format!(
+                    "[modes.{name}]: no such built-in mode (they are {}); a new mode is a [[modes.custom]] entry",
+                    BUILTIN_MODES.join(", ")
+                ));
+            }
+            if def.name.is_some() {
+                return Err(format!("[modes.{name}]: a built-in mode keeps its name"));
+            }
+            def.validate(&format!("modes.{name}"))?;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for def in &self.custom {
+            let name = def
+                .name
+                .as_deref()
+                .ok_or("every [[modes.custom]] needs a name")?;
+            if !valid_mode_name(name) {
+                return Err(format!(
+                    "modes.custom name {name:?}: use 1 to 24 of a-z, 0-9 and -"
+                ));
+            }
+            if BUILTIN_MODES.contains(&name) || DEFAULT_ALIASES.contains(&name) {
+                return Err(format!(
+                    "modes.custom name {name:?} is a built-in mode; change it with [modes.{name}]"
+                ));
+            }
+            if !seen.insert(name) {
+                return Err(format!("modes.custom names {name:?} twice"));
+            }
+            def.validate(&format!("modes.custom.{name}"))?;
+        }
+        Ok(())
+    }
 }
 
 /// The sample rates `[studio] pipewire_rate` accepts (0 keeps the rate).
@@ -1243,6 +1481,7 @@ impl Default for Config {
             studio: StudioConfig::default(),
             rules: Vec::new(),
             pip: PipConfig::default(),
+            modes: ModesConfig::default(),
             scroll: ScrollConfig::default(),
             weather_latitude: 0.0,
             weather_longitude: 0.0,
@@ -1731,6 +1970,9 @@ impl Config {
         {
             return Err("Invalid geometry or empty command".into());
         }
+        self.modes
+            .validate()
+            .map_err(|e| -> Box<dyn std::error::Error> { format!("modes: {e}").into() })?;
         if self.scroll.animation_ms > 1000 {
             return Err("scroll.animation_ms must be 0 to 1000".into());
         }

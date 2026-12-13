@@ -1,12 +1,12 @@
-//! niructl commands of NIRUWM 0.43: desktop modes (`mode list|set|clear`,
-//! the internal `mode apply`), `layouts --json`, the `layout set|next|prev|
+//! niructl commands of NIRUWM 0.43: desktop modes (`mode list|set|default|
+//! status|baseline`, the internal `mode apply`; baselines since 0.47), `layouts --json`, the `layout set|next|prev|
 //! ratio|master|scroll` forms and `window focus|close ID`.
 //!
 //! Every change goes through `niructl do`, so a key, the launcher, a script
 //! and the bar all run the same action in the window manager.
 
 use super::*;
-use crate::desktop_mode::{self as dm, Now, Owned, Step};
+use crate::desktop_mode as dm;
 
 fn run_do(action: String) -> Result<()> {
     match do_command(&[action]) {
@@ -64,25 +64,135 @@ fn minutes_arg(args: &[String]) -> Result<Option<u32>> {
     Ok(minutes)
 }
 
+/// Every mode as the config defines them.
+fn catalog() -> Vec<dm::Mode> {
+    dm::catalog(&Config::load().unwrap_or_default().modes)
+}
+
 fn set_mode(name: &str, minutes: Option<u32>) -> Result<()> {
-    if dm::info(name).is_none() {
+    let modes = catalog();
+    let Some(mode) = dm::find(&modes, name) else {
         return Err(format!(
             "unknown mode {name:?}; the modes are {}",
-            dm::names().join(", ")
+            dm::names(&modes).join(", ")
         )
         .into());
-    }
-    let mut action = format!("desktop_mode {name}");
+    };
+    let mut action = format!("desktop_mode {}", mode.name);
     if let Some(m) = minutes {
         action.push_str(&format!(" {m}"));
     }
-    run_do(action)
+    run_do(action)?;
+    if mode.name == "strict" && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        println!("Strict focus is on. End it with Super+Ctrl+Escape or `niructl mode default`.");
+    }
+    Ok(())
 }
 
 const MODE_USAGE: &str =
-    "Usage: niructl mode list [--json] | set NAME [--minutes N] | clear | status [--json]\n\
-Modes: normal focus meeting present studio game.\n\
-Older forms still work: mode focus [MIN], mode presentation [MIN], mode stop.";
+    "Usage: niructl mode list [--json] | set NAME [--minutes N] | default | status [--json]\n\
+       niructl mode baseline show [--json] | save | reset\n\
+Modes: default meeting focus strict studio evening present game, and [[modes.custom]].\n\
+`normal` and `clear` mean default. Older forms still work: mode focus [MIN],\n\
+mode presentation [MIN], mode clear, mode stop.";
+
+fn mode_json(m: &dm::Mode, active: &str) -> serde_json::Value {
+    let glyph = m.nirufont_char();
+    serde_json::json!({
+        "name": m.name,
+        "label": m.label,
+        "icon": m.icon,
+        "nirufont_icon": glyph.to_string(),
+        "icon_name": m.nirufont,
+        "nirufont": m.nirufont,
+        "description": m.description,
+        "active": m.name == active,
+        "takes_minutes": m.takes_minutes,
+        "minutes": m.def.minutes.unwrap_or(0),
+        "bar": m.bar(),
+        "custom": m.custom,
+    })
+}
+
+/// The mode the window manager reports, with the contract's fields even
+/// from an older manager.
+fn mode_status_value(modes: &[dm::Mode]) -> serde_json::Value {
+    let mut mode = published_mode().unwrap_or_else(
+        || serde_json::json!({"active": dm::DEFAULT, "source": "manual", "until": null}),
+    );
+    let active = mode["active"]
+        .as_str()
+        .map(|a| dm::canonical(a).to_string())
+        .unwrap_or_else(|| dm::DEFAULT.into());
+    let found = dm::find(modes, &active);
+    mode["active"] = serde_json::json!(active);
+    if mode.get("bar").and_then(|b| b.as_str()).is_none() {
+        mode["bar"] = serde_json::json!(found.map(|m| m.bar()).unwrap_or("full"));
+    }
+    if mode.get("label").and_then(|b| b.as_str()).is_none() {
+        mode["label"] = serde_json::json!(found.map(|m| m.label.clone()).unwrap_or(active));
+    }
+    if let Some(obj) = mode.as_object_mut() {
+        obj.remove("event");
+    }
+    mode
+}
+
+/// `niructl mode baseline show|save|reset`.
+fn baseline_command(words: &[&str], json: bool) -> Result<()> {
+    match words.first().copied().unwrap_or("show") {
+        "show" => {
+            let saved = dm::Baseline::load();
+            if json {
+                let v = match &saved {
+                    Some(b) => serde_json::json!({
+                        "saved": true,
+                        "path": dm::Baseline::path(),
+                        "brightness": b.brightness,
+                        "night_light": b.night_light.as_ref().map(|n| serde_json::json!({
+                            "on": n.on, "kelvin": n.kelvin, "schedule": n.schedule,
+                        })),
+                        "volume": b.volume,
+                        "mic_level": b.mic_level,
+                        "mic_muted": b.mic_muted,
+                        "power_profile": b.power_profile,
+                        "dnd": b.dnd,
+                    }),
+                    None => serde_json::json!({"saved": false, "path": dm::Baseline::path()}),
+                };
+                println!("{v}");
+            } else {
+                match saved {
+                    Some(b) => print!("{}", b.to_text()),
+                    None => println!(
+                        "No baseline yet: it is taken from the current settings the first time a mode is chosen (or with `niructl mode baseline save`)."
+                    ),
+                }
+            }
+            Ok(())
+        }
+        "save" => {
+            let b = dm::capture(&mut RealBackend::new());
+            b.save()?;
+            println!(
+                "Saved this computer's default to {}",
+                dm::Baseline::path().display()
+            );
+            Ok(())
+        }
+        "reset" => {
+            match std::fs::remove_file(dm::Baseline::path()) {
+                Ok(()) => println!("Forgot the baseline; the next mode change takes a new one."),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    println!("There was no baseline.")
+                }
+                Err(e) => return Err(e.into()),
+            }
+            Ok(())
+        }
+        other => Err(format!("mode baseline: unknown {other:?}\n{MODE_USAGE}").into()),
+    }
+}
 
 /// `niructl mode ...`.
 pub(crate) fn mode_command(args: &[String]) -> Result<()> {
@@ -92,81 +202,74 @@ pub(crate) fn mode_command(args: &[String]) -> Result<()> {
         .iter()
         .map(String::as_str)
         .filter(|a| !a.starts_with("--"))
+        .filter(|a| a.parse::<u32>().is_err() || a.is_empty())
         .collect();
+    let numbers: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
+        .filter(|a| a.parse::<u32>().is_ok())
+        .collect();
+    let modes = catalog();
     match words.first().copied().unwrap_or("status") {
         "list" => {
-            let mode = published_mode();
-            let active = mode
-                .as_ref()
-                .and_then(|m| m["active"].as_str().map(str::to_string))
-                .unwrap_or_else(|| "normal".into());
+            let active = mode_status_value(&modes)["active"]
+                .as_str()
+                .unwrap_or(dm::DEFAULT)
+                .to_string();
             if json {
-                let list: Vec<serde_json::Value> = dm::MODES
-                    .iter()
-                    .map(|m| {
-                        serde_json::json!({
-                            "name": m.name,
-                            "label": m.label,
-                            "icon": m.icon,
-                            "nirufont_icon": m.nirufont.to_string(),
-                            "icon_name": m.icon_name(),
-                            "description": m.description,
-                            "active": m.name == active,
-                            "takes_minutes": m.takes_minutes,
-                        })
-                    })
-                    .collect();
+                let list: Vec<serde_json::Value> =
+                    modes.iter().map(|m| mode_json(m, &active)).collect();
                 println!("{}", serde_json::Value::Array(list));
             } else {
-                for m in dm::MODES {
+                for m in &modes {
                     let mark = if m.name == active { "*" } else { " " };
-                    println!("{mark} {:<8} {}", m.name, m.description);
+                    println!("{mark} {:<9} {}", m.name, m.description);
                 }
             }
             Ok(())
         }
         "status" => {
-            let mode = published_mode().unwrap_or_else(
-                || serde_json::json!({"active": "normal", "source": "manual", "until": null}),
-            );
+            let mode = mode_status_value(&modes);
             if json {
                 println!("{mode}");
             } else {
-                let active = mode["active"].as_str().unwrap_or("normal");
+                let active = mode["active"].as_str().unwrap_or(dm::DEFAULT);
                 let source = mode["source"].as_str().unwrap_or("manual");
                 match mode["until"].as_u64() {
                     Some(u) => println!(
                         "{active} ({source}), {} min left",
                         u.saturating_sub(now_secs()).div_ceil(60)
                     ),
-                    None if active == "normal" => println!("normal"),
+                    None if active == dm::DEFAULT => println!("{}", dm::DEFAULT),
                     None => println!("{active} ({source})"),
                 }
             }
             Ok(())
         }
+        "baseline" => baseline_command(&words[1..], json),
         "set" => {
             let name = words.get(1).ok_or(MODE_USAGE)?;
             set_mode(name, minutes_arg(args)?)
         }
-        "clear" => {
+        "clear" | "default" | "normal" => {
             if args.iter().any(|a| a == "--session-end") {
-                // Logging out: the manager may be gone already.
-                let _ = do_send("desktop_mode normal");
+                // Logging out: put back what the mode changed, but keep the
+                // choice for the next login (the manager may be gone).
                 mode_stop(true)?;
                 return mode_apply(true, quiet);
             }
-            set_mode("normal", None)
+            set_mode(dm::DEFAULT, None)
         }
         "apply" => mode_apply(args.iter().any(|a| a == "--release"), quiet),
         // The forms of NIRUWM 0.42.
         old @ ("focus" | "presentation") => {
-            let minutes = match words.get(1) {
-                Some(v) => v
+            let minutes = match (minutes_arg(args)?, numbers.first()) {
+                (Some(m), _) => m,
+                (None, Some(v)) => v
                     .parse::<u32>()
                     .map_err(|_| "mode minutes must be a number")?,
-                None if old == "focus" => 25,
-                None => 60,
+                (None, None) if old == "focus" => 25,
+                (None, None) => 60,
             }
             .clamp(1, 480);
             mode_stop(true)?;
@@ -177,7 +280,7 @@ pub(crate) fn mode_command(args: &[String]) -> Result<()> {
         }
         "stop" => {
             mode_stop(true)?;
-            if do_send("desktop_mode normal").is_err() && !quiet {
+            if do_send(&format!("desktop_mode {}", dm::DEFAULT)).is_err() && !quiet {
                 println!("no window manager runs; nothing else to stop");
             }
             Ok(())
@@ -188,15 +291,141 @@ pub(crate) fn mode_command(args: &[String]) -> Result<()> {
             println!("{MODE_USAGE}");
             Ok(())
         }
-        name if dm::info(name).is_some() => set_mode(name, minutes_arg(args)?),
+        name if dm::find(&modes, name).is_some() => set_mode(name, minutes_arg(args)?),
         other => Err(format!("mode: unknown {other:?}\n{MODE_USAGE}").into()),
     }
 }
 
-/// `niructl mode apply`: make DND, the idle inhibition and the power
-/// profile match the manual choice, taking nothing from studio mode or
-/// presenting. NIRUWM runs it after every change; `--release` (the session
-/// ends) puts everything back.
+/// The real computer for the mode effects: niructl's own helpers.
+pub(crate) struct RealBackend {
+    cfg: Config,
+}
+
+impl RealBackend {
+    pub(crate) fn new() -> Self {
+        Self {
+            cfg: Config::load().unwrap_or_default(),
+        }
+    }
+
+    fn wpctl_get(&self, node: &str) -> Option<(u32, bool)> {
+        let wpctl = program("wpctl")?;
+        let text = provider_query(&wpctl, &["get-volume".into(), node.into()]).ok()?;
+        let value = text
+            .trim()
+            .strip_prefix("Volume:")?
+            .split_whitespace()
+            .next()?
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0)?;
+        Some(((value * 100.0).round() as u32, text.contains("[MUTED]")))
+    }
+
+    fn wpctl_set(&self, args: &[String]) -> std::result::Result<(), String> {
+        let wpctl = program("wpctl").ok_or("wpctl is not installed")?;
+        provider_query(&wpctl, args)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
+const SINK: &str = "@DEFAULT_AUDIO_SINK@";
+const SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
+
+impl dm::Backend for RealBackend {
+    fn displays(&mut self) -> Vec<dm::Display> {
+        ctl_brightness::displays(true)
+    }
+    fn set_brightness(&mut self, display: &str, percent: u32) -> std::result::Result<(), String> {
+        ctl_brightness::set_display(display, percent).map_err(|e| e.to_string())
+    }
+    fn night_light(&mut self) -> Option<dm::NightLightState> {
+        if !which("gammastep") {
+            return None;
+        }
+        let light = NightLight::new(&self.cfg);
+        let shown = light.shown();
+        Some(dm::NightLightState {
+            on: shown.is_some() && light.tinted(),
+            kelvin: shown,
+            schedule: light.nl.mode != "manual",
+        })
+    }
+    fn set_night_light(&mut self, t: &dm::NightTarget) -> std::result::Result<(), String> {
+        if !which("gammastep") {
+            return Ok(());
+        }
+        let light = NightLight::new(&self.cfg);
+        let r = match t {
+            dm::NightTarget::Off => light.off(false).and_then(|()| light.remember("off")),
+            dm::NightTarget::On(k) => {
+                let kelvin = k.unwrap_or_else(|| light.on_temperature());
+                light
+                    .apply(kelvin, false)
+                    .and_then(|()| light.remember_at("on", *k))
+            }
+            dm::NightTarget::Schedule => light.follow_schedule(),
+        };
+        r.map_err(|e| e.to_string())
+    }
+    fn volume(&mut self) -> Option<(u32, bool)> {
+        self.wpctl_get(SINK)
+    }
+    fn set_volume(&mut self, percent: u32) -> std::result::Result<(), String> {
+        self.wpctl_set(&[
+            "set-volume".into(),
+            SINK.into(),
+            format!("{:.2}", f64::from(percent) / 100.0),
+        ])
+    }
+    fn mic(&mut self) -> Option<(u32, bool)> {
+        self.wpctl_get(SOURCE)
+    }
+    fn set_mic_level(&mut self, percent: u32) -> std::result::Result<(), String> {
+        self.wpctl_set(&[
+            "set-volume".into(),
+            SOURCE.into(),
+            format!("{:.2}", f64::from(percent) / 100.0),
+        ])
+    }
+    fn set_mic_muted(&mut self, muted: bool) -> std::result::Result<(), String> {
+        self.wpctl_set(&[
+            "set-mute".into(),
+            SOURCE.into(),
+            if muted { "1" } else { "0" }.into(),
+        ])
+    }
+    fn power(&mut self) -> Option<(String, Vec<String>)> {
+        program("powerprofilesctl")?;
+        power_profile_state().ok().map(|p| (p.active, p.profiles))
+    }
+    fn set_power(&mut self, profile: &str, by_mode: bool) -> std::result::Result<(), String> {
+        // The baseline's profile gives way to the battery settings, as
+        // studio's restore does.
+        let profile = if by_mode {
+            profile.to_string()
+        } else {
+            studio_restore_profile(profile)
+        };
+        if power_profile_state().is_ok_and(|p| p.active == profile) {
+            return Ok(());
+        }
+        studio::Effects::set_power(&mut StudioEffects, &profile).map_err(|e| e.to_string())
+    }
+    fn dnd(&mut self) -> Option<String> {
+        dnd_word()
+    }
+    fn set_dnd(&mut self, level: &str) -> std::result::Result<(), String> {
+        dnd_set(level).map_err(|e| e.to_string())
+    }
+}
+
+/// `niructl mode apply`: make this computer look like its baseline with the
+/// manual choice on top, leaving to studio and presenting what they hold.
+/// NIRUWM runs it after every change; `--release` (the session ends) puts
+/// back the baseline's Do Not Disturb and power profile and lets go of the
+/// screen.
 fn mode_apply(release: bool, quiet: bool) -> Result<()> {
     let (c, s) = x11rb::connect(None)?;
     let root = c.setup().roots[s].root;
@@ -209,65 +438,114 @@ fn mode_apply(release: bool, quiet: bool) -> Result<()> {
         root,
         display: display.clone(),
     };
+    let modes = catalog();
     let manual = root_text_long(&c, root, dm::STATE)
         .as_deref()
         .and_then(dm::Manual::parse)
-        .filter(|m| m.until.map_or(true, |u| u > now_secs()));
-    let owned = root_text_long(&c, root, dm::SAVED)
-        .map(|t| Owned::parse(&t))
+        .filter(|m| !m.expired(now_secs()));
+    let mode = manual
+        .as_ref()
+        .and_then(|m| dm::find(&modes, &m.name))
+        .or_else(|| dm::find(&modes, dm::DEFAULT))
+        .ok_or("no default mode")?
+        .clone();
+    let record = root_text_long(&c, root, dm::SAVED)
+        .map(|t| dm::Record::parse(&t))
         .unwrap_or_default();
     let studio_on = session.switch()?.unwrap_or(false);
     let presenting_atom = atom_named(&c, present::PROPERTY)?;
     let presenting = property_u32(&c, root, presenting_atom) == Some(1);
-    let wants = dm::wants(manual.as_ref().map(|m| m.name.as_str()), presenting);
-    let power = if program("powerprofilesctl").is_some() {
-        power_profile_state()
-            .ok()
-            .map(|p| (p.active, p.profiles.iter().any(|x| x == "performance")))
+    let held = if release {
+        Vec::new()
     } else {
-        None
+        dm::held_by_layers(studio_on, presenting)
     };
-    // Ask for DND only when it matters: nirunotify answers in a moment, but
-    // the helper runs after every change.
-    let dnd_matters = wants.dnd || owned.dnd;
-    let now = Now {
-        dnd: if dnd_matters { dnd_is_on() } else { None },
-        idle_holder: session
-            .get(studio::IDLE_INHIBIT)?
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty()),
-        power,
-        studio_on,
-        studio_dnd: studio_on && Config::load().map(|c| c.studio.dnd).unwrap_or(true),
-        presenting,
-    };
-    let (steps, next) = if release {
-        dm::release_all(&now, &owned)
-    } else {
-        dm::plan(wants, &now, &owned)
-    };
-    let mut fx = StudioEffects;
-    for step in &steps {
-        let done: Result<()> = match step {
-            Step::Dnd(on) => dnd_apply(*on),
-            Step::IdleSet => session.set(studio::IDLE_INHIBIT, dm::IDLE_HOLDER),
-            Step::IdleClear => session.delete(studio::IDLE_INHIBIT),
-            Step::Power(p) => studio::Effects::set_power(&mut fx, p),
-            Step::PowerRestore(p) => {
-                let target = studio_restore_profile(p);
-                studio::Effects::set_power(&mut fx, &target)
+    let mut backend = RealBackend::new();
+
+    // The baseline: taken from the computer the first time a mode is chosen.
+    let baseline = match dm::Baseline::load() {
+        Some(b) => Some(b),
+        None if !release && mode.name != dm::DEFAULT => {
+            let mut b = dm::capture(&mut backend);
+            if let Some(owned) = &record.legacy {
+                owned.correct(&mut b);
             }
-        };
-        match done {
-            Ok(()) if !quiet => println!("mode: {step:?}"),
-            Ok(()) => {}
-            Err(e) => eprintln!("niructl mode apply: {step:?}: {e}"),
+            // Studio or presenting already on: what they found, not what
+            // they set, is this computer's own.
+            if studio_on {
+                if let Some(saved) = session
+                    .get(studio::SAVED)
+                    .ok()
+                    .flatten()
+                    .and_then(|t| studio::Saved::parse(&t))
+                {
+                    if saved.dnd && b.dnd.is_some() {
+                        b.dnd = Some("off".into());
+                    }
+                    if let (Some((prev, _)), Some(_)) = (&saved.power, &b.power_profile) {
+                        b.power_profile = Some(prev.clone());
+                    }
+                }
+            }
+            if presenting {
+                if let Some(Some(false)) = present::read(&display).map(|p| p.dnd_before) {
+                    if b.dnd.is_some() {
+                        b.dnd = Some("off".into());
+                    }
+                }
+            }
+            if let Err(e) = b.save() {
+                eprintln!("niructl mode apply: cannot save the baseline: {e}");
+            }
+            if !quiet {
+                println!("mode: captured this computer's baseline");
+            }
+            Some(b)
         }
+        None => None,
+    };
+    let target = match &baseline {
+        Some(b) => dm::target(b, &mode.def),
+        None => dm::Target::default(),
+    };
+    let (todo, next) = if release {
+        let mut t = dm::Target::default();
+        if let Some(b) = &baseline {
+            let base = dm::target(b, &crate::config::ModeDef::default());
+            t.dnd = base.dnd;
+            t.power = base.power;
+        }
+        (
+            t,
+            dm::Record {
+                applied: None,
+                ..dm::Record::default()
+            },
+        )
+    } else {
+        dm::plan(&record, &mode.name, &target, &held)
+    };
+    for e in dm::apply(&mut backend, &todo) {
+        eprintln!("niructl mode apply: {e}");
     }
-    // Write what is owned now (each step either worked or is retried next
-    // time from the same record).
+    if !quiet && todo != dm::Target::default() {
+        println!("mode: applied {} ({todo:?})", mode.name);
+    }
+
+    // The screen kept awake: the mode's own holder only, never studio's.
+    let want_idle = !release && dm::wants_idle(Some(&mode.def), presenting);
+    let holder = session
+        .get(studio::IDLE_INHIBIT)?
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    if want_idle && holder.is_none() && !studio_on {
+        session.set(studio::IDLE_INHIBIT, dm::IDLE_HOLDER)?;
+    } else if !want_idle && holder.as_deref() == Some(dm::IDLE_HOLDER) {
+        session.delete(studio::IDLE_INHIBIT)?;
+    }
+
     let atom = atom_named(&c, dm::SAVED)?;
-    if next == Owned::default() {
+    if release {
         c.delete_property(root, atom)?;
     } else {
         let utf8 = atom_named(&c, "UTF8_STRING")?;

@@ -76,6 +76,10 @@ jobs:
           cp "$PWD/target/x86_64-unknown-linux-musl/release/niruwm" /tmp/nl-bin/
           xvfb-run -a -s '-screen 0 1024x768x24 -noreset' \
             sh tests/brightness.sh /tmp/nl-bin
+      - name: Desktop modes from this computer's baseline, strict focus, DDC brightness (private Xvfb)
+        run: |
+          xvfb-run -a -s '-screen 0 1024x768x24 -noreset' \
+            sh tests/desktop-modes.sh /tmp/nl-bin
       - name: Session daemon - lock before suspend and frugal mode
         run: |
           sh tests/sleep-lock.sh "$PWD/target/x86_64-unknown-linux-musl/release/niructl"
@@ -99,7 +103,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD":/src:ro koalaman/shellcheck:stable \
             -S warning -s sh -e SC1007 /src/install.sh /src/session/niruwm-session \
-            /src/tests/session-smoke.sh /src/tests/session-startup.sh /src/tests/wallpaper-session.sh /src/tests/keyboard-smoke.sh /src/tests/install-smoke.sh /src/tests/power-actions.sh /src/tests/config-repair.sh /src/tests/release-source.sh /src/tests/suite-config.sh /src/tests/nightlight.sh /src/tests/nightlight-reload.sh /src/tests/brightness.sh /src/tests/restart-in-place.sh /src/tests/session-path.sh /src/tests/idle-app-inhibit.sh /src/tests/idle-proximity.sh /src/tests/sleep-lock.sh /src/tests/frugal.sh /src/tests/vm-sleep/build.sh /src/tests/vm-sleep/guest-setup.sh /src/tests/vm-sleep/nirutest /src/tests/vm-sleep/vm-sleep.sh
+            /src/tests/session-smoke.sh /src/tests/session-startup.sh /src/tests/wallpaper-session.sh /src/tests/keyboard-smoke.sh /src/tests/install-smoke.sh /src/tests/power-actions.sh /src/tests/config-repair.sh /src/tests/release-source.sh /src/tests/suite-config.sh /src/tests/nightlight.sh /src/tests/nightlight-reload.sh /src/tests/brightness.sh /src/tests/desktop-modes.sh /src/tests/restart-in-place.sh /src/tests/session-path.sh /src/tests/idle-app-inhibit.sh /src/tests/idle-proximity.sh /src/tests/sleep-lock.sh /src/tests/frugal.sh /src/tests/vm-sleep/build.sh /src/tests/vm-sleep/guest-setup.sh /src/tests/vm-sleep/nirutest /src/tests/vm-sleep/vm-sleep.sh
 
   session:
     needs: verify

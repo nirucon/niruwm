@@ -16,8 +16,12 @@ mod bindings;
 mod config;
 #[path = "../config_tools.rs"]
 mod config_tools;
+#[path = "../ctl/brightness.rs"]
+mod ctl_brightness;
 #[path = "../ctl/modes.rs"]
 mod ctl_modes;
+#[path = "../ddc.rs"]
+mod ddc;
 #[path = "../desktop_mode.rs"]
 #[allow(dead_code)] // the priorities are resolved by the window manager
 mod desktop_mode;
@@ -77,12 +81,12 @@ use x11rb::{
 const USAGE: &str = "Usage: niructl status | tag N | movetotag N | \
 theme NAME | themes | theme-catalog | theme-import | theme-remove | theme-hide | theme-show | keys | monitors | reload | restart-bar | restart-wm [--check] | debug windows | session-dump | handoff-place [FILE|-] | autostart [list|snapshot|revive [--keep]] | bar top|bottom|hide|show|toggle|cycle|status | quit | save | save-session | \
 layout NAME|columns 1|2|toggle | layout set NAME|next|prev | layout ratio set R | layout master set N | layout cfact F | layout scroll width 1/3|1/2|2/3|full|next|prev | layouts [--json] | window focus|close ID | \
-clear-session | brightness up|down|set N|status|info | nightlight on|off|toggle|status|temperature K|apply|watch | \
+clear-session | brightness list [--json]|up|down [--display NAME]|set N [--display NAME|all]|status|info | nightlight on|off|toggle|status|temperature K|apply|watch | \
 compositor on|off|toggle|status | notifications | session [run] [--quiet] [--no-sleep-lock] [--only PARTS]|status | frugal [status] | \
 timing show|set KEY MINUTES | \
 wallpaper list|status|apply [--json]|set PATH|mode VALUE|rotation MINUTES|scale VALUE|follow-theme on|off|style art|signature|toggle | \
          output list|set NAME KEY VALUE|reset NAME | \
-autostart | recipe list|run NAME | mode list [--json]|set NAME [--minutes N]|clear|status [--json] | mode focus|presentation|stop [MINUTES] | \
+autostart | recipe list|run NAME | mode list [--json]|set NAME [--minutes N]|default|status [--json]|baseline show [--json]|save|reset | mode focus|presentation|clear|stop [MINUTES] | \
 display list [--json]|save NAME|save-json NAME|preview NAME [SECONDS]|preview-json [SECONDS]|apply NAME|keep|revert|status [--json]|delete NAME|rename OLD NEW|startup show|set NAME|off|apply|rotate OUTPUT normal|left|right|inverted|auto|automatic on|off|status [--json]|run|doctor [--json]|watch [--once] [--quiet] | \
 action list [--json]|save NAME -- CMD [ARG...]|run NAME|delete NAME|rename OLD NEW|pin NAME|unpin NAME | \
 layout show|save | \
@@ -94,7 +98,7 @@ do ACTION [ARG...]|do goto MONITOR TAG [WINDOW]|do --list [--json] | \
 focus left|right|up|down | swap left|right|up|down | resize left|right|up|down | tag back | \
 mark set|jump|goto|swap [X]|clear [X]|list [--json] | keymode NAME|default|status | subscribe [--events LIST] | \
 pip toggle|corner | \
-lock [--manual|--silent|--reason NAME] | screensaver | logout | suspend | reboot | shutdown | update-shutdown | update-reboot | dnd on|off|toggle|status | \
+lock [--manual|--silent|--reason NAME] | screensaver | logout | suspend | reboot | shutdown | update-shutdown | update-reboot | dnd on|off|toggle|status|meeting|hold [--minutes N|--until HH:MM] | \
 audio status [--json]|outputs|sources [--json]|output ID|next|source ID|next|input ID|next|mute|mic-status [--json]|mic-mute [on|off|toggle]|mic-level up|down|set N|mic-test [SECONDS] [--json] [--keep]|volume up|down | \
 bluetooth status|list|power on|off|toggle|connect MAC|disconnect MAC|scan [SECONDS]|pair MAC|forget MAC | \
 proximity status|devices|set MAC|off|test [MAC] | \
@@ -263,6 +267,10 @@ fn can_dim() -> bool {
 }
 
 fn brightness(args: &[String]) -> Result<()> {
+    // Every screen (`list`, `--display NAME|all`), NIRUWM 0.47.
+    if let Some(done) = ctl_brightness::command(args) {
+        return done;
+    }
     let cfg = Config::load().unwrap_or_default();
     let bc = cfg.brightness.clone();
     let step = bc.step.clamp(1, 50) as i32;
@@ -317,7 +325,10 @@ fn brightness(args: &[String]) -> Result<()> {
             }
             return Ok(());
         }
-        _ => return Err("brightness needs up, down, set N, status or info".into()),
+        _ => return Err(
+            "brightness needs list [--json], up, down, set N [--display NAME|all], status or info"
+                .into(),
+        ),
     };
     if next.dim < 0.999 && !can_dim() {
         // Without gamma the floor is as low as it goes.
@@ -754,6 +765,12 @@ impl NightLight {
     /// 0.25.2: Super+N (on, off, toggle) wins over the schedule until the
     /// schedule changes phase, at the next start or end of the night.
     fn remember(&self, choice: &str) -> Result<()> {
+        self.remember_at(choice, None)
+    }
+
+    /// NIRUWM 0.47: a desktop mode's temperature (evening, 2700 K) is kept
+    /// by the schedule the same way: `on night 2700`.
+    fn remember_at(&self, choice: &str, kelvin: Option<u32>) -> Result<()> {
         if self.nl.mode == "manual" {
             return Ok(());
         }
@@ -761,11 +778,27 @@ impl NightLight {
         if let Some(parent) = self.override_file.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(
-            &self.override_file,
-            format!("{choice} {}", if night { "night" } else { "day" }),
-        )?;
+        let mut text = format!("{choice} {}", if night { "night" } else { "day" });
+        if let Some(k) = kelvin {
+            text.push_str(&format!(" {k}"));
+        }
+        std::fs::write(&self.override_file, text)?;
         Ok(())
+    }
+
+    /// The temperature a desktop mode chose with its override, if any.
+    fn override_kelvin(&self) -> Option<u32> {
+        let text = std::fs::read_to_string(&self.override_file).ok()?;
+        text.split_whitespace().nth(2)?.parse().ok()
+    }
+
+    /// Forget Super+N and the mode's choice: the schedule decides again.
+    fn follow_schedule(&self) -> Result<()> {
+        let _ = std::fs::remove_file(&self.override_file);
+        if self.nl.mode == "manual" {
+            return Ok(());
+        }
+        self.reconcile()
     }
 
     /// The Super+N choice still in force, and the phase it was made in.
@@ -782,7 +815,10 @@ impl NightLight {
         let (desired, night) = self.scheduled()?;
         let phase = if night { "night" } else { "day" };
         let desired = match self.override_choice(phase) {
-            Some(choice) if choice == "on" => Some(self.on_temperature()),
+            Some(choice) if choice == "on" => Some(
+                self.override_kelvin()
+                    .unwrap_or_else(|| self.on_temperature()),
+            ),
             Some(_) => None,
             None => {
                 if self.override_file.exists() {
@@ -1785,22 +1821,54 @@ fn notifications_center() -> Result<()> {
 
 fn dnd(args: &[String]) -> Result<()> {
     let action = args.first().map(String::as_str).unwrap_or("status");
-    if !matches!(action, "on" | "off" | "toggle" | "status") {
-        return Err("dnd needs on, off, toggle or status".into());
+    if !matches!(
+        action,
+        "on" | "off" | "toggle" | "status" | "meeting" | "hold"
+    ) {
+        return Err(
+            "dnd needs on, off, toggle, status, meeting or hold [--minutes N | --until HH:MM]"
+                .into(),
+        );
     }
+    let timer = dnd_timer_args(&args[1..])?;
 
     // Prefer the running native provider. Its CLI is a socket client, so a
-    // missing daemon fails quickly and Dunst remains the fallback.
+    // missing daemon fails quickly and Dunst remains the fallback. The words
+    // go through as they are (NIRUNOTIFY 0.15.24 knows meeting, hold and
+    // the timers); an older one that refuses them gets plain on.
     if let Some(notifier) = program("nirunotify") {
-        if let Ok(out) = command(&notifier, &["--dnd".into(), action.into()]) {
-            let text = String::from_utf8_lossy(&out.stdout);
-            let text = text.trim();
-            if !text.is_empty() {
-                println!("{text}");
+        let mut full = vec!["--dnd".to_string(), action.to_string()];
+        full.extend(timer.iter().cloned());
+        let plain = match action {
+            "meeting" | "hold" => "on",
+            other => other,
+        };
+        let attempts: Vec<Vec<String>> = if full.len() > 2 || plain != action {
+            vec![full, vec!["--dnd".into(), plain.into()]]
+        } else {
+            vec![full]
+        };
+        for (n, attempt) in attempts.iter().enumerate() {
+            if let Ok(out) = command(&notifier, attempt) {
+                if n > 0 {
+                    eprintln!(
+                        "niructl: this nirunotify knows only on and off; Do Not Disturb is on without {}",
+                        if plain != action { action } else { "a time limit" }
+                    );
+                }
+                let text = String::from_utf8_lossy(&out.stdout);
+                let text = text.trim();
+                if !text.is_empty() {
+                    println!("{text}");
+                }
+                return Ok(());
             }
-            return Ok(());
         }
     }
+    let action = match action {
+        "meeting" | "hold" => "on",
+        other => other,
+    };
 
     if !which("dunstctl") {
         return Err(
@@ -7894,18 +7962,69 @@ impl studio::Effects for StudioEffects {
     }
 }
 
-fn dnd_is_on() -> Option<bool> {
+/// `--minutes N` and `--until HH:MM`, checked, to pass on.
+fn dnd_timer_args(args: &[String]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--minutes" => {
+                let v = args.get(i + 1).ok_or("--minutes needs a number")?;
+                if !v.parse::<u32>().is_ok_and(|m| (1..=1440).contains(&m)) {
+                    return Err("--minutes is 1 to 1440".into());
+                }
+                out.extend(["--minutes".to_string(), v.clone()]);
+                i += 1;
+            }
+            "--until" => {
+                let v = args.get(i + 1).ok_or("--until needs HH:MM")?;
+                if nightlight::clock_minutes(v).is_none() {
+                    return Err("--until needs HH:MM".into());
+                }
+                out.extend(["--until".to_string(), v.clone()]);
+                i += 1;
+            }
+            "--quiet" => {}
+            other => return Err(format!("dnd: unknown {other:?}").into()),
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// The Do Not Disturb level: `off`, `on`, `meeting` or `hold`.
+fn dnd_word() -> Option<String> {
     if let Some(notifier) = program("nirunotify") {
         if let Ok(out) = command(&notifier, &["--dnd".into(), "status".into()]) {
-            let text = String::from_utf8_lossy(&out.stdout);
-            return Some(text.trim().ends_with("on"));
+            return desktop_mode::dnd_level(&String::from_utf8_lossy(&out.stdout));
         }
     }
     if which("dunstctl") {
         let out = command("dunstctl", &["is-paused".into()]).ok()?;
-        return Some(String::from_utf8_lossy(&out.stdout).trim() == "true");
+        let paused = String::from_utf8_lossy(&out.stdout).trim() == "true";
+        return Some(if paused { "on" } else { "off" }.into());
     }
     None
+}
+
+fn dnd_is_on() -> Option<bool> {
+    dnd_word().map(|w| w != "off")
+}
+
+/// Set a Do Not Disturb level; an older provider gets plain on for
+/// meeting and hold.
+fn dnd_set(level: &str) -> Result<()> {
+    if let Some(notifier) = program("nirunotify") {
+        if command(&notifier, &["--dnd".into(), level.into()]).is_ok() {
+            return Ok(());
+        }
+        if matches!(level, "meeting" | "hold")
+            && command(&notifier, &["--dnd".into(), "on".into()]).is_ok()
+        {
+            return Ok(());
+        }
+    }
+    dnd_apply(level != "off")
 }
 
 fn dnd_apply(on: bool) -> Result<()> {

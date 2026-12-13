@@ -3347,7 +3347,8 @@ fn studio_mode_pauses_and_restores_exactly_and_survives_a_restart() {
     for (pid, _) in test_picoms() {
         unsafe_kill(pid);
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    // `niructl mode apply`, started by the manager, may still be writing.
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 fn unsafe_kill(pid: u32) {
@@ -6247,7 +6248,7 @@ fn subscribe_streams_desktop_events_and_sleeps_between_them() {
     let first = next(&|v| v["event"] == "hello");
     assert_eq!(first["version"], 1);
     assert_eq!(first["state"]["monitors"][0]["workspace"], 1);
-    assert_eq!(first["state"]["mode"]["active"], "normal");
+    assert_eq!(first["state"]["mode"]["active"], "default");
     next(&|v| v["event"] == "binding_mode" && v["mode"] == "default");
     next(&|v| v["event"] == "frugal");
 
@@ -6439,7 +6440,7 @@ fn every_layout_tabs_marks_and_window_commands_reach_subscribers() {
             .as_array()
             .unwrap()
             .len(),
-        6
+        8
     );
 
     let mut made = Vec::new();
@@ -6891,7 +6892,7 @@ fn desktop_modes_switch_restore_and_yield_to_auto_studio() {
     wait(|| text(&c, root, "_NIRUWM_STUDIO") == "off");
     let mut sub = Sub::start(&dir, &["--events", "mode"]);
     let hello = sub.next("hello", |v| v["event"] == "hello");
-    assert_eq!(hello["state"]["mode"]["active"], "normal");
+    assert_eq!(hello["state"]["mode"]["active"], "default");
     let ctl = |args: &[&str]| studio_ctl(&dir, &bin, args);
     let idle = || text(&c, root, "_NIRU_IDLE_INHIBIT");
     let wait_long = |f: &dyn Fn() -> bool| assert!(wait_for(Duration::from_secs(15), f));
@@ -6918,18 +6919,23 @@ fn desktop_modes_switch_restore_and_yield_to_auto_studio() {
 
     // Clear: everything as it was.
     ctl(&["mode", "clear"]);
-    sub.next("normal", |v| v["active"] == "normal");
+    sub.next("default", |v| v["active"] == "default");
     wait(|| read("power") == "balanced" && read("dnd") == "off" && idle().is_empty());
 
-    // DND already on by hand: a mode leaves it on when it ends.
+    // NIRUWM 0.47: the baseline taken at the first mode decides; DND set
+    // by hand meanwhile goes back to the baseline's off at default.
+    let baseline = std::fs::read_to_string(dir.join("niruwm/mode-baseline.toml")).unwrap();
+    assert!(baseline.contains("dnd = \"off\""), "{baseline}");
+    assert!(
+        baseline.contains("power_profile = \"balanced\""),
+        "{baseline}"
+    );
     set("dnd", "on");
     ctl(&["mode", "set", "focus"]);
     sub.next("focus", |v| v["active"] == "focus");
     ctl(&["mode", "clear"]);
-    sub.next("normal", |v| v["active"] == "normal");
-    thread::sleep(Duration::from_millis(500));
-    assert_eq!(read("dnd"), "on", "DND that was on before stays on");
-    set("dnd", "off");
+    sub.next("default", |v| v["active"] == "default");
+    wait(|| read("dnd") == "off");
 
     // Meeting without NIRUIO: no check, no complaint; DND and keep-awake.
     ctl(&["mode", "set", "meeting"]);
@@ -6967,7 +6973,7 @@ fn desktop_modes_switch_restore_and_yield_to_auto_studio() {
     sub.next("present", |v| v["active"] == "present");
     wait(|| values(&c, root, "_NIRUWM_PRESENTING") == vec![1]);
     ctl(&["mode", "clear"]);
-    sub.next("normal", |v| v["active"] == "normal");
+    sub.next("default", |v| v["active"] == "default");
     wait(|| {
         values(&c, root, "_NIRUWM_PRESENTING")
             .first()
@@ -6979,7 +6985,7 @@ fn desktop_modes_switch_restore_and_yield_to_auto_studio() {
     let e = sub.next("present by hand", |v| v["active"] == "present");
     assert_eq!(e["source"], "manual");
     ctl(&["present", "off"]);
-    sub.next("normal", |v| v["active"] == "normal");
+    sub.next("default", |v| v["active"] == "default");
 
     // Studio by hand is the manual choice; `mode clear` turns it off.
     ctl(&["studio", "on"]);
@@ -6993,13 +6999,16 @@ fn desktop_modes_switch_restore_and_yield_to_auto_studio() {
     ctl(&["mode", "focus", "5"]);
     sub.next("old focus", |v| v["active"] == "focus");
     ctl(&["mode", "stop"]);
-    sub.next("old stop", |v| v["active"] == "normal");
+    sub.next("old stop", |v| v["active"] == "default");
     let list: serde_json::Value = serde_json::from_str(&ctl(&["mode", "list", "--json"])).unwrap();
     let list = list.as_array().unwrap();
-    assert_eq!(list.len(), 6);
+    assert_eq!(list.len(), 8);
     assert!(list
         .iter()
-        .any(|m| m["name"] == "normal" && m["active"] == true));
+        .any(|m| m["name"] == "strict" && m["bar"] == "strict" && m["nirufont"] == "eye-off"));
+    assert!(list
+        .iter()
+        .any(|m| m["name"] == "default" && m["active"] == true));
     assert!(list
         .iter()
         .all(|m| m["takes_minutes"].is_boolean() && m["icon"].is_string()));

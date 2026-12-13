@@ -59,8 +59,27 @@ niructl layout set NAME | next | prev
 niructl layout ratio set 0.6 | master set 2 | cfact 1.5
 niructl layout scroll width 1/3|1/2|2/3|full|next|prev
 niructl window focus|close 0x2a00007
-niructl mode list [--json] | set NAME [--minutes N] | clear | status [--json]
+niructl mode list [--json] | set NAME [--minutes N] | default | status [--json]
+niructl mode baseline show [--json] | save | reset
+niructl dnd on|off|toggle|status|meeting|hold [--minutes N | --until HH:MM]
+niructl brightness list [--json] | set N [--display NAME|all] | up|down [--display NAME]
 ```
+
+Desktop modes (NIRUWM 0.47): `mode list --json` gives each mode `name`,
+`label`, `icon` (Font Awesome 4 fallback), `nirufont_icon`, `icon_name` and
+`nirufont` (the Nirufont icon name: `mode-normal`, `mode-meeting`,
+`mode-focus`, `eye-off`, `mode-studio`, `night-light`, `mode-present`,
+`mode-game`), `description`, `active`, `takes_minutes`, `minutes` (the
+mode's default time limit, 0 for none), `bar` (`full`, `quiet`, `strict`)
+and `custom`. `mode status --json` and the `mode` event of `niructl
+subscribe` carry `active`, `source` (`manual`, `auto:reaper`,
+`auto:nirupres`), `until` (unix seconds or null), `label`, `bar`,
+`available` and `layers`. `brightness list --json` is
+`[{"name":"eDP-1","kind":"backlight","percent":60,"label":"Built-in"},
+{"name":"DP-1","kind":"ddc","percent":40,"label":"DELL U2720Q"}]`.
+The manual choice is kept in `~/.local/state/niruwm/desktop-mode`, the
+baseline in `~/.config/niruwm/mode-baseline.toml`, the DDC screens in
+`$XDG_RUNTIME_DIR/niruwm/ddc-displays`.
 
 `niructl do ACTION [ARG...]` runs one NIRUWM action with the names and
 argument syntax of `[[keys]] action` (`terminal`, `browser`, `tag 3`,

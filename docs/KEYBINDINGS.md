@@ -45,6 +45,7 @@ Run `niructl keys --update-doc docs/KEYBINDINGS.md` after changing a default.
 |---|---|
 | `Super+Escape` | Lock the screen |
 | `Super+Shift+Escape` | Lock, then suspend the computer |
+| `Super+Ctrl+Escape` | End strict focus or any desktop mode |
 | `Super+Shift+R` / `Super+R` / `Super+Ctrl+Shift+R` | Reload the configuration |
 | `Super+N` | Night light on or off |
 | `Super+Shift+D` | Do Not Disturb on or off |

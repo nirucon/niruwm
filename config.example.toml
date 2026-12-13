@@ -639,6 +639,59 @@ hide_on_focus_loss = false
 # the built-in one; `daw_classes = []` turns all of this off, and a
 # [[rules]] opacity for the class wins.
 
+# ── Desktop modes ───────────────────────────────────────────────────────────
+# `niructl mode set NAME [--minutes N]`, the bar's mode menu and the launcher
+# switch between: default (this computer's own settings; `normal` and
+# `clear` mean the same), meeting, focus, strict (strict focus), studio,
+# evening, present and game. Every switch starts from this computer's
+# baseline, ~/.config/niruwm/mode-baseline.toml (taken from the current
+# settings the first time a mode is chosen; `niructl mode baseline save`
+# takes it again, `reset` forgets it), and applies the mode on top, so modes
+# never stack: meeting then evening is the same as default then evening.
+# Things this computer lacks (a backlight, DDC screens, power profiles ...)
+# are skipped. Super+Ctrl+Escape always goes back to default.
+#
+# The built-in definitions, which [modes.NAME] changes key by key:
+#   meeting  dnd = "meeting", mic = "unmute", power_profile = "balanced",
+#            idle_inhibit = true (and a microphone and camera check)
+#   focus    dnd = "on", brightness_delta = -15, bar = "quiet"
+#   strict   dnd = "hold", bar = "strict" (only the clock on the bar)
+#   studio   studio = true, dnd = "on", power_profile = "performance"
+#   evening  night_light = 2700, brightness = 40, volume_delta = -10
+#   present  idle_inhibit = true (and presenting: DND, private modules hidden)
+#   game     dnd = "on", power_profile = "performance", idle_inhibit = true
+#
+# Keys of a mode (all optional; a key left out keeps the baseline's value):
+#   dnd = "off" | "on" | "meeting" | "hold"
+#   power_profile = "power-saver" | "balanced" | "performance"
+#   brightness = 0..100            (every screen), or
+#   brightness_delta = -100..100   (points from the baseline)
+#   night_light = "off" | "on" | KELVIN (1000..10000)
+#   volume = 0..100, or volume_delta = -100..100
+#   mic = "unmute" | "mute", mic_level = 0..100
+#   bar = "full" | "quiet" | "strict"
+#   studio = true | false, idle_inhibit = true | false
+#   minutes = N                    (the default time limit; 0 for none)
+#   label = "...", icon = "NIRUFONT-ICON-NAME", description = "..."
+#
+# [modes.focus]
+# brightness_delta = -25
+# minutes = 50
+#
+# [modes.evening]
+# night_light = 3000
+#
+# A mode of your own (name: a-z, 0-9 and -), after the built-in ones:
+# [[modes.custom]]
+# name = "reading"
+# label = "Reading"
+# icon = "night-light"
+# description = "Warm and quiet for reading"
+# brightness = 55
+# night_light = 3400
+# dnd = "on"
+# bar = "quiet"
+
 # ── Window rules ────────────────────────────────────────────────────────────
 # `workspace` in a rule counts from 0 (workspace = 7 is workspace 8), unlike
 # [autostart] and [[recipes]], which count from 1. `niruwm --check-config`
@@ -806,6 +859,11 @@ action = "lock"
 [[keys]]
 keys = "super+shift+Escape"
 action = "suspend"
+
+# End strict focus, or any desktop mode: back to this computer's default.
+[[keys]]
+keys = "super+ctrl+Escape"
+action = "desktop_mode default"
 
 [[keys]]
 keys = "super+shift+q"

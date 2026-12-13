@@ -80,25 +80,55 @@ impl Wm {
         self.desk.present_auto = present_auto;
     }
 
-    /// At start: the choice a manager before this one left on the root.
+    /// At start: the choice a manager before this one left on the root,
+    /// or, on a new X server (after a reboot or a new login), the one kept
+    /// in `~/.local/state/niruwm/desktop-mode`.
     pub(crate) fn desk_init(&mut self) {
-        self.desk.manual = self.root_text(dm::STATE).as_deref().and_then(Manual::parse);
+        let on_root = self.root_text(dm::STATE);
+        let from_file = on_root.is_none();
+        let text = on_root.or_else(|| std::fs::read_to_string(dm::state_file()).ok());
+        self.desk.manual = text.as_deref().and_then(Manual::parse);
+        // A mode removed from the config meanwhile is the default.
+        if let Some(m) = &self.desk.manual {
+            if dm::find(&self.desk_catalog(), &m.name).is_none() {
+                eprintln!("niruwm: desktop mode {} is not configured any more", m.name);
+                self.desk.manual = None;
+            }
+        }
         // A choice whose time ran out while no manager was running.
         if self
             .desk
             .manual
             .as_ref()
-            .and_then(|m| m.until)
-            .is_some_and(|u| u <= unix_now())
+            .is_some_and(|m| m.expired(unix_now()))
         {
             self.desk.manual = None;
             self.publish_desk_choice();
         }
         self.read_layers();
         self.desk.loaded = true;
-        if let Some(m) = &self.desk.manual {
+        if let Some(m) = self.desk.manual.clone() {
             eprintln!("niruwm: desktop mode {} kept from before", m.name);
+            if from_file {
+                // A new X server: the mode's effects are not there yet.
+                self.publish_desk_choice();
+                if self.mode_uses_studio(&m.name) || m.name == "present" {
+                    self.desk_enter(&m.name);
+                }
+                self.desk.apply_pending = true;
+                self.desk_apply();
+            }
         }
+    }
+
+    /// Every mode, as `[modes]` in the config defines them.
+    pub(crate) fn desk_catalog(&self) -> Vec<dm::Mode> {
+        dm::catalog(&self.cfg.modes)
+    }
+
+    /// Whether choosing NAME turns studio mode on.
+    fn mode_uses_studio(&self, name: &str) -> bool {
+        dm::find(&self.desk_catalog(), name).is_some_and(|m| m.def.studio == Some(true))
     }
 
     /// The open DAW, by its class: `reaper`.
@@ -133,6 +163,8 @@ impl Wm {
     pub(crate) fn desk_json(&self) -> serde_json::Value {
         let layers = self.desk_layers();
         let (active, source) = dm::resolve(&layers);
+        let modes = self.desk_catalog();
+        let mode = dm::find(&modes, &active);
         let until = if source == "manual" {
             self.desk
                 .manual
@@ -147,7 +179,9 @@ impl Wm {
             "active": active,
             "source": source,
             "until": until,
-            "available": dm::names(),
+            "label": mode.map(|m| m.label.clone()).unwrap_or_else(|| active.clone()),
+            "bar": mode.map(|m| m.bar()).unwrap_or("full"),
+            "available": dm::names(&modes),
             "layers": dm::active_layers(&layers),
         })
     }
@@ -163,6 +197,28 @@ impl Wm {
         if let Err(e) = self.publish_root8(dm::STATE, utf8, text.as_bytes()) {
             eprintln!("niruwm: cannot publish the desktop mode: {e}");
         }
+        // Kept across a reboot.
+        let path = dm::state_file();
+        let kept = if text.is_empty() {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            }
+        } else {
+            path.parent()
+                .map(std::fs::create_dir_all)
+                .unwrap_or(Ok(()))
+                .and_then(|()| {
+                    let temp = path.with_extension("new");
+                    std::fs::write(&temp, &text).and_then(|()| std::fs::rename(&temp, &path))
+                })
+        };
+        if let Err(e) = kept {
+            eprintln!(
+                "niruwm: cannot keep the desktop mode in {}: {e}",
+                path.display()
+            );
+        }
     }
 
     fn niructl(&mut self, key: &str, args: &[&str]) -> bool {
@@ -174,8 +230,9 @@ impl Wm {
     /// Leave the manual choice `name`: studio and presenting are turned off
     /// by their own commands; the rest is undone by `mode apply`.
     fn desk_exit(&mut self, name: &str) {
+        let studio = self.mode_uses_studio(name);
         match name {
-            "studio" if self.desk.studio_on && !self.desk.studio_auto => {
+            _ if studio && self.desk.studio_on && !self.desk.studio_auto => {
                 // A DAW still open keeps its studio mode.
                 if self.studio_daws.is_empty() {
                     self.desk.expect_studio = Some(false);
@@ -191,9 +248,10 @@ impl Wm {
     }
 
     fn desk_enter(&mut self, name: &str) {
+        let studio = self.mode_uses_studio(name);
         match name {
             // Also makes an automatic studio mode stay when the DAW closes.
-            "studio" => {
+            _ if studio => {
                 self.desk.expect_studio = Some(true);
                 self.niructl("desk-studio-on", &["studio", "on", "--quiet"]);
             }
@@ -218,11 +276,23 @@ impl Wm {
         self.spawn_helper("desk-meeting", &["sh".into(), "-c".into(), script.into()]);
     }
 
-    /// `niructl mode set NAME [--minutes N]` and `mode clear` (`normal`).
+    /// `niructl mode set NAME [--minutes N]` and `mode default` (aliases
+    /// `normal`, `clear`).
     pub(crate) fn desktop_mode_request(&mut self, name: &str, minutes: Option<u32>) {
         if !self.desk.loaded {
             self.desk_init();
         }
+        let modes = self.desk_catalog();
+        let Some(mode) = dm::find(&modes, name) else {
+            eprintln!(
+                "niruwm: no desktop mode {name:?}; the modes are {}",
+                dm::names(&modes).join(", ")
+            );
+            return;
+        };
+        let name = mode.name.as_str();
+        // The mode's own default time limit.
+        let minutes = minutes.or(mode.def.minutes.filter(|m| *m > 0));
         let until = minutes.map(|m| unix_now() + u64::from(m) * 60);
         let previous = self.desk.manual.as_ref().map(|m| m.name.clone());
         if previous.as_deref() == Some(name) {
@@ -230,14 +300,14 @@ impl Wm {
             if let Some(m) = self.desk.manual.as_mut() {
                 m.until = until;
             }
-            if name == "studio" && self.desk.studio_auto {
-                self.desk_enter("studio");
+            if self.mode_uses_studio(name) && self.desk.studio_auto {
+                self.desk_enter(name);
             }
         } else {
             if let Some(p) = &previous {
                 self.desk_exit(p);
             }
-            if name == "normal" {
+            if name == dm::DEFAULT {
                 self.desk.manual = None;
             } else {
                 self.desk_enter(name);
@@ -268,10 +338,11 @@ impl Wm {
         self.read_layers();
         let now = (self.desk.studio_on, self.desk.presenting);
         let manual = self.desk.manual.as_ref().map(|m| m.name.clone());
+        let manual_studio = manual.as_deref().is_some_and(|m| self.mode_uses_studio(m));
         // Studio.
         if now.0 != before.0 {
             let expected = self.desk.expect_studio.take() == Some(now.0);
-            if now.0 && !self.desk.studio_auto && !expected && manual.as_deref() != Some("studio") {
+            if now.0 && !self.desk.studio_auto && !expected && !manual_studio {
                 // `niructl studio on` by hand: that is the choice now.
                 if let Some(p) = &manual {
                     self.desk_exit(p);
@@ -282,7 +353,7 @@ impl Wm {
                     since: unix_now(),
                 });
                 self.publish_desk_choice();
-            } else if !now.0 && manual.as_deref() == Some("studio") {
+            } else if !now.0 && manual_studio {
                 self.desk.manual = None;
                 self.publish_desk_choice();
             }
@@ -292,7 +363,7 @@ impl Wm {
             && self.desk.studio_saved
         {
             // Asked for by hand while a DAW had it on: it is the choice.
-            if manual.as_deref() != Some("studio") && self.desk.expect_studio.take() != Some(true) {
+            if !manual_studio && self.desk.expect_studio.take() != Some(true) {
                 if let Some(p) = &manual {
                     self.desk_exit(p);
                 }
@@ -357,7 +428,7 @@ impl Wm {
             .is_some_and(|u| u <= unix_now())
         {
             eprintln!("niruwm: the desktop mode's time is up");
-            self.desktop_mode_request("normal", None);
+            self.desktop_mode_request(dm::DEFAULT, None);
             self.publish_state();
             let _ = self.c.flush();
         }

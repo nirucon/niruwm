@@ -115,14 +115,23 @@ fn mode_value(state: &State) -> Value {
     if state.mode.is_object() {
         let mut m = state.mode.clone();
         m["event"] = json!("mode");
+        // A manager before NIRUWM 0.47: its `normal` is `default`, and the
+        // bar is full.
+        if m["active"] == "normal" {
+            m["active"] = json!("default");
+        }
+        if !m["bar"].is_string() {
+            m["bar"] = json!("full");
+        }
         m
     } else {
         json!({
             "event": "mode",
-            "active": "normal",
+            "active": "default",
             "source": "manual",
             "until": null,
-            "available": ["normal"],
+            "bar": "full",
+            "available": ["default"],
         })
     }
 }
@@ -843,7 +852,11 @@ mod tests {
         assert_eq!(m["master_count"], 1);
         assert!(m["scroll"].is_null());
         assert_eq!(h["state"]["focused"], "0x1");
-        assert_eq!(h["state"]["mode"]["active"], "normal");
+        assert_eq!(
+            h["state"]["mode"]["active"], "default",
+            "an old manager's normal reads as default"
+        );
+        assert_eq!(h["state"]["mode"]["bar"], "full");
         assert_eq!(h["state"]["monitors"][1]["tabs"][1]["title"], "Film");
         assert_eq!(h["state"]["marks"]["a"], "0x3");
     }
@@ -950,6 +963,16 @@ mod tests {
         let e = diff(&old, &new, &titles(), &titles());
         let mode = e.iter().find(|e| e["event"] == "mode").unwrap();
         assert_eq!(mode["active"], "focus");
+        // The bar's part of strict focus is in the stream.
+        let mut strict = old.clone();
+        strict.mode["active"] = json!("strict");
+        strict.mode["bar"] = json!("strict");
+        let e = diff(&old, &strict, &titles(), &titles());
+        let mode = e.iter().find(|e| e["event"] == "mode").unwrap();
+        assert_eq!(mode["bar"], "strict");
+        // An older manager's mode reads as the contract has it.
+        assert_eq!(mode_value(&old)["active"], "default");
+        assert_eq!(mode_value(&old)["bar"], "full");
     }
 
     #[test]

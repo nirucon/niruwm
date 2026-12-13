@@ -207,8 +207,10 @@ impl Step {
     }
 }
 
-/// The desktop modes NIRUWM knows, in menu order.
-pub const DESKTOP_MODES: &[&str] = &["normal", "focus", "meeting", "present", "studio", "game"];
+/// The built-in desktop modes, in menu order (custom ones come from
+/// `[[modes.custom]]`).
+#[allow(dead_code)]
+pub const DESKTOP_MODES: &[&str] = crate::config::BUILTIN_MODES;
 
 /// A direction for focus, swap and resize.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -574,6 +576,9 @@ impl Action {
         // Lock, wait for verified readiness, then suspend. The shared
         // niructl path owns the readiness check and the delay.
         add("super+shift+Escape", "suspend");
+        // The way out of every desktop mode, strict focus above all (it
+        // holds every notification and leaves only the clock on the bar).
+        add("super+ctrl+Escape", "desktop_mode default");
         // The old reload key is a native reload.
         add("super+shift+r", "reload");
         add("super+n", "nightlight_toggle");
@@ -900,9 +905,14 @@ pub fn parse_action(spec: &str) -> Result<Action, String> {
         "desktop_mode" => {
             let mut words = arg()?.split_whitespace();
             let name = words.next().unwrap_or("");
-            if !DESKTOP_MODES.contains(&name) {
+            // Custom modes are checked by the window manager, which has
+            // the catalogue.
+            if !DESKTOP_MODES.contains(&name)
+                && !crate::config::DEFAULT_ALIASES.contains(&name)
+                && !crate::config::valid_mode_name(name)
+            {
                 return Err(format!(
-                    "desktop_mode: one of {}, not {name:?}",
+                    "desktop_mode: one of {} or a custom mode, not {name:?}",
                     DESKTOP_MODES.join(", ")
                 ));
             }
@@ -1197,7 +1207,7 @@ pub const DO_ACTIONS: &[(&str, &str, &str)] = &[
     ("close_window", "ID", "Close a window by id"),
     (
         "desktop_mode",
-        "normal|focus|meeting|present|studio|game [MINUTES]",
+        "default|meeting|focus|strict|studio|evening|present|game|CUSTOM [MINUTES]",
         "Choose the desktop mode, optionally for a time",
     ),
     ("layout_next", "", "Next layout"),
@@ -1683,6 +1693,10 @@ pub fn describe_action(spec: &str) -> (&'static str, String) {
         Action::MasterCount(_) => s(layouts, "Set the number of masters"),
         Action::FocusWindow(_) => s(focus, "Focus a window by id"),
         Action::CloseWindow(_) => s(focus, "Close a window by id"),
+        Action::DesktopMode(name, _) if crate::config::DEFAULT_ALIASES.contains(&name.as_str()) || name == "default" => (
+            session,
+            "End strict focus or any desktop mode".into(),
+        ),
         Action::DesktopMode(name, _) => (session, format!("Desktop mode: {name}")),
         Action::BrightnessStep(step) => (
             hardware,
@@ -2283,6 +2297,30 @@ mod tests {
                 "{verb} is missing from DO_ACTIONS"
             );
         }
+    }
+
+    #[test]
+    fn super_ctrl_escape_ends_every_desktop_mode() {
+        let defaults = Action::defaults();
+        let exit: Vec<_> = defaults
+            .iter()
+            .filter(|b| b.keys == "super+ctrl+Escape" && b.mode.is_none())
+            .collect();
+        assert_eq!(exit.len(), 1);
+        assert_eq!(exit[0].action, "desktop_mode default");
+        assert!(!NIRUX_USER_KEYS.contains(&"super+ctrl+Escape"));
+        let (group, words) = describe_action("desktop_mode default");
+        assert!(words.contains("strict focus"), "{group}: {words}");
+        for name in ["strict", "evening", "normal", "clear", "default", "my-mode"] {
+            assert!(
+                matches!(
+                    parse_action(&format!("desktop_mode {name} 25")),
+                    Ok(Action::DesktopMode(_, Some(25)))
+                ),
+                "{name}"
+            );
+        }
+        assert!(parse_action("desktop_mode Bad!").is_err());
     }
 
     #[test]

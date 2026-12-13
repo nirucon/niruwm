@@ -87,10 +87,12 @@ the same commands, the same history file and the same gestures.
   and screens, also while the screen is locked. Without NIRUX nothing runs.
 - Window rules for floating, centering, workspace, sticky and compositor opacity.
 - Session save/restore, autostart and workspace recipes through `niructl`.
-- Desktop modes: normal, focus, meeting, present, studio and game
-  (`niructl mode set NAME [--minutes N]`). Studio opened by a DAW comes
-  first; Do Not Disturb, keep-awake and the power profile are never fought
-  over and are put back when a mode ends.
+- Desktop modes: default, meeting, focus, strict focus, studio, evening,
+  present, game and modes of your own (`niructl mode set NAME [--minutes
+  N]`). Every switch starts from this computer's baseline, so modes never
+  stack; the mode survives a reboot. Studio opened by a DAW comes first.
+- Brightness for the built-in panel and, with ddcutil, external screens over
+  DDC/CI (`niructl brightness list`).
 - `niructl subscribe`: the desktop's state and events (workspaces, layouts,
   windows, tabs, marks, modes) as line-delimited JSON, without polling.
 - Studio mode for recording (`niructl studio`): no screen saver, lock or
@@ -237,7 +239,8 @@ niructl keys run super+t             # run what a key is bound to
 niructl theme niru-nord              # switch theme
 niructl layout set monocle           # this workspace only (niructl layouts lists all)
 niructl layout scroll width 2/3      # the focused Scroll column
-niructl mode set focus --minutes 25  # a desktop mode; mode list, mode clear
+niructl mode set focus --minutes 25  # a desktop mode; mode list, mode default
+niructl brightness list --json       # every screen with a brightness (panel, DDC)
 niructl mark jump a                  # go to the window marked a
 niructl subscribe --events workspace,layout   # hello, then one JSON line per change
 niructl scratchpad 2 toggle
@@ -441,6 +444,44 @@ screen instead of being unmapped while its workspace (or scratchpad) is
 hidden, so screen sharing of that window keeps live frames. It still behaves
 as hidden: no focus, not in the layout, back in place when its workspace is
 shown. See [REFERENCE.md](docs/REFERENCE.md).
+
+### Desktop modes
+
+| Mode | What it does |
+|---|---|
+| `default` | This computer's own settings (`normal` and `clear` mean the same) |
+| `meeting` | Only calls and reminders pop up, microphone on, balanced power, screen kept awake, a microphone and camera check |
+| `focus` | Do Not Disturb, brightness 15 points down, a quiet bar |
+| `strict` | Strict focus: every notification held, only the clock on the bar |
+| `studio` | Studio mode (see above), Do Not Disturb, performance |
+| `evening` | Night light at 2700 K, screens at 40 %, volume 10 points down |
+| `present` | Presenting (see above), screen kept awake |
+| `game` | Performance, Do Not Disturb, screen kept awake |
+
+`niructl mode set NAME [--minutes N]` chooses one, `niructl mode default`
+ends it, `niructl mode list --json` and `niructl mode status --json` tell the
+bar, the launcher and Settings what there is (`bar` is `full`, `quiet` or
+`strict`). The choice survives a restart in place and a reboot; a timed mode
+ends by itself.
+
+Every switch starts from this computer's baseline,
+`~/.config/niruwm/mode-baseline.toml`: brightness per screen, night light,
+volume, microphone level and mute, power profile and Do Not Disturb, whatever
+this computer has. It is taken from the current settings the first time a
+mode is chosen. A mode is the baseline with the mode's keys on top, so modes
+never stack: meeting then evening is exactly default then evening.
+`niructl mode baseline show [--json]` prints it, `save` takes it again from
+the current settings and `reset` forgets it.
+
+Strict focus can always be left: Super+Ctrl+Escape (it ends any mode),
+`niructl mode default`, the bar's clock ("End strict focus") and the timer.
+Nothing breaks without a bar or without NIRUNOTIFY.
+
+`[modes.NAME]` in config.toml changes a built-in mode key by key and
+`[[modes.custom]]` adds modes of your own; config.example.toml lists the keys.
+DDC/CI screens appear only when ddcutil is installed (`nirux extras`, item
+`ddc`) and the I2C devices are open to you; the screens are found once and
+cached, never probed on a timer.
 
 ### Power profile on battery and AC
 

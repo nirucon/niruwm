@@ -2,6 +2,51 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## Unreleased
+
+### Added
+
+- Desktop modes start from this computer's baseline and never stack. The
+  baseline, `~/.config/niruwm/mode-baseline.toml`, holds brightness per
+  screen, night light, volume, microphone level and mute, power profile and
+  Do Not Disturb (only what the computer has); it is taken the first time a
+  mode is chosen. `niructl mode baseline show [--json] | save | reset`.
+  Going to default puts the baseline back; meeting then evening is the same
+  as default then evening.
+- New modes: `strict` (strict focus: every notification held through
+  `nirunotify --dnd hold`, `bar: strict` so the bar shows only the clock) and
+  `evening` (night light 2700 K, screens at 40 %, volume 10 points down).
+  Meeting now sets `dnd meeting`, unmutes the microphone, picks the balanced
+  profile and keeps the screen awake; focus dims 15 points and asks for a
+  quiet bar; studio adds Do Not Disturb and performance.
+- `normal` is now called `default` (`normal` and `clear` still work, as do
+  `mode clear`, `mode stop`, `mode focus` and `mode presentation`).
+- Modes of your own with `[[modes.custom]]` and changes to the built-in ones
+  with `[modes.NAME]` (keys: dnd, power_profile, brightness,
+  brightness_delta, night_light, volume, volume_delta, mic, mic_level, bar,
+  studio, idle_inhibit, minutes, label, icon, description).
+- `mode list --json` adds `bar`, `nirufont` (icon name), `custom` and
+  `minutes`; `mode status --json` and the subscribe `mode` event add `bar`
+  and `label`.
+- The chosen mode survives a reboot (`~/.local/state/niruwm/desktop-mode`);
+  a timed mode whose time ran out meanwhile is dropped.
+- Super+Ctrl+Escape (`desktop_mode default`) ends strict focus or any mode;
+  it is in the key sheet. (Super+Shift+Escape stays suspend.)
+- `niructl dnd meeting|hold` and `--minutes N` / `--until HH:MM` go through
+  to NIRUNOTIFY; an older NIRUNOTIFY gets plain `on`.
+- `niructl brightness list [--json]`, `set N --display NAME|all` and
+  `up|down --display NAME`: external screens over DDC/CI when ddcutil is
+  installed and the I2C devices are open to you. The screens are found once
+  (`ddcutil detect`) and cached in `$XDG_RUNTIME_DIR/niruwm/ddc-displays`
+  until other screens are connected; never probed on a timer. The built-in
+  panel's path is unchanged.
+
+### Changed
+
+- Logging out no longer forgets the desktop mode; it puts back the
+  baseline's Do Not Disturb and power profile, and the mode comes back at
+  the next login.
+
 ## 0.46.0 (2026-12-12)
 
 Nirufont is the suite's look (bundles NIRUBAR 0.43.0, which draws its text in
