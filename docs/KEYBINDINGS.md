@@ -110,6 +110,7 @@ Run `niructl keys --update-doc docs/KEYBINDINGS.md` after changing a default.
 | `Super+Shift+J` / `Super+Shift+Right` / `Super+Shift+Down` | Rotate the stack down, the focus stays |
 | `Super+Shift+K` / `Super+Shift+Left` / `Super+Shift+Up` | Rotate the stack up, the focus stays |
 | `Super+Shift+U` | Go to the window that asked for attention (urgent) |
+| `Super+Shift+T` | Reopen the last closed window on its workspace |
 | `Super+,` / `Super+Alt+,` | Focus the previous screen |
 | `Super+Alt+.` | Focus the next screen |
 | `Super+Shift+,` | Move the window to the previous screen |

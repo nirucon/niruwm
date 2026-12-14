@@ -39,6 +39,8 @@ niructl agent --dry-run "explain why the microphone is silent"
 niructl windows rescue --dry-run
 niructl urgent [--json]        # windows that asked for attention, newest last
 niructl urgent focus           # go to the newest one (Super+Shift+U)
+niructl reopen-closed          # the last closed window again, on its workspace (Super+Shift+T)
+niructl closed [--json]        # the closed windows it would bring back, newest first
 niructl swallow on|off|toggle|status
 niructl studio on|off|toggle|status   # studio (DAW) mode for this session
 niructl present on [--pid PID]|off|status   # presenting: DND on, private bar modules hidden

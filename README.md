@@ -61,6 +61,9 @@ the same commands, the same history file and the same gestures.
 - Urgency like dwm: a window that asks for attention gets the attention
   colour as its border and on its workspace cell in NIRUBAR, and
   `Super+Shift+U` goes to it.
+- `Super+Shift+T` reopens the last closed window, in the directory its
+  program ran in and on the workspace it was on; each press goes one further
+  back through the last 10.
 - A crash of the window manager does not end the session: `niruwm-session`
   starts it again, and every open window keeps its workspace and scratchpad;
   a swallowed terminal stays hidden behind its program.
@@ -225,6 +228,7 @@ The most important keys (the full list is in
 | `Super+Alt+D` | Play the NIRUX demo (NIRUDEMO; any key ends it) |
 | `Super+Alt+Z` | Start the screensaver now |
 | `Super+Shift+U` | Go to the window that asked for attention (urgent) |
+| `Super+Shift+T` | Reopen the last closed window on its workspace |
 | `Super+Escape` | Lock |
 | `Super+Q` | Close window |
 | `Super+R` | Reload configuration |
@@ -357,6 +361,32 @@ border and its workspace cell in NIRUBAR take the theme's attention colour.
 switching screen and workspace or showing its scratchpad; the focus clears
 the mark. Activation requests (`_NET_ACTIVE_WINDOW`) from pagers, window
 switchers and notifications are always honoured, so they never need a mark.
+
+### Reopening closed windows
+
+`Super+Shift+T` (or `niructl reopen-closed`) starts the last closed window
+again, like a browser's closed tab. NIRUWM remembers the last 10 closed
+windows in memory: the command line of the window's program
+(`/proc/PID/cmdline` through `_NET_WM_PID`), its working directory, and the
+screen and workspace the window was on. The program starts in that
+directory and its new window goes to that workspace, which is shown with the
+window focused (matched by process, else by window class, within 10
+seconds). Each press takes the next older entry, and a reopened entry is
+gone from the list, so pressing twice never starts the same one twice.
+`niructl closed [--json]` lists what is remembered, newest first.
+
+Not remembered: windows without `_NET_WM_PID`, programs started through a
+shell or script interpreter (`sh -c`, `python3 app.py`), dialogs,
+scratchpads and NIRUX's own windows (lock, screensaver, demo, launcher, bar,
+notifications and other overlays). A program that quits with several
+windows open is one entry. The list survives `niructl restart-wm` and a
+restart after a crash (it is kept on the root window), not a new login. It
+is on when `[reopen]` is absent:
+
+```toml
+[reopen]
+enabled = false   # remember nothing; Super+Shift+T does nothing
+```
 
 ### Studio mode
 

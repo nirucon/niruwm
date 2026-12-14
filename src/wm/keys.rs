@@ -564,6 +564,7 @@ impl Wm {
             Action::RotateNext => self.rotate(1)?,
             Action::RotatePrev => self.rotate(-1)?,
             Action::FocusUrgent => self.focus_urgent()?,
+            Action::ReopenClosed => self.reopen_closed()?,
             Action::SwallowToggle => {
                 let on = !self.swallow_enabled;
                 self.set_swallow(on);
@@ -1051,6 +1052,13 @@ fn same_command(saved: &[String], running: &[String]) -> bool {
 /// is NUL separated and keeps the arguments as they were.
 pub(super) fn command_line(pid: u32) -> Option<Vec<String>> {
     let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    parse_command_line(&raw)
+}
+
+/// A NUL-separated `/proc/PID/cmdline` as arguments, or `None` when it is
+/// empty or names a shell or script interpreter (a wrapper that cannot be
+/// started again usefully on its own).
+pub(super) fn parse_command_line(raw: &[u8]) -> Option<Vec<String>> {
     let parts: Vec<String> = raw
         .split(|b| *b == 0)
         .filter(|p| !p.is_empty())

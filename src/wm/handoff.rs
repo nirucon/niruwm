@@ -310,7 +310,7 @@ impl Wm {
         Ok(())
     }
 
-    fn add_placements(&mut self, req: PlaceRequest) {
+    pub(crate) fn add_placements(&mut self, req: PlaceRequest) {
         let deadline = std::time::Instant::now() + timeout(&req);
         let room = MAX_PLACEMENTS.saturating_sub(self.pending_placements.len());
         self.pending_placements

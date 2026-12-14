@@ -68,6 +68,9 @@ pub struct Config {
     pub modes: ModesConfig,
     /// The Scroll layout (`[scroll]`, NIRUWM 0.43).
     pub scroll: ScrollConfig,
+    /// Reopen the last closed window (`[reopen]`, Super+Shift+T, NIRUWM
+    /// 0.49). On when the table is absent.
+    pub reopen: ReopenConfig,
     /// Manual night-light settings shared by `niructl` and the WM.
     pub nightlight: NightlightConfig,
     /// Screensaver and lock timing. Read by NIRUIDLE, accepted here so the
@@ -114,6 +117,23 @@ impl Default for PipConfig {
             corner: "bottom-right".into(),
             auto: true,
         }
+    }
+}
+
+/// `[reopen]`: NIRUWM remembers the last closed windows (their command line,
+/// working directory, screen and workspace, in memory only) so Super+Shift+T
+/// (`reopen_closed`, `niructl reopen-closed`) starts the most recent one
+/// again on its workspace (NIRUWM 0.49).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReopenConfig {
+    /// Off: nothing is remembered and the key does nothing.
+    pub enabled: bool,
+}
+
+impl Default for ReopenConfig {
+    fn default() -> Self {
+        Self { enabled: true }
     }
 }
 
@@ -1573,6 +1593,7 @@ impl Default for Config {
             pip: PipConfig::default(),
             modes: ModesConfig::default(),
             scroll: ScrollConfig::default(),
+            reopen: ReopenConfig::default(),
             weather_latitude: 0.0,
             weather_longitude: 0.0,
             restore_session: false,
@@ -3849,6 +3870,15 @@ cell_width = 34
         assert!(bad.validate().is_err());
         let bad: Config = toml::from_str("[brightness]\nstep = 0\n").unwrap();
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn reopen_is_on_by_default_and_can_be_turned_off() {
+        let c: Config = toml::from_str("").unwrap();
+        assert!(c.reopen.enabled);
+        let c: Config = toml::from_str("[reopen]\nenabled = false\n").unwrap();
+        assert!(!c.reopen.enabled);
+        assert!(toml::from_str::<Config>("[reopen]\nenabeld = false\n").is_err());
     }
 
     #[test]

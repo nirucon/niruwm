@@ -259,6 +259,7 @@ impl Wm {
                         || self.withdrawn.contains(&e.window)
                         || self.hidden.contains(&e.window);
                     self.withdrawn.remove(&e.window);
+                    self.note_closed(e.window);
                     self.unmanage(e.window);
                     if known {
                         self.arrange()?;
@@ -345,6 +346,7 @@ impl Wm {
                                 // Destroyed between the UnmapNotify and the
                                 // reply. Remove it now; DestroyNotify may
                                 // already have been consumed by the race.
+                                self.note_closed(e.window);
                                 self.unmanage(e.window);
                                 self.arrange()?;
                             }

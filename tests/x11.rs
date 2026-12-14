@@ -7030,3 +7030,113 @@ fn desktop_modes_switch_restore_and_yield_to_auto_studio() {
     // A helper the manager started may still be writing its log.
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+#[ignore = "requires isolated X server, xterm and xdotool"]
+fn super_shift_t_reopens_the_last_closed_window_on_its_workspace() {
+    let dir = std::env::temp_dir().join(format!("niruwm-reopen-{}", std::process::id()));
+    let work = dir.join("work dir");
+    std::fs::create_dir_all(dir.join("niruwm")).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(
+        dir.join("niruwm/config.toml"),
+        "[bar]\nenabled = false\n[wallpaper]\nenabled = false\n",
+    )
+    .unwrap();
+    let (c, s) = x11rb::connect(None).unwrap();
+    let root = c.setup().roots[s].root;
+    // The server is not reset between tests: start without a list another
+    // manager left on the root window.
+    c.delete_property(root, atom(&c, "_NIRUWM_CLOSED")).unwrap();
+    c.flush().unwrap();
+    let mut wm = Process(
+        Command::new(env!("CARGO_BIN_EXE_niruwm"))
+            .env("XDG_CONFIG_HOME", &dir)
+            .env("PATH", "/usr/bin:/bin")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait(|| !values(&c, root, "_NET_SUPPORTING_WM_CHECK").is_empty());
+    let clients = || values(&c, root, "_NET_CLIENT_LIST");
+    let desktop = |w: Window| values(&c, w, "_NET_WM_DESKTOP").first().copied();
+    let cwd_of = |w: Window| {
+        values(&c, w, "_NET_WM_PID")
+            .first()
+            .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())
+    };
+    let kill_window = |w: Window| {
+        if let Some(pid) = values(&c, w, "_NET_WM_PID").first() {
+            let _ = Command::new("kill").arg(pid.to_string()).status();
+        }
+    };
+    let niructl = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_niructl"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    // A terminal on workspace 3, started in a directory of its own.
+    xdotool(&["key", "super+3"]);
+    wait(|| values(&c, root, "_NET_CURRENT_DESKTOP") == vec![2]);
+    let mut term = Command::new("xterm")
+        .args(["-title", "reopen-me", "-e", "sleep", "60"])
+        .current_dir(&work)
+        .spawn()
+        .unwrap();
+    wait(|| clients().len() == 1);
+    let first = clients()[0];
+    wait(|| desktop(first) == Some(2));
+    // Closed with Super+Q, then away to workspace 1.
+    xdotool(&["key", "super+q"]);
+    wait(|| clients().is_empty());
+    let _ = term.wait();
+    wait(|| text(&c, root, "_NIRUWM_CLOSED").contains("reopen-me"));
+    xdotool(&["key", "super+1"]);
+    wait(|| values(&c, root, "_NET_CURRENT_DESKTOP") == vec![0]);
+
+    // Super+Shift+T: the same command, in the same directory, on
+    // workspace 3, which is shown with the window focused.
+    xdotool(&["key", "super+shift+t"]);
+    wait(|| clients().len() == 1);
+    let again = clients()[0];
+    wait(|| desktop(again) == Some(2));
+    wait(|| values(&c, root, "_NET_CURRENT_DESKTOP") == vec![2]);
+    wait(|| values(&c, root, "_NET_ACTIVE_WINDOW") == vec![again]);
+    assert_eq!(cwd_of(again), Some(work.clone()));
+    wait(|| !text(&c, root, "_NIRUWM_CLOSED").contains("reopen-me"));
+
+    // A second press has nothing left: no duplicate of the same entry.
+    xdotool(&["key", "super+shift+t"]);
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(clients(), vec![again]);
+    let nothing = niructl(&["reopen-closed"]);
+    assert!(!nothing.status.success(), "nothing to reopen is an error");
+
+    // Closed again (its program ends): `niructl closed` lists it and
+    // `niructl reopen-closed` brings it back.
+    kill_window(again);
+    wait(|| clients().is_empty());
+    let listed = niructl(&["closed", "--json"]);
+    assert!(listed.status.success());
+    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let entry = &listed["closed"][0];
+    assert_eq!(entry["tag"], 2);
+    assert_eq!(entry["command"][0], "xterm");
+    assert_eq!(entry["cwd"], work.to_string_lossy().as_ref());
+    xdotool(&["key", "super+2"]);
+    wait(|| values(&c, root, "_NET_CURRENT_DESKTOP") == vec![1]);
+    assert!(niructl(&["reopen-closed"]).status.success());
+    wait(|| clients().len() == 1);
+    let third = clients()[0];
+    wait(|| desktop(third) == Some(2));
+    kill_window(third);
+    wait(|| clients().is_empty());
+
+    quit_wm(&c, root, &mut wm);
+    c.delete_property(root, atom(&c, "_NIRUWM_CLOSED")).unwrap();
+    c.flush().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

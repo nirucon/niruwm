@@ -2,6 +2,34 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.49.0 (2026-12-14)
+
+Bundles NIRUBAR 0.44.0.
+
+### Added
+
+- **Super+Shift+T reopens the last closed window.** NIRUWM remembers the
+  last 10 closed windows in memory: the program's command line
+  (`/proc/PID/cmdline` through `_NET_WM_PID`), its working directory, and
+  the screen and workspace. The key starts the newest one again in that
+  directory and puts its window on that workspace, shown and focused (a
+  one-shot placement matched by process, else by window class, for 10
+  seconds). Each press goes one further back; a reopened entry leaves the
+  list, so it is never started twice. Not remembered: windows without a
+  pid, programs started through a shell or interpreter wrapper, dialogs,
+  scratchpads and NIRUX's overlays (lock, screensaver, demo, launcher, bar,
+  notifications). The list survives `niructl restart-wm` and a crash
+  restart (root property `_NIRUWM_CLOSED`), not a new login.
+- `niructl reopen-closed` (action `reopen_closed`, also for `niructl do` and
+  `[[keys]]`) and `niructl closed [--json]`, which lists the remembered
+  windows, newest first.
+- `[reopen] enabled` (default `true`) turns it off. The key is a new
+  default, so existing configurations get it without a change.
+- An Xvfb test (tests/x11.rs) closes a terminal on workspace 3 with
+  Super+Q, reopens it from workspace 1 with Super+Shift+T and checks the
+  workspace, focus, working directory and that a second press starts
+  nothing.
+
 ## 0.48.0 (2026-12-14)
 
 Bundles NIRUBAR 0.44.0.

@@ -120,6 +120,9 @@ pub enum Action {
     /// Go to the window that asked for attention most recently: its screen
     /// and workspace, or its scratchpad (Super+Shift+U).
     FocusUrgent,
+    /// Start the most recently closed window again on its workspace
+    /// (Super+Shift+T); each press goes one further back.
+    ReopenClosed,
     /// Window swallowing on or off for this session.
     SwallowToggle,
     /// Studio (DAW) mode on or off for this session (`niructl studio`).
@@ -673,6 +676,9 @@ impl Action {
         // Super+U is the centred floating layout; Shift goes to the window
         // that asked for attention (dwm marks it urgent).
         add("super+shift+u", "focus_urgent");
+        // The last closed window again, on its workspace (NIRUWM 0.49); T
+        // as in a browser's reopen-closed-tab. Free before, in NIRUX too.
+        add("super+shift+t", "reopen_closed");
 
         // ── Focus ───────────────────────────────────────────────────────────
         // Multi-monitor bindings are inert until
@@ -976,6 +982,7 @@ pub fn parse_action(spec: &str) -> Result<Action, String> {
         "dnd_toggle" => Action::DndToggle,
         "idle_toggle" => Action::IdleToggle,
         "focus_urgent" => Action::FocusUrgent,
+        "reopen_closed" | "reopen" => Action::ReopenClosed,
         "swallow_toggle" => Action::SwallowToggle,
         "studio_toggle" => Action::StudioToggle,
         "overview" => Action::Overview,
@@ -1114,6 +1121,11 @@ pub const DO_ACTIONS: &[(&str, &str, &str)] = &[
         "focus_urgent",
         "",
         "Go to the window that asked for attention",
+    ),
+    (
+        "reopen_closed",
+        "",
+        "Reopen the last closed window on its workspace",
     ),
     (
         "focus_dir",
@@ -1581,6 +1593,7 @@ pub fn describe_action(spec: &str) -> (&'static str, String) {
         ),
         Action::PipCorner => s(focus, "Picture-in-picture to the next corner"),
         Action::Close => s(focus, "Close the window"),
+        Action::ReopenClosed => s(focus, "Reopen the last closed window on its workspace"),
         Action::FocusUrgent => s(focus, "Go to the window that asked for attention (urgent)"),
         Action::FocusMonitor(d) => (
             focus,
@@ -2173,6 +2186,29 @@ mod tests {
             );
             assert!(!text.contains('_'), "{}: {text}", raw.action);
         }
+    }
+
+    #[test]
+    fn super_shift_t_reopens_the_last_closed_window_and_was_free() {
+        let defaults = Action::defaults();
+        let target = parse_keys("super+shift+t").unwrap();
+        let users: Vec<&RawBinding> = defaults
+            .iter()
+            .filter(|b| b.mode.is_none() && parse_keys(&b.keys).unwrap() == target)
+            .collect();
+        assert_eq!(users.len(), 1, "super+shift+t must be bound once");
+        assert_eq!(users[0].action, "reopen_closed");
+        // NIRUX writes no binding on it into users' config.toml, so the new
+        // default reaches existing installations.
+        for nirux in NIRUX_USER_KEYS {
+            assert_ne!(parse_keys(nirux).unwrap(), target, "{nirux}");
+        }
+        assert_eq!(parse_action("reopen_closed"), Ok(Action::ReopenClosed));
+        assert_eq!(parse_action("reopen"), Ok(Action::ReopenClosed));
+        assert!(matches!(
+            parse_do("reopen_closed"),
+            Ok(DoRequest::Run(Action::ReopenClosed))
+        ));
     }
 
     #[test]

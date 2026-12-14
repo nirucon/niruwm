@@ -11,6 +11,7 @@ mod mouse;
 mod navigate;
 mod overview;
 mod pip;
+mod reopen;
 mod scratch;
 mod session_hooks;
 mod state;
@@ -462,6 +463,8 @@ pub(crate) struct Wm {
     pub(crate) scroll_anim: HashMap<usize, tiling::ScrollAnim>,
     /// The desktop mode engine (`desktop_mode.rs`).
     pub(crate) desk: desktop_mode::DeskModes,
+    /// Closed windows for Super+Shift+T (`reopen.rs`).
+    pub(crate) reopen: reopen::Reopen,
 }
 
 impl Wm {
@@ -618,6 +621,7 @@ impl Wm {
             "_NIRUWM_SWALLOWED_BY",
             nirux_ipc::prop::STUDIO.name,
             "_NIRUWM_KEEP_MAPPED",
+            "_NIRUWM_CLOSED",
             nirux_ipc::prop::PRESENTING.name,
             "_NET_WM_STATE_MODAL",
             "_NET_WM_WINDOW_OPACITY",
@@ -728,6 +732,7 @@ impl Wm {
             scroll_drawn: HashMap::new(),
             scroll_anim: HashMap::new(),
             desk: desktop_mode::DeskModes::default(),
+            reopen: reopen::Reopen::default(),
         };
         let (monitors, multi) = randr::read(&wm.c, root, screen_w, screen_h, &wm.monitor_cfg);
         wm.wallpaper.set_outputs(randr::outputs(&wm.c, root));
@@ -787,6 +792,9 @@ impl Wm {
             restart::remove();
         }
         wm.relink_swallowed();
+        // The closed windows a manager before this one (in this X session)
+        // remembered.
+        wm.adopt_closed();
         wm.arrange()?;
         wm.start_bar();
         // Set the wallpaper once the WM owns the display; a failure here must
@@ -1541,7 +1549,9 @@ impl Wm {
         let old_monitors = self.monitor_cfg.clone();
         let old_theme = self.cfg.theme.clone();
         let old_swallow = self.cfg.swallow.enabled;
+        let old_reopen = self.cfg.reopen.enabled;
         self.cfg = cfg;
+        self.reopen_config_changed(old_reopen);
         // A changed `[swallow] enabled` wins over the runtime switch; an
         // unchanged file keeps what `niructl swallow` set.
         if self.cfg.swallow.enabled != old_swallow {
@@ -1607,6 +1617,29 @@ impl Wm {
     /// Start an owned program and return its pid, for session matching.
     pub(crate) fn spawn_owned_pid(&mut self, program: &[String]) -> Option<u32> {
         self.spawn_owned_env(program, &[])
+    }
+
+    /// [`Self::spawn_owned_pid`] in a working directory (a reopened
+    /// window's program starts where it ran before).
+    pub(crate) fn spawn_owned_in(&mut self, program: &[String], cwd: Option<&str>) -> Option<u32> {
+        let (cmd, args) = program.split_first()?;
+        let mut command = Command::new(cmd);
+        command.args(args);
+        if let Some(dir) = cwd {
+            command.current_dir(dir);
+        }
+        match command.spawn() {
+            Ok(child) => {
+                let pid = child.id();
+                self.children.push(child);
+                Some(pid)
+            }
+            Err(e) => {
+                eprintln!("niruwm: cannot start {cmd}: {e}");
+                self.missing_program(cmd, &e);
+                None
+            }
+        }
     }
 
     /// [`Self::spawn_owned_pid`] with extra environment variables.

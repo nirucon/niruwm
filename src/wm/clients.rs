@@ -1178,6 +1178,8 @@ impl Wm {
         if self.restore_remaining == 0 && self.restore_deadline.is_some() {
             self.finish_restore()?;
         }
+        // What its program was started with, for Super+Shift+T once it closes.
+        self.note_launch(w);
         if self.pending_placements.is_empty() && self.placement_deadline.is_some() {
             self.finish_placements()?;
         }
@@ -1208,6 +1210,7 @@ impl Wm {
         self.hidden.remove(&w);
         self.kept.remove(&w);
         self.docks.remove(&w);
+        self.reopen.launches.remove(&w);
         self.remember_gone(w);
         if self.dragging == Some(w) {
             self.dragging = None;
@@ -1335,6 +1338,7 @@ impl Wm {
         if !tracked {
             return false;
         }
+        self.note_closed(window);
         self.unmanage(window);
         if self.focus == Some(window) {
             self.focus = None;

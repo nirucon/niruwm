@@ -97,6 +97,7 @@ powerprofile status|list|set NAME|next|auto|watch | \
 do ACTION [ARG...]|do goto MONITOR TAG [WINDOW]|do --list [--json] | \
 focus left|right|up|down | swap left|right|up|down | resize left|right|up|down | tag back | \
 mark set|jump|goto|swap [X]|clear [X]|list [--json] | keymode NAME|default|status | subscribe [--events LIST] | \
+reopen-closed | closed [--json] | \
 pip toggle|corner | \
 lock [--manual|--silent|--reason NAME] | screensaver | logout | suspend | reboot | shutdown | update-shutdown | update-reboot | dnd on|off|toggle|status|meeting|hold [--minutes N|--until HH:MM] | \
 audio status [--json]|outputs|sources [--json]|output ID|next|source ID|next|input ID|next|mute|mic-status [--json]|mic-mute [on|off|toggle]|mic-level up|down|set N|mic-test [SECONDS] [--json] [--keep]|volume up|down | \
@@ -10321,6 +10322,10 @@ fn power_user_command(args: &[String]) -> Option<i32> {
         },
         ["keymode", name] => run(format!("mode {name}")),
         ["keymode", ..] => fail("usage: niructl keymode NAME|default|status"),
+        ["reopen-closed"] | ["reopen", "closed"] => run("reopen_closed".into()),
+        ["closed"] | ["closed", "list"] => closed_list(false),
+        ["closed", "--json"] | ["closed", "list", "--json"] => closed_list(true),
+        ["closed", ..] => fail("usage: niructl closed [--json]"),
         _ => return None,
     })
 }
@@ -10337,6 +10342,82 @@ fn keymode_status() -> Result<String> {
     } else {
         mode.to_string()
     })
+}
+
+/// `niructl closed [--json]`: the windows Super+Shift+T (`niructl
+/// reopen-closed`) would bring back, newest first, read from the window
+/// manager's `_NIRUWM_CLOSED`. Read only.
+fn closed_list(json: bool) -> i32 {
+    let read = || -> Result<serde_json::Value> {
+        let (c, s) = x11rb::connect(None)?;
+        let root = c.setup().roots[s].root;
+        // Ten command lines can be long: read up to 256 KiB.
+        let reply = c
+            .get_property(
+                false,
+                root,
+                atom_named(&c, "_NIRUWM_CLOSED")?,
+                AtomEnum::ANY,
+                0,
+                1 << 16,
+            )?
+            .reply()?;
+        let text = String::from_utf8_lossy(&reply.value).into_owned();
+        if text.trim().is_empty() {
+            return Ok(serde_json::json!({"v": 1, "closed": []}));
+        }
+        Ok(serde_json::from_str(&text)?)
+    };
+    match read() {
+        Ok(value) if json => {
+            let list = value
+                .get("closed")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!([]));
+            println!("{}", serde_json::json!({ "closed": list }));
+            0
+        }
+        Ok(value) => {
+            let list = value
+                .get("closed")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if list.is_empty() {
+                println!("No closed windows to reopen (Super+Shift+T brings back the last one).");
+            }
+            for (n, e) in list.iter().enumerate() {
+                let command: Vec<&str> = e
+                    .get("command")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                    .unwrap_or_default();
+                let tag = e.get("tag").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+                let screen = e
+                    .get("monitor_name")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        e.get("monitor")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0)
+                            .to_string()
+                    });
+                let cwd = e.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+                println!(
+                    "{}  workspace {tag} on {screen}  {}  ({cwd})",
+                    n + 1,
+                    command.join(" ")
+                );
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("niructl closed: {e}");
+            1
+        }
+    }
 }
 
 /// `niructl mark list [--json]`: every window with a mark, read from the
