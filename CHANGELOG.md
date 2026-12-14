@@ -4,7 +4,7 @@ Earlier versions are described in their release notes and commit messages.
 
 ## 0.49.0 (2026-12-14)
 
-Bundles NIRUBAR 0.44.0.
+Bundles NIRUBAR 0.44.1 (it accepts the new `[reopen]` table in the shared config.toml).
 
 ### Added
 
