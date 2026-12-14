@@ -42,7 +42,7 @@ run dnd >/dev/null 2>"$T/err" || code=$?
 grep -q panicked "$T/err" && fail "dnd without a notifier panicked"
 
 # Read-only commands without their arguments: an answer or an error, never a panic.
-for cmd in dnd audio bluetooth display powerprofile mode config do; do
+for cmd in dnd audio bluetooth display powerprofile mode config "do"; do
   code=0
   run "$cmd" >/dev/null 2>"$T/err" </dev/null || code=$?
   [ "$code" -ne 101 ] || fail "niructl $cmd panicked: $(cat "$T/err")"
