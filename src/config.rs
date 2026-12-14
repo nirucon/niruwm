@@ -1707,6 +1707,7 @@ impl Default for Bar {
                 "wifi".into(),
                 "bluetooth".into(),
                 "mode".into(),
+                "dnd".into(),
                 "battery".into(),
                 "updates".into(),
                 "niruxupdate".into(),
