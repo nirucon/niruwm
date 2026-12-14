@@ -2,6 +2,12 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.49.2 (2026-12-14)
+
+Bundles NIRUBAR 0.44.3: the default `dnd` bell renders only when Do Not
+Disturb changes (a watch on NIRUNOTIFY's state folder) instead of every
+second, so the idle session keeps its wake-up rate.
+
 ## 0.49.1 (2026-12-14)
 
 Bundles NIRUBAR 0.44.2: the `dnd` bell is in the default bar modules again,
