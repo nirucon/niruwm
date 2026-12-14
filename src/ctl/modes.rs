@@ -246,7 +246,7 @@ pub(crate) fn mode_command(args: &[String]) -> Result<()> {
             }
             Ok(())
         }
-        "baseline" => baseline_command(&words[1..], json),
+        "baseline" => baseline_command(words.get(1..).unwrap_or_default(), json),
         "set" => {
             let name = words.get(1).ok_or(MODE_USAGE)?;
             set_mode(name, minutes_arg(args)?)

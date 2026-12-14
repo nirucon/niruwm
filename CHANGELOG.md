@@ -2,6 +2,16 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.49.1 (2026-12-14)
+
+### Fixed
+
+- `niructl dnd` without a word panicked (index out of range); it now prints
+  the Do Not Disturb status, like `niructl dnd status`. Every niructl
+  subcommand that passes the rest of its arguments on now takes them
+  checked, so a missing argument gives an answer or an error, never a
+  panic. New test: `tests/niructl-args.sh`.
+
 ## 0.49.0 (2026-12-14)
 
 Bundles NIRUBAR 0.44.1 (it accepts the new `[reopen]` table in the shared config.toml).

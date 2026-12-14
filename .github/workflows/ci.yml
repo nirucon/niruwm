@@ -44,6 +44,7 @@ jobs:
           sh tests/bluetooth.sh "$PWD/target/x86_64-unknown-linux-musl/release/niructl"
           sh tests/power-profile.sh "$PWD/target/x86_64-unknown-linux-musl/release/niructl"
           sh tests/power-actions.sh "$PWD/target/x86_64-unknown-linux-musl/release/niructl"
+          sh tests/niructl-args.sh "$PWD/target/x86_64-unknown-linux-musl/release/niructl"
       - name: Truncated config is repaired, invalid config is refused
         run: sh tests/config-repair.sh "$PWD/target/x86_64-unknown-linux-musl/release"
       - name: Theme catalogue, import, hide and removal
@@ -105,7 +106,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD":/src:ro koalaman/shellcheck:stable \
             -S warning -s sh -e SC1007 /src/install.sh /src/session/niruwm-session \
-            /src/tests/session-smoke.sh /src/tests/session-startup.sh /src/tests/wallpaper-session.sh /src/tests/keyboard-smoke.sh /src/tests/install-smoke.sh /src/tests/power-actions.sh /src/tests/config-repair.sh /src/tests/release-source.sh /src/tests/suite-config.sh /src/tests/nightlight.sh /src/tests/nightlight-reload.sh /src/tests/brightness.sh /src/tests/desktop-modes.sh /src/tests/restart-in-place.sh /src/tests/session-path.sh /src/tests/idle-app-inhibit.sh /src/tests/idle-battery.sh /src/tests/idle-proximity.sh /src/tests/sleep-lock.sh /src/tests/frugal.sh /src/tests/vm-sleep/build.sh /src/tests/vm-sleep/guest-setup.sh /src/tests/vm-sleep/nirutest /src/tests/vm-sleep/vm-sleep.sh
+            /src/tests/session-smoke.sh /src/tests/session-startup.sh /src/tests/wallpaper-session.sh /src/tests/keyboard-smoke.sh /src/tests/install-smoke.sh /src/tests/power-actions.sh /src/tests/niructl-args.sh /src/tests/config-repair.sh /src/tests/release-source.sh /src/tests/suite-config.sh /src/tests/nightlight.sh /src/tests/nightlight-reload.sh /src/tests/brightness.sh /src/tests/desktop-modes.sh /src/tests/restart-in-place.sh /src/tests/session-path.sh /src/tests/idle-app-inhibit.sh /src/tests/idle-battery.sh /src/tests/idle-proximity.sh /src/tests/sleep-lock.sh /src/tests/frugal.sh /src/tests/vm-sleep/build.sh /src/tests/vm-sleep/guest-setup.sh /src/tests/vm-sleep/nirutest /src/tests/vm-sleep/vm-sleep.sh
 
   session:
     needs: verify

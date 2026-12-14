@@ -1850,7 +1850,7 @@ fn dnd(args: &[String]) -> Result<()> {
                 .into(),
         );
     }
-    let timer = dnd_timer_args(&args[1..])?;
+    let timer = dnd_timer_args(args.get(1..).unwrap_or_default())?;
 
     // Prefer the running native provider. Its CLI is a socket client, so a
     // missing daemon fails quickly and Dunst remains the fallback. The words
@@ -2466,7 +2466,7 @@ fn audio(args: &[String]) -> Result<()> {
                 Err(error) => println!("state=unavailable\nreason={error}"),
             }
         }
-        "mic-test" => microphone_test(&args[1..])?,
+        "mic-test" => microphone_test(args.get(1..).unwrap_or_default())?,
         "outputs" | "sources" if json => audio_json_nodes_command(action)?,
         "outputs" | "sources" => {
             let kind = action;
@@ -5538,7 +5538,7 @@ fn display(args: &[String]) -> Result<()> {
             display_save_profile(&profile, name)?;
         }
         "startup" => {
-            display_startup(&args[1..])?;
+            display_startup(args.get(1..).unwrap_or_default())?;
         }
         "delete" => {
             let name = args.get(1).ok_or("display delete needs a profile name")?;
@@ -5661,8 +5661,8 @@ fn display(args: &[String]) -> Result<()> {
             };
             display_rotate(name, rotation)?;
         }
-        "watch" => display_watch(&args[1..])?,
-        "automatic" => display_auto_command(&args[1..])?,
+        "watch" => display_watch(args.get(1..).unwrap_or_default())?,
+        "automatic" => display_auto_command(args.get(1..).unwrap_or_default())?,
         "doctor" => display_doctor(args.iter().any(|arg| arg == "--json"))?,
         "auto" => {
             // Lay the connected screens out side by side in xrandr's own
@@ -8622,7 +8622,7 @@ fn actions(args: &[String]) -> Result<()> {
             if args.get(2).map(String::as_str) != Some("--") {
                 return Err("action save needs -- before the command".into());
             }
-            let command = args[3..].to_vec();
+            let command = args.get(3..).unwrap_or_default().to_vec();
             if command.is_empty() {
                 return Err("action save needs a command after --".into());
             }
@@ -9964,17 +9964,17 @@ fn run() -> Result<()> {
         return offline(cmd);
     }
     if cmd == "config" {
-        return config_command(&args[1..]);
+        return config_command(args.get(1..).unwrap_or_default());
     }
     if cmd == "do" {
-        let code = do_command(&args[1..]);
+        let code = do_command(args.get(1..).unwrap_or_default());
         std::process::exit(code);
     }
     if cmd == "subscribe" {
-        return subscribe::run(&args[1..]);
+        return subscribe::run(args.get(1..).unwrap_or_default());
     }
     if cmd == "window" {
-        return ctl_modes::window_command(&args[1..]);
+        return ctl_modes::window_command(args.get(1..).unwrap_or_default());
     }
     if let Some(code) = power_user_command(&args) {
         std::process::exit(code);
@@ -9998,7 +9998,7 @@ fn run() -> Result<()> {
             return wallpaper_status_json();
         }
         if sub == "output" {
-            return wallpaper_output(&args[2..]);
+            return wallpaper_output(args.get(2..).unwrap_or_default());
         }
     }
     // Repair the configuration before touching X: a truncated file must be
@@ -10019,35 +10019,40 @@ fn run() -> Result<()> {
     }
 
     if cmd == "bar" {
-        return bar_command(&c, root, &atom, &args[1..]);
+        return bar_command(&c, root, &atom, args.get(1..).unwrap_or_default());
     }
 
     if cmd == "scratchpad" {
-        return scratchpad_command(&c, root, &atom, &args[1..]);
+        return scratchpad_command(&c, root, &atom, args.get(1..).unwrap_or_default());
     }
 
     if cmd == "urgent" {
-        return urgent_command(&c, root, &atom, &args[1..]);
+        return urgent_command(&c, root, &atom, args.get(1..).unwrap_or_default());
     }
 
     if cmd == "swallow" {
-        return swallow_command(&c, root, &atom, &args[1..]);
+        return swallow_command(&c, root, &atom, args.get(1..).unwrap_or_default());
     }
 
     if cmd == "studio" {
-        return studio::command(&c, root, &args[1..], &mut StudioEffects);
+        return studio::command(
+            &c,
+            root,
+            args.get(1..).unwrap_or_default(),
+            &mut StudioEffects,
+        );
     }
 
     if cmd == "present" {
-        return present::command(&c, root, &args[1..], &mut PresentDnd);
+        return present::command(&c, root, args.get(1..).unwrap_or_default(), &mut PresentDnd);
     }
 
     if cmd == "restart-wm" {
-        return restart_wm(&c, root, &args[1..]);
+        return restart_wm(&c, root, args.get(1..).unwrap_or_default());
     }
 
     if cmd == "debug" {
-        return debug_command(&c, root, &args[1..]);
+        return debug_command(&c, root, args.get(1..).unwrap_or_default());
     }
 
     if cmd == "session-dump" {
@@ -10162,12 +10167,12 @@ fn run() -> Result<()> {
         return explain(&c, root, &atom, args.iter().any(|arg| arg == "--launcher"));
     }
     if cmd == "recipe" {
-        return recipe(&c, root, &atom, &args[1..]);
+        return recipe(&c, root, &atom, args.get(1..).unwrap_or_default());
     }
     if cmd == "autostart" {
         return match args.get(1).map(String::as_str) {
             None => autostart(&c, root, &atom),
-            Some(sub) => autostart_command(sub, &args[2..]),
+            Some(sub) => autostart_command(sub, args.get(2..).unwrap_or_default()),
         };
     }
 
@@ -10214,9 +10219,9 @@ fn run() -> Result<()> {
         }
         "wallpaper" => {
             if args.get(1).map(String::as_str) == Some("apply") {
-                return wallpaper_apply(&args[2..]).map_err(|e| e.to_string().into());
+                return wallpaper_apply(args.get(2..).unwrap_or_default()).map_err(|e| e.to_string().into());
             }
-            wallpaper_update(&args[1..])?;
+            wallpaper_update(args.get(1..).unwrap_or_default())?;
             (4, 0)
         }
         _ => return Err(USAGE.into()),

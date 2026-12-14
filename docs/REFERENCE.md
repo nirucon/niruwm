@@ -63,7 +63,7 @@ niructl layout scroll width 1/3|1/2|2/3|full|next|prev
 niructl window focus|close 0x2a00007
 niructl mode list [--json] | set NAME [--minutes N] | default | status [--json]
 niructl mode baseline show [--json] | save | reset
-niructl dnd on|off|toggle|status|meeting|hold [--minutes N | --until HH:MM]
+niructl dnd [on|off|toggle|status|meeting|hold] [--minutes N | --until HH:MM]   (no word: status)
 niructl brightness list [--json] | set N [--display NAME|all] | up|down [--display NAME]
 ```
 
