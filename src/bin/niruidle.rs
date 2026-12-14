@@ -6,6 +6,16 @@
 //!   2. the screen locker (nirulock, NIRULOCK, or slock)
 //!   3. display off
 //!
+//! Each step has an AC and a battery time (`[idle] *_battery`, NIRUWM
+//! 0.48): by default the screensaver after 15 minutes, the lock 5 minutes
+//! later and the display off 5 minutes after the lock on AC, and 2 and 2
+//! minutes on battery. The power source is looked at on every step and on
+//! power_supply uevents, so plugging in or out changes the times at once,
+//! also while the screensaver or the lock is up: a step whose new time has
+//! already passed comes at once. The display goes off that long after the
+//! lock started or after the last input at the lock screen, whichever is
+//! later, so a lock started by hand (Super+L) gets the same delay.
+//!
 //! Idle time is the time since the last real input: keys, buttons, pointer
 //! motion and touch from any device, read as raw XInput 2 events on the root
 //! window. A program cannot reset it: `XResetScreenSaver` and
@@ -78,6 +88,8 @@ struct Wake {
     /// (read end, write end)
     pipe: Option<(std::os::fd::RawFd, std::os::fd::RawFd)>,
     inotify: Option<std::os::fd::RawFd>,
+    /// Power supply uevents (see [`power_events`]).
+    power: Option<nirux_ipc::uevent::UeventSocket>,
     /// Folders whose files matter; a missing one is watched through its
     /// nearest existing parent until it appears.
     folders: Vec<std::path::PathBuf>,
@@ -95,6 +107,7 @@ impl Wake {
         let wake = Self {
             pipe,
             inotify: (inotify >= 0).then_some(inotify),
+            power: None,
             folders,
         };
         wake.watch();
@@ -135,13 +148,16 @@ impl Wake {
             events: libc::POLLIN,
             revents: 0,
         };
+        use std::os::fd::AsRawFd as _;
+        let power = self.power.as_ref().map(|p| p.as_raw_fd());
         let mut fds = [
             fd_of(self.pipe.map(|(r, _)| r)),
             fd_of(self.inotify),
             fd_of(Some(x)),
+            fd_of(power),
         ];
         let ms = i32::try_from(limit.as_millis()).unwrap_or(i32::MAX);
-        // SAFETY: two valid pollfd entries (a negative fd is ignored).
+        // SAFETY: valid pollfd entries (a negative fd is ignored).
         let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
         if n <= 0 {
             return;
@@ -159,6 +175,11 @@ impl Wake {
         if fds[1].revents != 0 {
             // A folder that appeared gets its own watch.
             self.watch();
+        }
+        if let (true, Some(fd)) = (fds[3].revents != 0, power) {
+            // Only that something changed matters; the loop reads sysfs.
+            // SAFETY: nonblocking socket, local buffer.
+            while unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) } > 0 {}
         }
     }
 }
@@ -185,18 +206,122 @@ fn nap(wake: &Wake, conn: &RustConnection, inhibit: Atom, limit: Duration) {
 /// programs send one every thirty seconds.
 const ACTIVITY_LOG_EVERY: Duration = Duration::from_secs(600);
 
-#[derive(Debug, Clone, Copy)]
-struct Settings {
+/// The three steps' times for one power source, in minutes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Timing {
     /// Minutes of idle before the screensaver.
     screen: u64,
     /// Minutes after the screensaver before locking.
     lock_after: u64,
-    /// Minutes after locking before the display is turned off.
+    /// Minutes after locking (or the last input at the lock) before the
+    /// display is turned off; 0 keeps it on.
     dpms_after: u64,
+}
+
+impl Timing {
+    fn from_minutes(m: [u32; 3]) -> Self {
+        Self {
+            screen: u64::from(m[0]),
+            lock_after: u64::from(m[1]),
+            dpms_after: u64::from(m[2]),
+        }
+    }
+}
+
+/// Where the power comes from. A machine without a battery is always on AC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Power {
+    Ac,
+    Battery,
+}
+
+impl Power {
+    fn word(self) -> &'static str {
+        match self {
+            Power::Ac => "on AC",
+            Power::Battery => "on battery",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Settings {
+    ac: Timing,
+    battery: Timing,
     /// Deprecated compatibility input; never used to terminate a locker.
     lock_timeout: u64,
     /// `[idle] honor_app_inhibit`: programs may pause the ladder over D-Bus.
     honor_apps: bool,
+}
+
+impl Settings {
+    fn timing(&self, power: Power) -> Timing {
+        match power {
+            Power::Ac => self.ac,
+            Power::Battery => self.battery,
+        }
+    }
+}
+
+/// `/sys/class/power_supply`; tests point `NIRUIDLE_POWER_SUPPLY` at a
+/// folder of their own.
+fn power_supply_root() -> std::path::PathBuf {
+    std::env::var_os("NIRUIDLE_POWER_SUPPLY")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "/sys/class/power_supply".into())
+}
+
+/// Battery when the computer has a system battery and no mains or USB
+/// supply is online. Batteries of devices (`scope=Device`: a wireless mouse
+/// or headset) are not the computer's; without a battery it is AC.
+fn power_in(base: &std::path::Path) -> Power {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return Power::Ac;
+    };
+    let (mut battery, mut online) = (false, false);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let read = |name: &str| {
+            std::fs::read_to_string(path.join(name))
+                .map(|v| v.trim().to_string())
+                .unwrap_or_default()
+        };
+        if read("scope").eq_ignore_ascii_case("device") {
+            continue;
+        }
+        match read("type").as_str() {
+            "Mains" | "USB" => online |= read("online") == "1",
+            "Battery" => battery = true,
+            _ => {}
+        }
+    }
+    if battery && !online {
+        Power::Battery
+    } else {
+        Power::Ac
+    }
+}
+
+/// Seconds in one configured minute: 60, or `NIRUIDLE_TEST_MINUTE` (1 to
+/// 60) so the Xvfb tests can run the whole ladder in seconds.
+fn minute() -> u64 {
+    static MINUTE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MINUTE.get_or_init(|| {
+        std::env::var("NIRUIDLE_TEST_MINUTE")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|n| (1..=60).contains(n))
+            .unwrap_or(60)
+    })
+}
+
+/// Power supply uevents, only when the kernel drops the other subsystems
+/// before they reach us (udev's filtered broadcast): an unfiltered socket
+/// would wake the ladder for every device event, and the five-second look
+/// during the ladder (one minute before it) picks a change up anyway.
+fn power_events() -> Option<nirux_ipc::uevent::UeventSocket> {
+    let socket = nirux_ipc::uevent::UeventSocket::open(&["power_supply"])?;
+    (socket.source() == nirux_ipc::uevent::Source::UdevFiltered).then_some(socket)
 }
 
 /// How often the proximity lock asks the phone. Each check pages it once.
@@ -265,10 +390,10 @@ fn read_u64(value: &toml::Value, key: &str) -> Option<u64> {
 }
 
 fn load_settings() -> Settings {
+    let defaults = crate::config::IdleConfig::default();
     let mut s = Settings {
-        screen: 15,
-        lock_after: 15,
-        dpms_after: 15,
+        ac: Timing::from_minutes(defaults.ac_minutes()),
+        battery: Timing::from_minutes(defaults.battery_minutes()),
         lock_timeout: 0,
         honor_apps: true,
     };
@@ -278,9 +403,8 @@ fn load_settings() -> Settings {
     // silently overriding the documented `[idle]` section.
     let shared = shared_idle_settings();
     if let Some(idle) = &shared {
-        s.screen = u64::from(idle.screensaver_timeout);
-        s.lock_after = u64::from(idle.lock_after_screensaver);
-        s.dpms_after = u64::from(idle.dpms_off_after_lock);
+        s.ac = Timing::from_minutes(idle.ac_minutes());
+        s.battery = Timing::from_minutes(idle.battery_minutes());
         s.honor_apps = idle.honor_app_inhibit;
     }
     let Ok(text) = std::fs::read_to_string(config_path()) else {
@@ -294,16 +418,23 @@ fn load_settings() -> Settings {
         return s;
     };
     // The shared file wins: only fill a value the shared file did not set.
+    // The old file has no battery times: the battery keeps its defaults,
+    // never longer than these.
     if shared.is_none() {
         if let Some(n) = read_u64(&v, "idle_minutes") {
-            s.screen = n;
+            s.ac.screen = n;
         }
         if let Some(n) = read_u64(&v, "lock_after_minutes") {
-            s.lock_after = n;
+            s.ac.lock_after = n;
         }
         if let Some(n) = read_u64(&v, "dpms_off_minutes") {
-            s.dpms_after = n;
+            s.ac.dpms_after = n;
         }
+        s.battery = Timing {
+            screen: s.battery.screen.min(s.ac.screen.max(1)),
+            lock_after: s.battery.lock_after.min(s.ac.lock_after),
+            dpms_after: s.battery.dpms_after.min(s.ac.dpms_after),
+        };
     }
     if let Some(n) = read_u64(&v, "lock_timeout_minutes") {
         s.lock_timeout = n;
@@ -366,9 +497,15 @@ fn lockers() -> Vec<String> {
     ]
 }
 
+/// The environment variable that tells NIRUSCREENSAVER and NIRULOCK when
+/// the last real input was (Unix seconds), for their "AFK 17 MIN": the X
+/// server's own idle time can be reset by programs and by `niructl lock`.
+const LAST_INPUT_ENV: &str = "NIRU_LAST_INPUT";
+
 /// Retain ownership so completed children are reaped and PID reuse is harmless.
-fn spawn(program: &str) -> Option<Child> {
+fn spawn(program: &str, last_input: u64) -> Option<Child> {
     Command::new(program)
+        .env(LAST_INPUT_ENV, last_input.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
@@ -379,9 +516,10 @@ fn spawn(program: &str) -> Option<Child> {
 /// The idle lock: NIRULOCK must not start its pause music for it. The reason
 /// is passed in the environment, which an older NIRULOCK and slock ignore,
 /// instead of `--reason`, which an older NIRULOCK would refuse.
-fn spawn_locker(program: &str) -> Option<Child> {
+fn spawn_locker(program: &str, last_input: u64) -> Option<Child> {
     Command::new(program)
         .env("NIRULOCK_REASON", "idle")
+        .env(LAST_INPUT_ENV, last_input.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
@@ -675,9 +813,43 @@ fn idle_seconds(conn: &x11rb::rust_connection::RustConnection, root: Window) -> 
     Some(u64::from(info.ms_since_user_input) / 1000)
 }
 
+/// Seconds of idle at which the screensaver step is due.
+fn screen_seconds(t: &Timing) -> u64 {
+    t.screen.saturating_mul(minute())
+}
+
 /// Seconds of idle at which the lock step is due.
-fn lock_seconds(s: &Settings) -> u64 {
-    s.screen.saturating_add(s.lock_after).saturating_mul(60)
+fn lock_seconds(t: &Timing) -> u64 {
+    t.screen
+        .saturating_add(t.lock_after)
+        .saturating_mul(minute())
+}
+
+/// Seconds the display stays on at the lock: counted from the later of
+/// the lock's start and the last input (`locked_for` and `idle` seconds
+/// ago), so a lock by hand gets the same delay as the idle lock, and
+/// someone typing at the prompt is not left in the dark. `None` while not
+/// locked or with `dpms_off_after_lock = 0`; `Some(0)` when it is due.
+fn display_off_in(t: &Timing, idle: u64, locked_for: Option<u64>) -> Option<u64> {
+    let locked_for = locked_for?;
+    if t.dpms_after == 0 {
+        return None;
+    }
+    let after = t.dpms_after.saturating_mul(minute());
+    Some(after.saturating_sub(locked_for.min(idle)))
+}
+
+/// Whether the display should go off now (see [`display_off_in`]).
+fn wants_display_off(t: &Timing, idle: u64, locked_for: Option<u64>) -> bool {
+    display_off_in(t, idle, locked_for) == Some(0)
+}
+
+/// Whether an inhibition that starts lights a display that went dark:
+/// `niructl idle off` and the session's holders (studio, presenting) do; a
+/// program's request does not while locked (a video starting in a
+/// background tab must not light up a locked screen).
+fn inhibition_wakes_display(by_file: bool, by_session: bool, locked: bool) -> bool {
+    by_file || by_session || !locked
 }
 
 /// Whether the screensaver step should be up at `idle` seconds.
@@ -686,17 +858,42 @@ fn lock_seconds(s: &Settings) -> u64 {
 /// `lock_after_screensaver = 0` the lock comes at the same moment, so there is
 /// no screensaver period at all: the lock screen is what covers the display.
 /// Without a locker the screensaver stays, so the screen is still covered.
-fn wants_saver(s: &Settings, idle: u64, locked: bool, has_locker: bool) -> bool {
-    !locked
-        && s.screen > 0
-        && idle >= s.screen.saturating_mul(60)
-        && (!has_locker || idle < lock_seconds(s))
+fn wants_saver(s: &Timing, idle: u64, locked: bool, has_locker: bool) -> bool {
+    !locked && s.screen > 0 && idle >= screen_seconds(s) && (!has_locker || idle < lock_seconds(s))
 }
 
 /// Whether the lock step is due. `lock_after_screensaver = 0` locks at
 /// `screensaver_timeout`, as documented; it never means "do not lock".
-fn wants_lock(s: &Settings, idle: u64, locked: bool, has_locker: bool) -> bool {
+fn wants_lock(s: &Timing, idle: u64, locked: bool, has_locker: bool) -> bool {
     !locked && has_locker && s.screen > 0 && idle >= lock_seconds(s)
+}
+
+/// "screen after 15 min, lock 5 min later, display off 5 min after that
+/// (on AC; on battery 15/2/2)".
+fn describe(s: &Settings, power: Power) -> String {
+    let t = s.timing(power);
+    let other = match power {
+        Power::Ac => ("on battery", s.battery),
+        Power::Battery => ("on AC", s.ac),
+    };
+    format!(
+        "screen after {} min, lock {} min later, display off {} min after that ({}; {} {}/{}/{})",
+        t.screen,
+        t.lock_after,
+        t.dpms_after,
+        power.word(),
+        other.0,
+        other.1.screen,
+        other.1.lock_after,
+        other.1.dpms_after
+    )
+}
+
+/// The last real input in Unix seconds, for the screensaver's and the
+/// lock's AFK time.
+fn last_input(clock: Option<&InputClock>, conn: &RustConnection, root: Window) -> u64 {
+    let idle = ladder_idle(clock.and_then(InputClock::idle), idle_seconds(conn, root));
+    now_secs().saturating_sub(idle)
 }
 
 fn main() {
@@ -707,11 +904,20 @@ fn main() {
     }
     if arg == "--config" {
         let settings = load_settings();
+        let power = power_in(&power_supply_root());
+        let (ac, battery) = (settings.ac, settings.battery);
         println!(
-            "screensaver after {} min\nlock {} min later\ndisplay off {} min after locking\nprograms may pause the ladder: {}\nlegacy lock_timeout_minutes: {} (ignored; never terminate a locker)",
-            settings.screen,
-            settings.lock_after,
-            settings.dpms_after,
+            "screensaver after {} min\nlock {} min later\ndisplay off {} min after locking\n\
+             on battery: screensaver after {} min, lock {} min later, display off {} min after locking\n\
+             now: {}\nprograms may pause the ladder: {}\n\
+             legacy lock_timeout_minutes: {} (ignored; never terminate a locker)",
+            ac.screen,
+            ac.lock_after,
+            ac.dpms_after,
+            battery.screen,
+            battery.lock_after,
+            battery.dpms_after,
+            power.word(),
             if settings.honor_apps { "yes" } else { "no" },
             settings.lock_timeout
         );
@@ -747,12 +953,8 @@ pub fn daemon() -> i32 {
     let locker = first_available(&lockers());
     let saver = first_available(&["niruscreensaver".to_string()]);
 
-    let mut screen_at = settings.screen.saturating_mul(60);
-    let mut dpms_at = settings
-        .screen
-        .saturating_add(settings.lock_after)
-        .saturating_add(settings.dpms_after)
-        .saturating_mul(60);
+    let power_root = power_supply_root();
+    let mut power = power_in(&power_root);
     let mut config_stamp = shared_config_stamp();
     // The NIRUX registry (lock readiness, idle inhibition), interned once.
     let atoms = match nirux_ipc::Atoms::new(&conn) {
@@ -764,10 +966,8 @@ pub fn daemon() -> i32 {
     };
 
     eprintln!(
-        "niruidle: screen after {} min, lock {} min later, display off {} min after that{}{}",
-        settings.screen,
-        settings.lock_after,
-        settings.dpms_after,
+        "niruidle: {}{}{}",
+        describe(&settings, power),
         if saver.is_none() {
             " (no niruscreensaver: blanking)"
         } else {
@@ -784,6 +984,11 @@ pub fn daemon() -> i32 {
     let mut locker_child = None;
     let mut blanked = false;
     let mut display_off = false;
+    // The idle time when niruidle turned the display off: less idle since
+    // then means input.
+    let mut dark_at_idle = 0u64;
+    // When the session was first seen locked (our locker or another one).
+    let mut locked_since: Option<Instant> = None;
     let mut retry_lock_at = Instant::now();
     let inhibit = inhibit_path();
     let mut inhibited = false;
@@ -817,7 +1022,8 @@ pub fn daemon() -> i32 {
     // The shared config (timings) and the `niructl idle` state file.
     let mut folders = vec![crate::config::directory()];
     folders.extend(inhibit.parent().map(std::path::Path::to_path_buf));
-    let wake = Wake::new(folders);
+    let mut wake = Wake::new(folders);
+    wake.power = power_events();
     let start_bus = || {
         let handle = idle_bus::start();
         idle_bus::lock(&handle).wake = wake.write_end();
@@ -856,19 +1062,15 @@ pub fn daemon() -> i32 {
         let stamp = shared_config_stamp();
         if stamp != config_stamp {
             settings = load_settings();
-            screen_at = settings.screen.saturating_mul(60);
-            dpms_at = settings
-                .screen
-                .saturating_add(settings.lock_after)
-                .saturating_add(settings.dpms_after)
-                .saturating_mul(60);
             config_stamp = stamp;
             eprintln!(
-                "niruidle: timing reloaded: screen after {} min, lock {} min later, display off {} min after that{}",
-                settings.screen,
-                settings.lock_after,
-                settings.dpms_after,
-                if settings.honor_apps { "" } else { "; requests from programs are ignored" }
+                "niruidle: timing reloaded: {}{}",
+                describe(&settings, power),
+                if settings.honor_apps {
+                    ""
+                } else {
+                    "; requests from programs are ignored"
+                }
             );
             if settings.honor_apps && bus.is_none() {
                 bus = Some(start_bus());
@@ -892,6 +1094,18 @@ pub fn daemon() -> i32 {
                 }
             }
         }
+        // The power source, every look: a few small sysfs reads. Plugging
+        // in or out takes effect at once, also mid-ladder: the steps below
+        // compare the idle time with the new source's times, so a step
+        // whose new time has passed comes now, and one that moved later
+        // simply waits (nothing already shown is taken back).
+        let now_power = power_in(&power_root);
+        if now_power != power {
+            power = now_power;
+            eprintln!("niruidle: power: {}", describe(&settings, power));
+        }
+        let timing = settings.timing(power);
+        let screen_at = screen_seconds(&timing);
         // Requests from programs, as one snapshot per tick: the bus thread
         // answers calls at once, the ladder looks at the table here.
         let mut apps: Option<(usize, String)> = None;
@@ -947,7 +1161,8 @@ pub fn daemon() -> i32 {
                     if let Some(l) = &locker {
                         stop_saver(&mut saver_child);
                         eprintln!("niruidle: phone out of reach for {prox_after}s: lock");
-                        locker_child = spawn_locker(l);
+                        let since = last_input(clock.as_ref(), &conn, root);
+                        locker_child = spawn_locker(l, since);
                         retry_lock_at = Instant::now() + POLL;
                     }
                 }
@@ -1003,7 +1218,7 @@ pub fn daemon() -> i32 {
                 // not light up a locked screen.
                 let locked_now =
                     locker_child.is_some() || lock_ready_window(&conn, root, &atoms).is_some();
-                if display_off && (by_file || by_session || !locked_now) {
+                if display_off && inhibition_wakes_display(by_file, by_session, locked_now) {
                     set_display(&conn, true);
                     display_off = false;
                 }
@@ -1063,61 +1278,79 @@ pub fn daemon() -> i32 {
             stop_saver(&mut saver_child);
         }
         let locked = locker_child.is_some() || external_locked;
+        // How long the session has been locked, whoever locked it.
+        if !locked {
+            locked_since = None;
+        } else if locked_since.is_none() {
+            locked_since = Some(Instant::now());
+        }
+        let locked_for = locked_since.map(|t| t.elapsed().as_secs());
 
         // Any activity below the first step resets the whole ladder.
         if idle < screen_at.max(1) {
             stop_saver(&mut saver_child);
+        }
+        // Input since the display went dark (the X server lights it again
+        // by itself): count it as on, so the next display-off is timed
+        // from this input. Locked, the display goes dark again once the
+        // lock screen is left alone for `dpms_off_after_lock`.
+        if display_off && idle < dark_at_idle {
+            set_display(&conn, true);
+            display_off = false;
             blanked = false;
-            if display_off {
-                set_display(&conn, true);
-                display_off = false;
-            }
         }
 
         // 1. Screensaver.
-        if saver_child.is_none()
-            && !blanked
-            && wants_saver(&settings, idle, locked, locker.is_some())
+        let since = now_secs().saturating_sub(idle);
+        if saver_child.is_none() && !blanked && wants_saver(&timing, idle, locked, locker.is_some())
         {
             match &saver {
                 Some(s) => {
                     eprintln!("niruidle: idle {idle}s: screensaver");
-                    saver_child = spawn(s);
+                    saver_child = spawn(s, since);
                 }
                 None => {
                     eprintln!("niruidle: idle {idle}s: blank");
                     set_display(&conn, false);
                     blanked = true;
                     display_off = true;
+                    dark_at_idle = idle;
                 }
             }
         }
 
         // Track a nonblocking child, never a timeout wrapper. Input activity
         // cannot mark a still-running locker as unlocked or spawn another one.
-        if wants_lock(&settings, idle, locked, locker.is_some()) && Instant::now() >= retry_lock_at
-        {
+        if wants_lock(&timing, idle, locked, locker.is_some()) && Instant::now() >= retry_lock_at {
             stop_saver(&mut saver_child);
             if let Some(l) = &locker {
                 eprintln!("niruidle: idle {idle}s: lock");
-                locker_child = spawn_locker(l);
+                locker_child = spawn_locker(l, since);
                 retry_lock_at = Instant::now() + POLL;
             }
         }
 
         // 3. Display off, only while locked: an unlocked machine going dark
         //    would be a surprise.
-        if !display_off && settings.dpms_after > 0 && locked && idle >= dpms_at {
-            eprintln!("niruidle: idle {idle}s: display off");
+        if !display_off && wants_display_off(&timing, idle, locked_for) {
+            eprintln!(
+                "niruidle: idle {idle}s, locked {}s: display off",
+                locked_for.unwrap_or(0)
+            );
             set_display(&conn, false);
             display_off = true;
+            dark_at_idle = idle;
         }
 
         let saver_due =
             (saver_child.is_none() && !blanked && !locked && screen_at > 0).then_some(screen_at);
         let lock_due =
-            (!locked && locker.is_some() && settings.screen > 0).then(|| lock_seconds(&settings));
-        let off_due = (locked && !display_off && settings.dpms_after > 0).then_some(dpms_at);
+            (!locked && locker.is_some() && timing.screen > 0).then(|| lock_seconds(&timing));
+        let off_due = if display_off {
+            None
+        } else {
+            display_off_in(&timing, idle, locked_for).map(|left| idle.saturating_add(left))
+        };
         // Once the ladder has started, or while something else is going on,
         // look every POLL as before; until then sleep until the first step
         // is due (input only makes it later).
@@ -1194,14 +1427,165 @@ mod tests {
         assert!(!just_reset(400, None));
     }
 
-    fn timing(screen: u64, lock_after: u64) -> Settings {
-        Settings {
+    fn timing(screen: u64, lock_after: u64) -> Timing {
+        Timing {
             screen,
             lock_after,
             dpms_after: 15,
+        }
+    }
+
+    /// The shipped defaults, as `load_settings` builds them without a file.
+    fn defaults() -> Settings {
+        let d = crate::config::IdleConfig::default();
+        Settings {
+            ac: Timing::from_minutes(d.ac_minutes()),
+            battery: Timing::from_minutes(d.battery_minutes()),
             lock_timeout: 0,
             honor_apps: true,
         }
+    }
+
+    /// What the ladder shows at `idle` seconds: the saver, the lock (or
+    /// still locked) and whether the display is dark, given how long it
+    /// has been locked.
+    fn ladder(t: &Timing, idle: u64, locked_for: Option<u64>) -> (bool, bool, bool) {
+        let locked = locked_for.is_some();
+        (
+            wants_saver(t, idle, locked, true),
+            locked || wants_lock(t, idle, locked, true),
+            wants_display_off(t, idle, locked_for),
+        )
+    }
+
+    #[test]
+    fn the_defaults_are_15_5_5_on_ac_and_15_2_2_on_battery() {
+        let s = defaults();
+        assert_eq!(
+            s.timing(Power::Ac),
+            Timing {
+                screen: 15,
+                lock_after: 5,
+                dpms_after: 5
+            }
+        );
+        assert_eq!(
+            s.timing(Power::Battery),
+            Timing {
+                screen: 15,
+                lock_after: 2,
+                dpms_after: 2
+            }
+        );
+    }
+
+    #[test]
+    fn on_ac_the_chain_is_saver_at_15_lock_at_20_dark_5_min_later() {
+        let ac = defaults().timing(Power::Ac);
+        assert_eq!(ladder(&ac, 899, None), (false, false, false));
+        assert_eq!(ladder(&ac, 900, None), (true, false, false));
+        assert_eq!(ladder(&ac, 1199, None), (true, false, false));
+        assert_eq!(ladder(&ac, 1200, None), (false, true, false));
+        // Locked at 1200 s of idle: dark 300 s later.
+        assert_eq!(ladder(&ac, 1499, Some(299)), (false, true, false));
+        assert_eq!(ladder(&ac, 1500, Some(300)), (false, true, true));
+        assert_eq!(display_off_in(&ac, 1300, Some(100)), Some(200));
+    }
+
+    #[test]
+    fn on_battery_the_lock_and_the_dark_come_after_2_min_each() {
+        let bat = defaults().timing(Power::Battery);
+        assert_eq!(ladder(&bat, 900, None), (true, false, false));
+        assert_eq!(ladder(&bat, 1019, None), (true, false, false));
+        assert_eq!(ladder(&bat, 1020, None), (false, true, false));
+        assert_eq!(ladder(&bat, 1139, Some(119)), (false, true, false));
+        assert_eq!(ladder(&bat, 1140, Some(120)), (false, true, true));
+    }
+
+    #[test]
+    fn switching_power_mid_chain_advances_a_step_already_due() {
+        let s = defaults();
+        let (ac, bat) = (s.timing(Power::Ac), s.timing(Power::Battery));
+        // The screensaver has been up 4 min on AC: no lock yet...
+        assert_eq!(ladder(&ac, 1140, None), (true, false, false));
+        // ...unplugged: the battery's 2 min have passed, so the lock is due now.
+        assert_eq!(ladder(&bat, 1140, None), (false, true, false));
+        // Unplugged 1 min into the screensaver: the lock 1 min later.
+        assert!(!wants_lock(&bat, 960, false, true));
+        assert!(wants_lock(&bat, 1020, false, true));
+        // Locked 3 min on AC, display still on; unplugged: dark at once.
+        assert!(!wants_display_off(&ac, 1380, Some(180)));
+        assert!(wants_display_off(&bat, 1380, Some(180)));
+        // Plugged in again while the battery's lock is up: the lock stays
+        // (a lock is never taken back) and the dark waits for AC's 5 min.
+        assert_eq!(ladder(&ac, 1100, Some(80)), (false, true, false));
+        assert_eq!(display_off_in(&ac, 1100, Some(80)), Some(220));
+        // Plugged in while the screensaver shows: it stays until AC's lock.
+        assert_eq!(ladder(&ac, 1000, None), (true, false, false));
+    }
+
+    #[test]
+    fn a_lock_by_hand_gets_the_same_delay_before_the_dark() {
+        let s = defaults();
+        let (ac, bat) = (s.timing(Power::Ac), s.timing(Power::Battery));
+        // Super+L: idle and locked time start together.
+        assert!(!wants_display_off(&ac, 299, Some(299)));
+        assert!(wants_display_off(&ac, 300, Some(300)));
+        assert!(!wants_display_off(&bat, 119, Some(119)));
+        assert!(wants_display_off(&bat, 120, Some(120)));
+        // Input at the lock screen (someone starts typing) restarts the wait.
+        assert!(!wants_display_off(&bat, 30, Some(600)));
+        assert_eq!(display_off_in(&bat, 30, Some(600)), Some(90));
+        // Not locked: never dark.
+        assert!(!wants_display_off(&bat, 100_000, None));
+        // dpms_off_after_lock = 0 keeps it on.
+        let on = Timing {
+            dpms_after: 0,
+            ..ac
+        };
+        assert_eq!(display_off_in(&on, 100_000, Some(100_000)), None);
+    }
+
+    #[test]
+    fn inhibitions_keep_their_rules_about_a_dark_lock() {
+        // A program's request (video, call) does not light a locked display;
+        // studio, presenting and `niructl idle off` do; unlocked, any does.
+        assert!(!inhibition_wakes_display(false, false, true));
+        assert!(inhibition_wakes_display(false, true, true));
+        assert!(inhibition_wakes_display(true, false, true));
+        assert!(inhibition_wakes_display(false, false, false));
+    }
+
+    #[test]
+    fn the_power_source_comes_from_sysfs() {
+        let dir = std::env::temp_dir().join(format!("niruidle-power-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let supply = |name: &str, files: &[(&str, &str)]| {
+            let d = dir.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            for (f, v) in files {
+                std::fs::write(d.join(f), format!("{v}\n")).unwrap();
+            }
+        };
+        // No folder, or nothing in it: a desktop, AC.
+        assert_eq!(power_in(&dir), Power::Ac);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(power_in(&dir), Power::Ac);
+        // A wireless mouse's battery is not the computer's.
+        supply(
+            "hidpp_battery_0",
+            &[("type", "Battery"), ("scope", "Device")],
+        );
+        assert_eq!(power_in(&dir), Power::Ac);
+        supply("BAT0", &[("type", "Battery")]);
+        supply("AC", &[("type", "Mains"), ("online", "1")]);
+        assert_eq!(power_in(&dir), Power::Ac);
+        supply("AC", &[("type", "Mains"), ("online", "0")]);
+        assert_eq!(power_in(&dir), Power::Battery);
+        // USB-C power counts as AC.
+        supply("ucsi-source-psy-1", &[("type", "USB"), ("online", "1")]);
+        assert_eq!(power_in(&dir), Power::Ac);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1246,15 +1630,15 @@ mod tests {
         std::fs::write(
             &locker,
             format!(
-                "#!/bin/sh\nprintf '%s' \"$NIRULOCK_REASON\" > '{}'\n",
+                "#!/bin/sh\nprintf '%s %s' \"$NIRULOCK_REASON\" \"$NIRU_LAST_INPUT\" > '{}'\n",
                 out.display()
             ),
         )
         .unwrap();
         std::fs::set_permissions(&locker, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut child = spawn_locker(locker.to_str().unwrap()).unwrap();
+        let mut child = spawn_locker(locker.to_str().unwrap(), 1_765_000_000).unwrap();
         assert!(child.wait().unwrap().success());
-        assert_eq!(std::fs::read_to_string(&out).unwrap(), "idle");
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "idle 1765000000");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

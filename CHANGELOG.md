@@ -2,6 +2,50 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.48.0 (2026-12-14)
+
+Bundles NIRUBAR 0.44.0.
+
+### Changed
+
+- **A shorter idle chain, and a shorter one on battery.** The defaults are
+  now: screensaver after 15 minutes, lock 5 minutes later, display off 5
+  minutes after the lock (was 15/15/15). On battery the lock and the
+  display-off come after 2 minutes each. New `[idle]` keys
+  `screensaver_timeout_battery`, `lock_after_screensaver_battery` and
+  `dpms_off_after_lock_battery` (defaults 15, 2, 2); a computer without a
+  battery always uses the AC values, and a battery key that is not set is
+  the shorter of its default and the AC value, so a shorter or zero AC
+  choice is never made longer on battery. NIRUX 0.15.28 moves values that
+  are still the old default 15 to 5 once (with a config history entry).
+- **Plugging in or out takes effect at once**, also while the screensaver or
+  the lock shows: NIRUIDLE looks at the power source on every step (and on
+  power_supply uevents when udev filters them), so a step whose new time
+  has passed comes at once; nothing already shown is taken back.
+- **Display-off is timed from the lock**, or from the last input at the lock
+  screen, whichever is later. A lock by hand (Super+L, `niructl lock`) now
+  gets the same 5 (battery 2) minutes; before, display-off waited for the
+  whole idle chain counted from the last input. Input at a dark lock screen
+  lights it and the wait starts again.
+
+### Added
+
+- NIRUIDLE tells the screensaver and the idle lock when the last real input
+  was (`NIRU_LAST_INPUT`, Unix seconds) for their AFK time.
+- `niructl timing show` prints the battery values and the current power
+  source; `niructl timing set` takes the `_battery` keys.
+- `niruidle --config` prints both sets and the current source.
+- tests/idle-battery.sh (private Xvfb, fake power supply, a six-second
+  minute through `NIRUIDLE_TEST_MINUTE`): AC chain, unplugging mid-chain,
+  a lock by hand, unplugging while locked, a session inhibition (studio
+  mode, presenting) holding the ladder and lighting a dark lock.
+
+### Unchanged
+
+- Programs' requests (`honor_app_inhibit`: video, calls, presenting), studio
+  mode, `niructl idle on|off` and desktop modes that keep the screen awake
+  hold the whole ladder as before.
+
 ## 0.47.0 (2026-12-13)
 
 Bundles NIRUBAR 0.44.0.

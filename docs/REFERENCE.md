@@ -189,11 +189,28 @@ Screensaver and lock timing live in the shared config under `[idle]`:
 ```toml
 [idle]
 screensaver_timeout = 15      # idle minutes before the screensaver
-lock_after_screensaver = 15   # screensaver minutes before locking; 0 locks at screensaver_timeout
-dpms_off_after_lock = 15      # minutes after locking before the display sleeps
+lock_after_screensaver = 5    # screensaver minutes before locking; 0 locks at screensaver_timeout
+dpms_off_after_lock = 5       # minutes after locking before the display sleeps; 0 keeps it on
+screensaver_timeout_battery = 15      # the same three on battery
+lock_after_screensaver_battery = 2
+dpms_off_after_lock_battery = 2
 lock_on_lid_close = true      # docked: lock (no sleep) when the lid is closed
 honor_app_inhibit = true      # programs may ask the screensaver to wait
 ```
+
+On battery (a laptop with no mains or USB supply online) the `_battery`
+values apply; a machine without a battery always uses the first three. A
+`_battery` key that is not set is the shorter of its default and the AC
+value, so a shorter or zero AC value is never made longer on battery.
+Plugging in or out takes effect at once, also while the screensaver or the
+lock is up: a step whose new time has already passed comes at once, and
+nothing already shown is taken back. The display goes off
+`dpms_off_after_lock` minutes after the lock started or after the last input
+at the lock screen, whichever is later, so a lock by hand (`Super+L`) gets the
+same delay as the idle lock. Studio mode, presenting, desktop modes that keep
+the screen awake and programs' requests hold the whole ladder as before.
+NIRUIDLE passes the time of the last real input to the screensaver and the
+idle lock (`NIRU_LAST_INPUT`, Unix seconds) for their AFK time.
 
 Programs ask the screensaver to wait through the standard session bus
 service `org.freedesktop.ScreenSaver` (`Inhibit(application, reason)` returns a
@@ -221,8 +238,9 @@ time they start playing.
 
 `niruidle` owns both timers in one process, so the ladder
 active -> screensaver -> locked has a single timer on each step. `niructl timing
-show` prints the effective values and `niructl timing set KEY MINUTES` changes
-one of them in place (comments and unrelated keys are preserved); the running
+show` prints the effective values (AC, battery and the current source) and
+`niructl timing set KEY MINUTES` changes one of them in place (`KEY` may end
+in `_battery`) (comments and unrelated keys are preserved); the running
 `niruidle` reloads the file within a few seconds.
 
 `Super+Shift+Escape` is the explicit suspend shortcut. It starts NIRULOCK,

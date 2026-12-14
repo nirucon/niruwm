@@ -897,6 +897,13 @@ pub struct NightlightConfig {
 /// file stays valid. The names in the file are `screensaver_timeout` and
 /// `lock_after_screensaver`; the older `*_minutes` spellings are accepted as
 /// aliases so an existing file keeps working.
+///
+/// The three timers have a second set for a laptop on battery
+/// (`*_battery`, NIRUWM 0.48): by default the lock and the display-off
+/// come after two minutes instead of five. A machine without a battery
+/// always uses the first set. An unset battery key is the shorter of its
+/// default and the AC value, so a shorter (or zero) AC value the owner
+/// chose is never made longer on battery.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct IdleConfig {
@@ -907,9 +914,16 @@ pub struct IdleConfig {
     /// `screensaver_timeout`, in place of the screensaver.
     #[serde(alias = "lock_after_screensaver_minutes", alias = "lock_after_minutes")]
     pub lock_after_screensaver: u32,
-    /// Minutes after locking before the display is switched off.
+    /// Minutes after locking (or after the last input at the lock screen)
+    /// before the display is switched off. 0 keeps it on.
     #[serde(alias = "dpms_off_minutes")]
     pub dpms_off_after_lock: u32,
+    /// `screensaver_timeout` on battery (default 15).
+    pub screensaver_timeout_battery: Option<u32>,
+    /// `lock_after_screensaver` on battery (default 2).
+    pub lock_after_screensaver_battery: Option<u32>,
+    /// `dpms_off_after_lock` on battery (default 2).
+    pub dpms_off_after_lock_battery: Option<u32>,
     /// Lock when the lid is closed while other screens keep the machine
     /// awake (docked). Undocked, logind suspends and the session locks first.
     pub lock_on_lid_close: bool,
@@ -928,8 +942,11 @@ impl Default for IdleConfig {
     fn default() -> Self {
         Self {
             screensaver_timeout: 15,
-            lock_after_screensaver: 15,
-            dpms_off_after_lock: 15,
+            lock_after_screensaver: 5,
+            dpms_off_after_lock: 5,
+            screensaver_timeout_battery: None,
+            lock_after_screensaver_battery: None,
+            dpms_off_after_lock_battery: None,
             lock_on_lid_close: true,
             honor_app_inhibit: true,
             proximity_device: String::new(),
@@ -958,6 +975,32 @@ impl IdleConfig {
     /// session either unlocked forever or locked immediately.
     pub const MAX_MINUTES: u32 = 24 * 60;
 
+    /// The defaults on battery: screensaver, lock after it, display off
+    /// after the lock, in minutes.
+    pub const BATTERY_DEFAULTS: [u32; 3] = [15, 2, 2];
+
+    /// The timers on AC power: screensaver, lock after it, display off
+    /// after the lock, in minutes.
+    pub fn ac_minutes(&self) -> [u32; 3] {
+        [
+            self.screensaver_timeout,
+            self.lock_after_screensaver,
+            self.dpms_off_after_lock,
+        ]
+    }
+
+    /// The timers on battery. A key that is not set is the shorter of its
+    /// default and the AC value.
+    pub fn battery_minutes(&self) -> [u32; 3] {
+        let ac = self.ac_minutes();
+        let set = [
+            self.screensaver_timeout_battery,
+            self.lock_after_screensaver_battery,
+            self.dpms_off_after_lock_battery,
+        ];
+        std::array::from_fn(|i| set[i].unwrap_or(Self::BATTERY_DEFAULTS[i].min(ac[i])))
+    }
+
     /// Read `[idle]` from the shared config file, clamped to safe values.
     /// Returns `None` when the file is absent, unreadable or has no section,
     /// so a broken file never changes the timers.
@@ -978,6 +1021,15 @@ impl IdleConfig {
             screensaver_timeout: clamp_minutes(self.screensaver_timeout, 15),
             lock_after_screensaver: self.lock_after_screensaver.min(Self::MAX_MINUTES),
             dpms_off_after_lock: self.dpms_off_after_lock.min(Self::MAX_MINUTES),
+            screensaver_timeout_battery: self
+                .screensaver_timeout_battery
+                .map(|m| clamp_minutes(m, Self::BATTERY_DEFAULTS[0])),
+            lock_after_screensaver_battery: self
+                .lock_after_screensaver_battery
+                .map(|m| m.min(Self::MAX_MINUTES)),
+            dpms_off_after_lock_battery: self
+                .dpms_off_after_lock_battery
+                .map(|m| m.min(Self::MAX_MINUTES)),
             lock_on_lid_close: self.lock_on_lid_close,
             honor_app_inhibit: self.honor_app_inhibit,
             proximity_device: if is_bluetooth_address(self.proximity_device.trim()) {
@@ -1010,6 +1062,32 @@ impl IdleConfig {
                 "idle.lock_after_screensaver must be at most {} minutes",
                 Self::MAX_MINUTES
             ));
+        }
+        if let Some(m) = self.screensaver_timeout_battery {
+            if !(1..=Self::MAX_MINUTES).contains(&m) {
+                return Err(format!(
+                    "idle.screensaver_timeout_battery must be between 1 and {} minutes",
+                    Self::MAX_MINUTES
+                ));
+            }
+        }
+        for (name, value) in [
+            ("dpms_off_after_lock", Some(self.dpms_off_after_lock)),
+            (
+                "lock_after_screensaver_battery",
+                self.lock_after_screensaver_battery,
+            ),
+            (
+                "dpms_off_after_lock_battery",
+                self.dpms_off_after_lock_battery,
+            ),
+        ] {
+            if value.is_some_and(|m| m > Self::MAX_MINUTES) {
+                return Err(format!(
+                    "idle.{name} must be at most {} minutes",
+                    Self::MAX_MINUTES
+                ));
+            }
         }
         let device = self.proximity_device.trim();
         if !device.is_empty() && !is_bluetooth_address(device) {
@@ -3892,8 +3970,53 @@ cell_width = 34
     fn idle_defaults_apply_when_the_section_is_missing() {
         let c: Config = toml::from_str("theme = \"niru-noir\"\n").unwrap();
         assert_eq!(c.idle.screensaver_timeout, 15);
-        assert_eq!(c.idle.lock_after_screensaver, 15);
+        assert_eq!(c.idle.lock_after_screensaver, 5);
+        assert_eq!(c.idle.dpms_off_after_lock, 5);
+        assert_eq!(c.idle.ac_minutes(), [15, 5, 5]);
+        assert_eq!(c.idle.battery_minutes(), [15, 2, 2]);
         assert!(c.validate().is_ok(), "an absent [idle] must stay valid");
+    }
+
+    #[test]
+    fn battery_timers_parse_and_never_lengthen_a_shorter_ac_choice() {
+        let c: Config = toml::from_str(
+            "[idle]\nscreensaver_timeout = 10\nlock_after_screensaver_battery = 1\n\
+             dpms_off_after_lock_battery = 3\nscreensaver_timeout_battery = 8\n",
+        )
+        .unwrap();
+        assert!(c.validate().is_ok());
+        assert_eq!(c.idle.battery_minutes(), [8, 1, 3]);
+        assert_eq!(c.idle.ac_minutes(), [10, 5, 5]);
+        // Unset battery keys: the shorter of the default and the AC value.
+        let c: Config = toml::from_str(
+            "[idle]\nscreensaver_timeout = 10\nlock_after_screensaver = 1\ndpms_off_after_lock = 0\n",
+        )
+        .unwrap();
+        assert_eq!(
+            c.idle.battery_minutes(),
+            [10, 1, 0],
+            "0 keeps the display on"
+        );
+        let c: Config = toml::from_str("[idle]\nlock_after_screensaver = 30\n").unwrap();
+        assert_eq!(c.idle.battery_minutes(), [15, 2, 2]);
+        // Out of range.
+        for bad in [
+            "screensaver_timeout_battery = 0",
+            "screensaver_timeout_battery = 1441",
+            "lock_after_screensaver_battery = 1441",
+            "dpms_off_after_lock_battery = 1441",
+            "dpms_off_after_lock = 1441",
+        ] {
+            let c: Config = toml::from_str(&format!("[idle]\n{bad}\n")).unwrap();
+            assert!(c.validate().is_err(), "accepted {bad}");
+        }
+        let wild = IdleConfig {
+            screensaver_timeout_battery: Some(0),
+            lock_after_screensaver_battery: Some(99_999),
+            ..IdleConfig::default()
+        }
+        .safe();
+        assert_eq!(wild.battery_minutes(), [15, IdleConfig::MAX_MINUTES, 2]);
     }
 
     #[test]
@@ -3922,6 +4045,9 @@ cell_width = 34
             screensaver_timeout: 0,
             lock_after_screensaver: 99_999,
             dpms_off_after_lock: 0,
+            screensaver_timeout_battery: None,
+            lock_after_screensaver_battery: None,
+            dpms_off_after_lock_battery: None,
             lock_on_lid_close: false,
             honor_app_inhibit: false,
             proximity_device: "aa:bb:cc:dd:ee:ff".into(),

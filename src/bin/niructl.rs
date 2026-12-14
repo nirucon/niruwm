@@ -1482,9 +1482,17 @@ fn timing(args: &[String]) -> Result<()> {
     match args.first().map(String::as_str).unwrap_or("show") {
         "show" => {
             let cfg = Config::load()?;
-            println!("screensaver_timeout={}", cfg.idle.screensaver_timeout);
-            println!("lock_after_screensaver={}", cfg.idle.lock_after_screensaver);
-            println!("dpms_off_after_lock={}", cfg.idle.dpms_off_after_lock);
+            let ac = cfg.idle.ac_minutes();
+            let battery = cfg.idle.battery_minutes();
+            for (i, key) in TIMING_KEYS.iter().enumerate() {
+                println!("{key}={}", ac[i]);
+            }
+            // The battery values as they apply (an unset key follows its
+            // default, never longer than the AC value).
+            for (i, key) in TIMING_KEYS.iter().enumerate() {
+                println!("{key}_battery={}", battery[i]);
+            }
+            println!("power={}", power_source());
             Ok(())
         }
         "set" => {
@@ -1500,11 +1508,15 @@ fn timing(args: &[String]) -> Result<()> {
                 .parse()
                 .map_err(|_| "timing minutes: not a number".to_string())?;
             let min = match key {
-                "screensaver_timeout" => 1,
-                "lock_after_screensaver" | "dpms_off_after_lock" => 0,
+                "screensaver_timeout" | "screensaver_timeout_battery" => 1,
+                "lock_after_screensaver"
+                | "dpms_off_after_lock"
+                | "lock_after_screensaver_battery"
+                | "dpms_off_after_lock_battery" => 0,
                 _ => {
                     return Err("timing key must be screensaver_timeout, \
-                                lock_after_screensaver or dpms_off_after_lock"
+                                lock_after_screensaver or dpms_off_after_lock, \
+                                optionally with _battery"
                         .into())
                 }
             };
@@ -1522,6 +1534,13 @@ fn timing(args: &[String]) -> Result<()> {
         _ => Err("timing needs show or set KEY MINUTES".into()),
     }
 }
+
+/// The `[idle]` timers on AC; each has a `_battery` twin.
+const TIMING_KEYS: [&str; 3] = [
+    "screensaver_timeout",
+    "lock_after_screensaver",
+    "dpms_off_after_lock",
+];
 
 /// Write one `[idle]` value without disturbing comments or unrelated keys.
 fn write_timing(key: &str, minutes: u32) -> Result<()> {
