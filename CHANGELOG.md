@@ -4,6 +4,9 @@ Earlier versions are described in their release notes and commit messages.
 
 ## 0.49.1 (2026-12-14)
 
+Bundles NIRUBAR 0.44.2: the `dnd` bell is in the default bar modules again,
+right after `mode` (also in config.example.toml).
+
 ### Fixed
 
 - `niructl dnd` without a word panicked (index out of range); it now prints
