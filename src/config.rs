@@ -1507,6 +1507,12 @@ pub struct Bar {
     /// here so the shared file loads.
     #[allow(dead_code)]
     pub workspaces: Option<toml::Value>,
+    /// `[bar.powerhog]`: when the bar's `powerhog` module shows a program
+    /// that costs too much power on battery (enabled, cpu_percent, wakeups,
+    /// sustain_seconds, interval_seconds, ignore). Read by NIRUBAR 0.46;
+    /// accepted here so the shared file loads.
+    #[allow(dead_code)]
+    pub powerhog: Option<toml::Value>,
     /// Visibility of the optional microphone module. Read by NIRUBAR.
     pub microphone_visibility: String,
     /// When the bar shows the desktop mode icon: `always` (default) or
@@ -1713,6 +1719,7 @@ impl Default for Bar {
                 "bluetooth".into(),
                 "mode".into(),
                 "dnd".into(),
+                "powerhog".into(),
                 "battery".into(),
                 "updates".into(),
                 "niruxupdate".into(),
@@ -1732,6 +1739,7 @@ impl Default for Bar {
             contextual: None,
             history: None,
             workspaces: None,
+            powerhog: None,
             tags: default_tags(),
             workspace_layout: None,
             microphone_visibility: "always".into(),

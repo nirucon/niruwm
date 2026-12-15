@@ -473,7 +473,7 @@ position = "top"
 # otherwise). Its popup lists used/free/total; a click opens a terminal with
 # `nirux clean`, which asks once before freeing anything.
 # Weather settings live in ~/.config/nirubar/config.toml; see weather.example.toml.
-modules = ["workspaces", "tabs", "dictation", "privacy", "recording", "scratchpad", "layout", "media", "volume", "microphone", "headset", "brightness", "display", "remote", "tailscale", "network", "wifi", "bluetooth", "mode", "dnd", "battery", "updates", "niruxupdate", "restart", "nirusec", "timer", "disk", "drives", "share", "weather", "clock"]
+modules = ["workspaces", "tabs", "dictation", "privacy", "recording", "scratchpad", "layout", "media", "volume", "microphone", "headset", "brightness", "display", "remote", "tailscale", "network", "wifi", "bluetooth", "mode", "dnd", "powerhog", "battery", "updates", "niruxupdate", "restart", "nirusec", "timer", "disk", "drives", "share", "weather", "clock"]
 # true (default): `nirux update` keeps `modules` on the default list above, so
 # new modules arrive by themselves (your old file is kept in the config history:
 # `niructl config undo`). false: your own `modules` list is never changed.
@@ -564,6 +564,20 @@ update_check_minutes = 30
 # Let the bar own a system tray. Applications that show a tray icon appear in
 # the bar without any other program. Set false if another tray is running.
 tray = true
+
+# The powerhog module stays hidden until, on battery, one program costs far
+# more power than it should: over cpu_percent of one core or over wakeups a
+# second (its threads put on a CPU) for sustain_seconds without a break. It
+# then shows the program's name; a click lists the costliest programs (no
+# kill button). On AC power nothing is sampled. The table needs NIRUBAR
+# 0.46 and NIRUWM 0.51 or later in the shared file.
+# [bar.powerhog]
+# enabled = true
+# cpu_percent = 25        # percent of one CPU core
+# wakeups = 200           # wake-ups a second
+# sustain_seconds = 30    # leaves after half this time calm
+# interval_seconds = 10   # a look at /proc this often, on battery only
+# ignore = []             # program names never shown, e.g. ["reaper"]
 
 # Which workspaces the bar shows and how they look (NIRUBAR 0.45, NIRUWM
 # 0.50, NIRUX 0.15.31). Super+Alt+W cycles show, Super+Alt+Shift+W cycles
