@@ -1552,6 +1552,8 @@ impl Wm {
         let old_reopen = self.cfg.reopen.enabled;
         self.cfg = cfg;
         self.reopen_config_changed(old_reopen);
+        // `[modes.auto_meeting]` may have been turned on or off.
+        self.meeting_read();
         // A changed `[swallow] enabled` wins over the runtime switch; an
         // unchanged file keeps what `niructl swallow` set.
         if self.cfg.swallow.enabled != old_swallow {

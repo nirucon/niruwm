@@ -697,6 +697,126 @@ pub fn valid_mode_name(name: &str) -> bool {
 pub struct ModesConfig {
     pub builtin: std::collections::BTreeMap<String, ModeDef>,
     pub custom: Vec<ModeDef>,
+    /// `[modes.auto_meeting]`: meeting mode while a call app uses the
+    /// microphone or a camera.
+    pub auto_meeting: AutoMeetingConfig,
+}
+
+/// Apps that count as a call when they capture the microphone or a camera
+/// (`[modes.auto_meeting] apps`): browsers (web apps such as Teams, Meet
+/// and Jitsi run in them) and call programs. Each entry matches a whole
+/// word of the app's name or program, in any case.
+pub const AUTO_MEETING_APPS: &[&str] = &[
+    "helium",
+    "chromium",
+    "chrome",
+    "firefox",
+    "librewolf",
+    "brave",
+    "vivaldi",
+    "msedge",
+    "microsoft edge",
+    "opera",
+    "epiphany",
+    "teams",
+    "zoom",
+    "discord",
+    "vesktop",
+    "webcord",
+    "slack",
+    "skype",
+    "signal",
+    "jitsi",
+    "webex",
+    "whatsapp",
+    "telegram",
+    "telegramdesktop",
+    "element",
+    "mumble",
+    "teamspeak",
+    "ts3client",
+    "linphone",
+    "zoiper",
+];
+
+/// Never a call, even when an entry of `apps` matches too
+/// (`[modes.auto_meeting] ignore`): DAWs, plugin hosts, recorders, Wine
+/// (Windows DAWs) and JACK clients. Recording music is not a meeting.
+pub const AUTO_MEETING_IGNORE: &[&str] = &[
+    "reaper",
+    "ardour",
+    "bitwig",
+    "bitwig studio",
+    "audacity",
+    "nirudamb",
+    "nirudictate",
+    "carla",
+    "qtractor",
+    "renoise",
+    "lmms",
+    "zrythm",
+    "musescore",
+    "hydrogen",
+    "guitarix",
+    "jack",
+    "jackd",
+    "pw jack",
+    "wine",
+    "wine64",
+    "wine preloader",
+    "wine64 preloader",
+    "yabridge",
+    "obs",
+    "obs studio",
+];
+
+/// `[modes.auto_meeting]`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct AutoMeetingConfig {
+    /// On by default.
+    pub enabled: bool,
+    /// Call apps; the list replaces the built-in one.
+    pub apps: Vec<String>,
+    /// Never calls; the list replaces the built-in one.
+    pub ignore: Vec<String>,
+    /// A call must last this long before meeting mode comes (a test of the
+    /// microphone in a browser does not count).
+    pub start_seconds: u32,
+    /// The call must have ended this long before the mode before it comes
+    /// back (rejoining or a dropped connection keeps the meeting).
+    pub end_seconds: u32,
+}
+
+impl Default for AutoMeetingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            apps: AUTO_MEETING_APPS.iter().map(|a| (*a).into()).collect(),
+            ignore: AUTO_MEETING_IGNORE.iter().map(|a| (*a).into()).collect(),
+            start_seconds: 8,
+            end_seconds: 45,
+        }
+    }
+}
+
+impl AutoMeetingConfig {
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if self.start_seconds > 600 {
+            return Err("modes.auto_meeting.start_seconds is 0 to 600".into());
+        }
+        if !(1..=3600).contains(&self.end_seconds) {
+            return Err("modes.auto_meeting.end_seconds is 1 to 3600".into());
+        }
+        for (what, list) in [("apps", &self.apps), ("ignore", &self.ignore)] {
+            if list.iter().any(|a| a.trim().is_empty() || a.len() > 64) {
+                return Err(format!(
+                    "modes.auto_meeting.{what}: every entry is 1 to 64 characters"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl TryFrom<toml::Value> for ModesConfig {
@@ -709,6 +829,10 @@ impl TryFrom<toml::Value> for ModesConfig {
         for (key, value) in t {
             if key == "custom" {
                 out.custom = value.try_into().map_err(|e| format!("modes.custom: {e}"))?;
+            } else if key == "auto_meeting" {
+                out.auto_meeting = value
+                    .try_into()
+                    .map_err(|e| format!("modes.auto_meeting: {e}"))?;
             } else {
                 let def: ModeDef = value.try_into().map_err(|e| format!("modes.{key}: {e}"))?;
                 out.builtin.insert(key, def);
@@ -720,6 +844,7 @@ impl TryFrom<toml::Value> for ModesConfig {
 
 impl ModesConfig {
     pub fn validate(&self) -> std::result::Result<(), String> {
+        self.auto_meeting.validate()?;
         for (name, def) in &self.builtin {
             if !BUILTIN_MODES.contains(&name.as_str()) {
                 return Err(format!(
@@ -3667,6 +3792,25 @@ mod tests {
             table.len(),
             crate::bindings::Action::defaults().len() - 2 + 4
         );
+    }
+
+    #[test]
+    fn auto_meeting_is_on_by_default_and_configurable() {
+        let c = Config::default();
+        assert!(c.modes.auto_meeting.enabled);
+        assert!(c.modes.auto_meeting.apps.iter().any(|a| a == "teams"));
+        assert!(c.modes.auto_meeting.ignore.iter().any(|a| a == "reaper"));
+        let c = Config::from_text(
+            "[modes.auto_meeting]\nenabled = false\nstart_seconds = 3\nend_seconds = 60\napps = [\"mumble\"]\n\n[modes.focus]\nminutes = 50\n",
+        )
+        .expect("auto_meeting parses next to a mode");
+        assert!(!c.modes.auto_meeting.enabled);
+        assert_eq!(c.modes.auto_meeting.apps, vec!["mumble".to_string()]);
+        assert_eq!(c.modes.auto_meeting.end_seconds, 60);
+        assert!(c.modes.builtin.contains_key("focus"));
+        assert!(!c.modes.builtin.contains_key("auto_meeting"));
+        assert!(Config::from_text("[modes.auto_meeting]\nend_seconds = 0\n").is_err());
+        assert!(Config::from_text("[modes.auto_meeting]\nnonsense = 1\n").is_err());
     }
 
     #[test]

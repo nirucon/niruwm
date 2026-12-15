@@ -300,6 +300,10 @@ pub struct Manual {
     /// not chosen as a mode: that command undoes what it did, and nothing
     /// of the baseline is applied when it comes or goes.
     pub by_hand: bool,
+    /// Meeting mode turned on by a call (`[modes.auto_meeting]`): it gives
+    /// way to the choice before it when the call ends, unless the user
+    /// chose something else meanwhile.
+    pub auto: bool,
 }
 
 impl Manual {
@@ -310,6 +314,8 @@ impl Manual {
         }
         if self.by_hand {
             out.push_str("via=command\n");
+        } else if self.auto {
+            out.push_str("via=call\n");
         }
         out
     }
@@ -324,7 +330,10 @@ impl Manual {
                 Some(("name", v)) => m.name = v.trim().to_string(),
                 Some(("until", v)) => m.until = v.trim().parse().ok(),
                 Some(("since", v)) => m.since = v.trim().parse().unwrap_or(0),
-                Some(("via", v)) => m.by_hand = v.trim() == "command",
+                Some(("via", v)) => {
+                    m.by_hand = v.trim() == "command";
+                    m.auto = v.trim() == "call";
+                }
                 _ => {}
             }
         }
@@ -353,6 +362,8 @@ pub fn state_file() -> std::path::PathBuf {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layers {
     pub manual: Option<String>,
+    /// The manual choice is meeting turned on by a call.
+    pub manual_auto: bool,
     pub studio_on: bool,
     /// Studio was turned on by a DAW window.
     pub studio_auto: bool,
@@ -374,7 +385,8 @@ pub fn resolve(l: &Layers) -> (String, String) {
         return ("studio".into(), format!("auto:{reason}"));
     }
     if let Some(m) = &l.manual {
-        return (m.clone(), "manual".into());
+        let source = if l.manual_auto { "auto:call" } else { "manual" };
+        return (m.clone(), source.into());
     }
     if l.studio_on {
         return ("studio".into(), "manual".into());
@@ -605,17 +617,24 @@ pub struct Record {
     pub legacy: Option<Owned>,
     /// The mode applied last was turned on by its own command.
     pub by_hand: bool,
+    /// Do Not Disturb as it was when a call turned meeting mode on: put
+    /// back when the call ends (`niructl mode apply --after-call`).
+    pub dnd_before: Option<String>,
 }
 
 impl Record {
     pub fn format(&self) -> String {
         let held: Vec<&str> = self.held.iter().map(|h| h.word()).collect();
-        format!(
+        let mut out = format!(
             "version=2\napplied={}\nheld={}\nhand={}\n",
             self.applied.as_deref().unwrap_or(""),
             held.join(","),
             u8::from(self.by_hand)
-        )
+        );
+        if let Some(d) = &self.dnd_before {
+            out.push_str(&format!("dnd_before={d}\n"));
+        }
+        out
     }
 
     pub fn parse(text: &str) -> Self {
@@ -626,6 +645,7 @@ impl Record {
                 Some(("version", v)) => version = v,
                 Some(("applied", v)) if !v.is_empty() => r.applied = Some(v.to_string()),
                 Some(("hand", v)) => r.by_hand = v == "1",
+                Some(("dnd_before", v)) if !v.is_empty() => r.dnd_before = Some(v.to_string()),
                 Some(("held", v)) => {
                     r.held = v
                         .split(',')
@@ -744,6 +764,43 @@ pub fn plan(
             ..Record::default()
         },
     )
+}
+
+/// The part of TARGET a call's meeting changes: the keys the meeting
+/// definition sets, never the microphone (a call app has its own mute, and
+/// a call must not unmute a microphone the user muted).
+pub fn call_keys(target: &Target, meeting: &ModeDef) -> Target {
+    Target {
+        brightness: if meeting.brightness.is_some() || meeting.brightness_delta.is_some() {
+            target.brightness.clone()
+        } else {
+            BTreeMap::new()
+        },
+        night_light: meeting.night_light.as_ref().and(target.night_light.clone()),
+        volume: if meeting.volume.is_some() || meeting.volume_delta.is_some() {
+            target.volume
+        } else {
+            None
+        },
+        mic_muted: None,
+        mic_level: None,
+        power: meeting.power_profile.as_ref().and(target.power.clone()),
+        dnd: meeting.dnd.as_ref().and(target.dnd.clone()),
+    }
+}
+
+/// Do Not Disturb when a call's meeting ends: as it was before the call,
+/// unless it was changed during the call (NOW is not what meeting set):
+/// then the change stays. `None`: the mode's own.
+pub fn dnd_after_call(
+    now: Option<String>,
+    meeting: Option<String>,
+    before: Option<String>,
+) -> Option<String> {
+    match (now, meeting) {
+        (Some(n), Some(m)) if n != m => Some(n),
+        _ => before,
+    }
 }
 
 /// Whether the screen is kept awake by the mode: its definition, or
@@ -944,6 +1001,9 @@ mod tests {
         assert_eq!(resolve(&p), ("present".into(), "auto:nirupres".into()));
         assert_eq!(resolve(&layers(None)), ("default".into(), "manual".into()));
         assert_eq!(active_layers(&layers(None)), vec!["default"]);
+        let mut call = layers(Some("meeting"));
+        call.manual_auto = true;
+        assert_eq!(resolve(&call), ("meeting".into(), "auto:call".into()));
     }
 
     #[test]
@@ -953,6 +1013,7 @@ mod tests {
             until: Some(1_800_000_000),
             since: 1_799_999_000,
             by_hand: false,
+            auto: false,
         };
         let hand = Manual {
             name: "studio".into(),
@@ -960,6 +1021,14 @@ mod tests {
             ..Manual::default()
         };
         assert_eq!(Manual::parse(&hand.format()), Some(hand));
+        let call = Manual {
+            name: "meeting".into(),
+            since: 1_799_999_000,
+            auto: true,
+            ..Manual::default()
+        };
+        assert!(call.format().contains("via=call"));
+        assert_eq!(Manual::parse(&call.format()), Some(call));
         assert_eq!(Manual::parse(&m.format()), Some(m.clone()));
         assert!(m.expired(1_800_000_000));
         assert!(!m.expired(1_799_999_999));
@@ -1176,14 +1245,71 @@ mod tests {
     }
 
     #[test]
+    fn a_calls_meeting_changes_only_what_meeting_defines_and_never_the_microphone() {
+        let mut b = baseline();
+        b.mic_muted = Some(true);
+        b.dnd = Some("off".into());
+        b.power_profile = Some("power-saver".into());
+        let meeting = builtin_def("meeting");
+        let full = target(&b, &meeting);
+        assert_eq!(full.mic_muted, Some(false), "meeting by hand unmutes");
+        let call = call_keys(&full, &meeting);
+        assert_eq!(call.mic_muted, None);
+        assert_eq!(call.mic_level, None);
+        assert_eq!(call.dnd.as_deref(), Some("meeting"));
+        assert_eq!(call.power, Some(("balanced".into(), true)));
+        assert!(call.brightness.is_empty());
+        assert_eq!(call.volume, None);
+        assert_eq!(call.night_light, None);
+        // The way back: the same keys of the mode before.
+        let back = call_keys(&target(&b, &builtin_def("focus")), &meeting);
+        assert_eq!(back.dnd.as_deref(), Some("on"));
+        assert_eq!(back.power, Some(("power-saver".into(), false)));
+        assert!(
+            back.brightness.is_empty(),
+            "focus's dimming was never undone"
+        );
+        // A meeting the user gave a brightness changes it, both ways.
+        let bright = ModeDef {
+            brightness: Some(80),
+            ..meeting.clone()
+        };
+        assert!(!call_keys(&target(&b, &bright), &bright)
+            .brightness
+            .is_empty());
+    }
+
+    #[test]
+    fn dnd_comes_back_as_before_the_call_unless_changed_during_it() {
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(dnd_after_call(s("meeting"), s("meeting"), s("on")), s("on"));
+        assert_eq!(
+            dnd_after_call(s("meeting"), s("meeting"), s("off")),
+            s("off")
+        );
+        // Turned off by hand during the call: stays off.
+        assert_eq!(dnd_after_call(s("off"), s("meeting"), s("on")), s("off"));
+        // Unknown now (no notifier): what it was.
+        assert_eq!(dnd_after_call(None, s("meeting"), s("on")), s("on"));
+        assert_eq!(dnd_after_call(s("meeting"), s("meeting"), None), None);
+    }
+
+    #[test]
     fn records_round_trip_and_read_the_old_format() {
         let r = Record {
             applied: Some("strict".into()),
             held: vec![Held::Dnd],
             legacy: None,
             by_hand: true,
+            dnd_before: None,
         };
         assert_eq!(Record::parse(&r.format()), r);
+        let call = Record {
+            applied: Some("meeting".into()),
+            dnd_before: Some("on".into()),
+            ..Record::default()
+        };
+        assert_eq!(Record::parse(&call.format()), call);
         let old =
             Record::parse("version=1\ndnd=1\nidle=0\npower_prev=balanced\npower_set=performance\n");
         assert_eq!(old.applied, None);

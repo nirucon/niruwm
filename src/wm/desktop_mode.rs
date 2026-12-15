@@ -8,6 +8,7 @@
 //! something changed. A busy helper is asked again when it has finished.
 
 use super::*;
+use crate::auto_meeting::{self as am, Machine, Phase, Step};
 use crate::desktop_mode::{self as dm, Layers, Manual};
 
 #[derive(Default)]
@@ -31,6 +32,15 @@ pub(crate) struct DeskModes {
     /// `niructl mode apply` has to run (again).
     pub(crate) apply_pending: bool,
     pub(crate) loaded: bool,
+    /// The automatic meeting mode (`auto_meeting.rs`), made on first use.
+    pub(crate) meeting: Option<Machine>,
+    /// The call apps NIRUBAR's snapshot names right now.
+    pub(crate) calls: Vec<String>,
+    /// The choice before the call's meeting (`None` inside: default).
+    pub(crate) meeting_prev: Option<Option<Manual>>,
+    /// The next apply puts back what the call changed
+    /// (`niructl mode apply --after-call`).
+    pub(crate) after_call: bool,
 }
 
 fn unix_now() -> u64 {
@@ -107,6 +117,29 @@ impl Wm {
         }
         self.read_layers();
         self.desk.loaded = true;
+        // A meeting a call turned on: the choice before it is in a file.
+        let saved = std::fs::read_to_string(am::saved_file())
+            .ok()
+            .and_then(|t| am::parse_saved(&t));
+        if self.desk.manual.as_ref().is_some_and(|m| m.auto) {
+            if from_file {
+                // A new login is not in that call: the choice before it.
+                eprintln!("niruwm: the call's meeting mode ended with the last session");
+                self.desk.manual = saved
+                    .flatten()
+                    .filter(|m| !m.expired(unix_now()) && !m.auto);
+                let _ = std::fs::remove_file(am::saved_file());
+                self.publish_desk_choice();
+            } else {
+                // A restart in place during the call.
+                self.desk.meeting_prev = Some(saved.flatten());
+                let mut machine = Machine::new(&self.cfg.modes.auto_meeting);
+                machine.phase = Phase::Active;
+                self.desk.meeting = Some(machine);
+            }
+        } else if saved.is_some() {
+            let _ = std::fs::remove_file(am::saved_file());
+        }
         if let Some(m) = self.desk.manual.clone() {
             eprintln!("niruwm: desktop mode {} kept from before", m.name);
             if from_file {
@@ -119,6 +152,7 @@ impl Wm {
                 self.desk_apply();
             }
         }
+        self.meeting_read();
     }
 
     /// Every mode, as `[modes]` in the config defines them.
@@ -151,6 +185,7 @@ impl Wm {
             .unwrap_or_else(|| "daw".into());
         Layers {
             manual: self.desk.manual.as_ref().map(|m| m.name.clone()),
+            manual_auto: self.desk.manual.as_ref().is_some_and(|m| m.auto),
             studio_on: self.desk.studio_on,
             studio_auto: self.desk.studio_auto,
             studio_reason: reason,
@@ -291,6 +326,17 @@ impl Wm {
             return;
         };
         let name = mode.name.as_str();
+        // Any choice is the user's: a meeting a call turned on is not
+        // given back when the call ends (not even when meeting is chosen).
+        if let Some(m) = self.desk.manual.as_mut() {
+            m.auto = false;
+        }
+        // Chosen while a call is about to turn meeting on: it stays.
+        if let Some(machine) = self.desk.meeting.as_mut() {
+            if matches!(machine.phase, Phase::Starting(_)) {
+                machine.phase = Phase::Passive(None);
+            }
+        }
         // The mode's own default time limit.
         let minutes = minutes.or(mode.def.minutes.filter(|m| *m > 0));
         let until = minutes.map(|m| unix_now() + u64::from(m) * 60);
@@ -316,6 +362,7 @@ impl Wm {
                     until,
                     since: unix_now(),
                     by_hand: false,
+                    auto: false,
                 });
             }
         }
@@ -326,6 +373,7 @@ impl Wm {
         self.publish_desk_choice();
         self.desk.apply_pending = true;
         self.desk_apply();
+        self.meeting_step();
     }
 
     /// Studio or presenting changed on the root.
@@ -353,6 +401,7 @@ impl Wm {
                     until: None,
                     since: unix_now(),
                     by_hand: true,
+                    auto: false,
                 });
                 self.publish_desk_choice();
             } else if !now.0 && manual_studio {
@@ -374,6 +423,7 @@ impl Wm {
                     until: None,
                     since: unix_now(),
                     by_hand: true,
+                    auto: false,
                 });
                 self.publish_desk_choice();
             }
@@ -392,6 +442,7 @@ impl Wm {
                     until: None,
                     since: unix_now(),
                     by_hand: true,
+                    auto: false,
                 });
                 self.publish_desk_choice();
             } else if !now.1 && manual.as_deref() == Some("present") {
@@ -413,8 +464,13 @@ impl Wm {
         if !self.desk.apply_pending {
             return;
         }
-        if self.niructl("desk-apply", &["mode", "apply", "--quiet"]) {
+        let mut args = vec!["mode", "apply", "--quiet"];
+        if self.desk.after_call {
+            args.push("--after-call");
+        }
+        if self.niructl("desk-apply", &args) {
             self.desk.apply_pending = false;
+            self.desk.after_call = false;
         }
     }
 
@@ -436,13 +492,150 @@ impl Wm {
             self.publish_state();
             let _ = self.c.flush();
         }
+        if self
+            .desk
+            .meeting
+            .as_ref()
+            .and_then(Machine::due)
+            .is_some_and(|d| d <= std::time::Instant::now())
+        {
+            self.meeting_step();
+        }
         self.desk_apply();
         Ok(())
     }
 
     pub(crate) fn desk_next_due(&self) -> Option<std::time::Instant> {
-        let until = self.desk.manual.as_ref()?.until?;
-        let left = until.saturating_sub(unix_now());
-        Some(std::time::Instant::now() + std::time::Duration::from_secs(left))
+        let meeting = self.desk.meeting.as_ref().and_then(Machine::due);
+        let until = self
+            .desk
+            .manual
+            .as_ref()
+            .and_then(|m| m.until)
+            .map(|until| {
+                let left = until.saturating_sub(unix_now());
+                std::time::Instant::now() + std::time::Duration::from_secs(left)
+            });
+        [meeting, until].into_iter().flatten().min()
+    }
+
+    /// NIRUBAR published a new snapshot (or the config changed): which call
+    /// apps capture the microphone or a camera now.
+    pub(crate) fn meeting_read(&mut self) {
+        if !self.desk.loaded {
+            // desk_init reads it at its end.
+            return;
+        }
+        let cfg = &self.cfg.modes.auto_meeting;
+        let calls = if cfg.enabled {
+            self.root_text(am::PROPERTY)
+                .map(|t| am::Matcher::new(cfg).calls(&t))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if calls != self.desk.calls {
+            if !calls.is_empty() {
+                eprintln!(
+                    "niruwm: a call app uses the microphone or camera: {}",
+                    calls.join(", ")
+                );
+            } else if !self.desk.calls.is_empty() {
+                eprintln!("niruwm: no call app uses the microphone or camera any more");
+            }
+            self.desk.calls = calls;
+        }
+        self.meeting_step();
+    }
+
+    /// Run the automatic meeting mode's machine with what is known now.
+    pub(crate) fn meeting_step(&mut self) {
+        if !self.desk.loaded {
+            return;
+        }
+        let cfg = self.cfg.modes.auto_meeting.clone();
+        let (active, _) = dm::resolve(&self.desk_layers());
+        let now = am::Now {
+            at: std::time::Instant::now(),
+            call: cfg.enabled && !self.desk.calls.is_empty(),
+            may_enter: !am::KEEPS.contains(&active.as_str())
+                && !self.desk.studio_on
+                && !self.desk.presenting,
+            ours: self
+                .desk
+                .manual
+                .as_ref()
+                .is_some_and(|m| m.auto && m.name == "meeting"),
+        };
+        let machine = self.desk.meeting.get_or_insert_with(|| Machine::new(&cfg));
+        machine.configure(&cfg);
+        let before = machine.phase;
+        let step = machine.step(now);
+        let after = machine.phase;
+        match step {
+            Step::Enter => self.meeting_enter(),
+            Step::Leave => self.meeting_leave(),
+            Step::None => {
+                if matches!(before, Phase::Active | Phase::Ending(_))
+                    && matches!(after, Phase::Idle | Phase::Passive(_))
+                {
+                    // The user chose a mode during the call: theirs.
+                    eprintln!("niruwm: a mode was chosen during the call; it stays after the call");
+                    self.desk.meeting_prev = None;
+                    let _ = std::fs::remove_file(am::saved_file());
+                }
+            }
+        }
+    }
+
+    fn meeting_enter(&mut self) {
+        let prev = self.desk.manual.clone().filter(|m| !m.auto);
+        let path = am::saved_file();
+        let kept = path
+            .parent()
+            .map(std::fs::create_dir_all)
+            .unwrap_or(Ok(()))
+            .and_then(|()| std::fs::write(&path, am::format_saved(prev.as_ref())));
+        if let Err(e) = kept {
+            eprintln!("niruwm: cannot keep the mode before the call: {e}");
+        }
+        eprintln!(
+            "niruwm: desktop mode meeting (a call in {}; {} before it)",
+            self.desk.calls.join(", "),
+            prev.as_ref().map_or(dm::DEFAULT, |m| m.name.as_str())
+        );
+        self.desk.meeting_prev = Some(prev);
+        self.desk.manual = Some(Manual {
+            name: "meeting".into(),
+            until: None,
+            since: unix_now(),
+            by_hand: false,
+            auto: true,
+        });
+        self.publish_desk_choice();
+        self.desk.apply_pending = true;
+        self.desk_apply();
+        self.publish_state();
+    }
+
+    fn meeting_leave(&mut self) {
+        let modes = self.desk_catalog();
+        let prev = self
+            .desk
+            .meeting_prev
+            .take()
+            .flatten()
+            .filter(|m| !m.expired(unix_now()) && dm::find(&modes, &m.name).is_some());
+        let _ = std::fs::remove_file(am::saved_file());
+        eprintln!(
+            "niruwm: the call ended; desktop mode {} again",
+            prev.as_ref().map_or(dm::DEFAULT, |m| m.name.as_str())
+        );
+        self.desk.manual = prev;
+        self.publish_desk_choice();
+        self.desk.after_call = true;
+        self.desk.apply_pending = true;
+        self.desk_apply();
+        self.publish_state();
     }
 }

@@ -256,11 +256,15 @@ pub(crate) fn mode_command(args: &[String]) -> Result<()> {
                 // Logging out: put back what the mode changed, but keep the
                 // choice for the next login (the manager may be gone).
                 mode_stop(true)?;
-                return mode_apply(true, quiet);
+                return mode_apply(true, false, quiet);
             }
             set_mode(dm::DEFAULT, None)
         }
-        "apply" => mode_apply(args.iter().any(|a| a == "--release"), quiet),
+        "apply" => mode_apply(
+            args.iter().any(|a| a == "--release"),
+            args.iter().any(|a| a == "--after-call"),
+            quiet,
+        ),
         // The forms of NIRUWM 0.42.
         old @ ("focus" | "presentation") => {
             let minutes = match (minutes_arg(args)?, numbers.first()) {
@@ -425,8 +429,10 @@ impl dm::Backend for RealBackend {
 /// manual choice on top, leaving to studio and presenting what they hold.
 /// NIRUWM runs it after every change; `--release` (the session ends) puts
 /// back the baseline's Do Not Disturb and power profile and lets go of the
-/// screen.
-fn mode_apply(release: bool, quiet: bool) -> Result<()> {
+/// screen. `--after-call` (the manager, when a call that turned meeting
+/// mode on has ended): only what meeting changed is put back, and Do Not
+/// Disturb as it was before the call unless it was changed during it.
+fn mode_apply(release: bool, after_call: bool, quiet: bool) -> Result<()> {
     let (c, s) = x11rb::connect(None)?;
     let root = c.setup().roots[s].root;
     let display = std::env::var("DISPLAY").unwrap_or_default();
@@ -539,6 +545,35 @@ fn mode_apply(release: bool, quiet: bool) -> Result<()> {
         )
     } else {
         dm::plan(&record, &mode.name, &target, &held)
+    };
+    // A meeting a call turned on, and its end: only the keys meeting
+    // defines change (never the microphone), and Do Not Disturb comes back
+    // as it was before the call.
+    let auto_call = !release && manual.as_ref().is_some_and(|m| m.auto) && mode.name == "meeting";
+    let (todo, next) = if auto_call || (after_call && !release) {
+        let meeting = dm::find(&modes, "meeting")
+            .map(|m| m.def.clone())
+            .unwrap_or_default();
+        let mut todo = dm::call_keys(&todo, &meeting);
+        let mut next = next;
+        let dnd_free = !held.contains(&dm::Held::Dnd);
+        if auto_call {
+            next.dnd_before = record.dnd_before.clone().or_else(|| {
+                (record.applied.as_deref() != Some("meeting"))
+                    .then(|| dm::Backend::dnd(&mut backend))
+                    .flatten()
+            });
+        } else if dnd_free {
+            let now = dm::Backend::dnd(&mut backend);
+            let meeting_dnd = baseline
+                .as_ref()
+                .map(|b| dm::target(b, &meeting).dnd)
+                .unwrap_or_else(|| meeting.dnd.clone());
+            todo.dnd = dm::dnd_after_call(now, meeting_dnd, record.dnd_before.clone()).or(todo.dnd);
+        }
+        (todo, next)
+    } else {
+        (todo, next)
     };
     for e in dm::apply(&mut backend, &todo) {
         eprintln!("niructl mode apply: {e}");

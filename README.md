@@ -94,6 +94,8 @@ the same commands, the same history file and the same gestures.
   present, game and modes of your own (`niructl mode set NAME [--minutes
   N]`). Every switch starts from this computer's baseline, so modes never
   stack; the mode survives a reboot. Studio opened by a DAW comes first.
+  Meeting comes on by itself while a call app uses the microphone or a
+  camera, and the mode before it comes back after the call.
 - Brightness for the built-in panel and, with ddcutil, external screens over
   DDC/CI (`niructl brightness list`).
 - `niructl subscribe`: the desktop's state and events (workspaces, layouts,
@@ -506,6 +508,26 @@ the current settings and `reset` forgets it.
 Strict focus can always be left: Super+Ctrl+Escape (it ends any mode),
 `niructl mode default`, the bar's clock ("End strict focus") and the timer.
 Nothing breaks without a bar or without NIRUNOTIFY.
+
+#### Automatic meeting mode
+
+While a call app (a browser with Teams, Meet or Jitsi, Zoom, Discord, Slack,
+Signal ...) uses the microphone or a camera for 8 seconds, meeting mode comes
+on: its Do Not Disturb, power profile and keep-awake. It never unmutes the
+microphone. When the call has ended for 45 seconds, the mode before it comes
+back, and Do Not Disturb as it was before the call (unless you changed it
+during the call). A mode you choose during the call wins and stays; from
+meeting, strict focus, studio, present or game nothing changes. DAWs, Wine
+and JACK clients never count: recording in REAPER is not a meeting.
+
+The bar's PipeWire reader (the privacy dot) publishes who captures in the
+root property `_NIRUBAR_AUDIO`; NIRUWM reads it when it changes, so nothing
+polls. `[modes.auto_meeting]` turns it off (`enabled = false`), sets the
+delays (`start_seconds`, `end_seconds`) and replaces the app lists (`apps`,
+`ignore`; each entry is a whole word of the app's name or program, in any
+case, and `ignore` wins). `niructl mode status` says `auto:call` while a call
+holds the meeting; the mode before it is kept in
+`~/.local/state/niruwm/auto-meeting`.
 
 `[modes.NAME]` in config.toml changes a built-in mode key by key and
 `[[modes.custom]]` adds modes of your own; config.example.toml lists the keys.
