@@ -396,6 +396,14 @@ impl Wm {
                 {
                     self.desk_observe()?;
                 }
+                // NIRUBAR's PipeWire reader saw the microphone or a camera
+                // change hands: a call may have started or ended.
+                Event::PropertyNotify(e)
+                    if e.window == self.root
+                        && e.atom == self.atom(crate::auto_meeting::PROPERTY) =>
+                {
+                    self.meeting_read();
+                }
                 // A window asks for attention, or stops asking.
                 Event::PropertyNotify(e) if e.atom == u32::from(AtomEnum::WM_HINTS) => {
                     self.note_attention(e.window)?;

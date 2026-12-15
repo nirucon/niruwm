@@ -745,6 +745,23 @@ hide_on_focus_loss = false
 # night_light = 3400
 # dnd = "on"
 # bar = "quiet"
+#
+# Automatic meeting mode: while a call app (a browser with Teams, Meet or
+# Jitsi, Zoom, Discord, Slack ...) uses the microphone or a camera for
+# start_seconds, meeting mode comes on (its Do Not Disturb, power profile
+# and screen kept awake; the microphone is never unmuted by it). When the
+# call has ended for end_seconds, the mode and Do Not Disturb from before
+# come back. A mode chosen during the call wins and stays; from meeting,
+# strict, studio, present or game nothing changes. DAWs, Wine and JACK
+# clients never count (`ignore` wins over `apps`). Needs the bar (it reads
+# PipeWire for the privacy dot). Each entry matches a whole word of the
+# app's name or program, in any case; a list replaces the built-in one.
+# [modes.auto_meeting]
+# enabled = true
+# start_seconds = 8
+# end_seconds = 45
+# apps = ["helium", "chromium", "chrome", "firefox", "teams", "zoom", "discord", "slack"]
+# ignore = ["reaper", "ardour", "bitwig", "audacity", "wine", "jack"]
 
 # ── Window rules ────────────────────────────────────────────────────────────
 # `workspace` in a rule counts from 0 (workspace = 7 is workspace 8), unlike

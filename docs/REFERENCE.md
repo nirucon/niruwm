@@ -75,7 +75,7 @@ Desktop modes (NIRUWM 0.47): `mode list --json` gives each mode `name`,
 mode's default time limit, 0 for none), `bar` (`full`, `quiet`, `strict`)
 and `custom`. `mode status --json` and the `mode` event of `niructl
 subscribe` carry `active`, `source` (`manual`, `auto:reaper`,
-`auto:nirupres`), `until` (unix seconds or null), `label`, `bar`,
+`auto:nirupres`, `auto:call` for meeting turned on by a call), `until` (unix seconds or null), `label`, `bar`,
 `available` and `layers`. `brightness list --json` is
 `[{"name":"eDP-1","kind":"backlight","percent":60,"label":"Built-in"},
 {"name":"DP-1","kind":"ddc","percent":40,"label":"DELL U2720Q"}]`.
@@ -1047,6 +1047,19 @@ fights: the mode changes DND, the session's idle inhibition and the power
 profile only when no other layer holds them, records what it changed in
 `_NIRUWM_MODE_SAVED`, and puts back only that, and only if nobody changed
 it meanwhile. DND that was already on stays on.
+
+Automatic meeting mode (`[modes.auto_meeting]`, NIRUWM 0.51, on by
+default): NIRUWM reads NIRUBAR's PipeWire snapshot (`_NIRUBAR_AUDIO`, its
+`captures` list of `{kind, app, binary}`; older bars: the `microphone` and
+`camera` names) when it changes. A call app (`apps`, not `ignore`) capturing
+for `start_seconds` makes meeting the manual choice with `via=call` (source
+`auto:call`); only the keys meeting defines are applied, never the
+microphone, and `_NIRUWM_MODE_SAVED` keeps `dnd_before`. `end_seconds` after
+the call the choice before it (kept in `~/.local/state/niruwm/auto-meeting`)
+comes back through `niructl mode apply --after-call`, which puts back only
+what meeting changed and DND as before the call, unless DND was changed
+during it. Any mode chosen meanwhile is the user's and stays; meeting,
+strict, studio, present and game are left alone.
 
 The choice lives in the root property `_NIRUWM_DESKTOP_MODE`, so
 restart-wm and a crash keep it; a time limit is a timer in the window
