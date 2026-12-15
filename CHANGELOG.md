@@ -2,6 +2,34 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.51.0 (2026-12-15)
+
+### Added
+
+- Automatic meeting mode, `[modes.auto_meeting]`, on by default. While a
+  call app (a browser with Teams, Meet or Jitsi, Zoom, Discord, Slack ...)
+  uses the microphone or a camera for `start_seconds` (8), meeting mode
+  comes on with only the keys meeting defines; it never unmutes the
+  microphone. `end_seconds` (45) after the call, the mode before it and the
+  Do Not Disturb level from before the call come back, unless DND was
+  changed during the call. A mode chosen during the call stays; meeting,
+  strict, studio, present and game are left alone. DAWs, Wine and JACK
+  clients never count (`ignore` wins over `apps`). NIRUWM reads NIRUBAR's
+  PipeWire snapshot (`_NIRUBAR_AUDIO`), so nothing polls. Source
+  `auto:call`, `niructl mode apply --after-call`, tests/auto-meeting.sh
+  (CI).
+- NIRUX tips: `niructl tip [next|--list|on|off|status]`. NIRUWM starts
+  `niructl tip --auto` 90 s after a fresh login and 20 s after an unlock.
+  At most one low notification a day (or a week, or only after updates),
+  never while locked, in Do Not Disturb, or in a mode other than default or
+  evening. Tips come from the manual's `tips.toml` plus one per default key,
+  always with your own keys; tips about features already in use are
+  skipped, new ones come first after an update. Settings in
+  `~/.config/nirux/tips.toml`, state in `~/.local/state/nirux/tips`.
+  tests/tips.sh (CI).
+- Accepts `[bar.powerhog]` (NIRUBAR 0.46) and adds `powerhog` to the
+  default bar modules after `dnd`. Bundles NIRUBAR 0.46.0.
+
 ## 0.50.0 (2026-12-15)
 
 Bundles NIRUBAR 0.45.0: which workspaces the bar shows and their style.
