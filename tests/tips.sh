@@ -99,6 +99,7 @@ grep -q '^shown=reopen-closed$' "$XDG_STATE_HOME/nirux/tips" || fail 'state'
 # Off: --auto stays quiet even when due.
 "$BIN" tip off > /dev/null
 grep -q '^enabled = false' "$XDG_CONFIG_HOME/nirux/tips.toml" || fail 'tip off did not write the setting'
+head -n 1 "$XDG_CONFIG_HOME/nirux/tips.toml" | grep -q '^# NIRUX tips' || fail 'the comment is not on top'
 sed -i 's/^last_day=.*/last_day=1/' "$XDG_STATE_HOME/nirux/tips"
 before=$(sent)
 "$BIN" tip --auto

@@ -258,7 +258,7 @@ fn show_next(state: &mut tips::State, frequency: Frequency) -> Result<bool> {
 fn set_enabled(on: bool) -> Result<()> {
     let path = settings_path();
     let text = fs::read_to_string(&path).unwrap_or_else(|_| {
-        "# NIRUX tips (niructl tip, manual chapter 10). Written by niructl and NIRUSETTINGS.\n"
+        "# NIRUX tips (niructl tip, manual chapter 10). Written by niructl and NIRUSETTINGS.\n[tips]\n"
             .into()
     });
     let mut doc: toml_edit::DocumentMut = text
