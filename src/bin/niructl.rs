@@ -79,7 +79,7 @@ use x11rb::{
 };
 
 const USAGE: &str = "Usage: niructl status | tag N | movetotag N | \
-theme NAME | themes | theme-catalog | theme-import | theme-remove | theme-hide | theme-show | keys | monitors | reload | restart-bar | restart-wm [--check] | debug windows | session-dump | handoff-place [FILE|-] | autostart [list|snapshot|revive [--keep]] | bar top|bottom|hide|show|toggle|cycle|status | quit | save | save-session | \
+theme NAME | themes | theme-catalog | theme-import | theme-remove | theme-hide | theme-show | keys | monitors | reload | restart-bar | restart-wm [--check] | debug windows | session-dump | handoff-place [FILE|-] | autostart [list|snapshot|revive [--keep]] | bar top|bottom|hide|show|toggle|cycle|status | bar workspaces [show [all|occupied|active|none|next|prev]|style [numbers|retro|icons|words|roman|next|prev]] | quit | save | save-session | \
 layout NAME|columns 1|2|toggle | layout set NAME|next|prev | layout ratio set R | layout master set N | layout cfact F | layout scroll width 1/3|1/2|2/3|full|next|prev | layouts [--json] | window focus|close ID | \
 clear-session | brightness list [--json]|up|down [--display NAME]|set N [--display NAME|all]|status|info | nightlight on|off|toggle|status|temperature K|apply|watch | \
 compositor on|off|toggle|status | notifications | session [run] [--quiet] [--no-sleep-lock] [--only PARTS]|status | frugal [status] | \
@@ -10001,6 +10001,10 @@ fn run() -> Result<()> {
             return wallpaper_output(args.get(2..).unwrap_or_default());
         }
     }
+    // The bar's workspace view is NIRUBAR's own state: no display needed.
+    if cmd == "bar" && args.get(1).map(String::as_str) == Some("workspaces") {
+        return bar_workspaces(args.get(2..).unwrap_or_default());
+    }
     // Repair the configuration before touching X: a truncated file must be
     // fixed even when the theme cannot be applied (no display, WM not
     // running), otherwise the broken state survives until an unrelated
@@ -11289,6 +11293,36 @@ fn bar_command(
             Ok(())
         }
         None => Err("window manager did not apply the bar command".into()),
+    }
+}
+
+/// `niructl bar workspaces [show|style] [VALUE|next|prev]`: which workspaces
+/// the bar shows and their style. NIRUBAR keeps the choice (one for every
+/// screen) and shows the OSD; this checks the words and runs it.
+fn bar_workspaces(args: &[String]) -> Result<()> {
+    const WS_USAGE: &str = "usage: niructl bar workspaces [status | show [all|occupied|active|none|next|prev] | style [numbers|retro|icons|words|roman|next|prev]]";
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let valid = match words.as_slice() {
+        [] | ["status"] | ["show"] | ["style"] => true,
+        ["show", v] => matches!(*v, "all" | "occupied" | "active" | "none" | "next" | "prev"),
+        ["style", v] => matches!(
+            *v,
+            "numbers" | "retro" | "icons" | "words" | "roman" | "next" | "prev"
+        ),
+        _ => false,
+    };
+    if !valid {
+        return Err(WS_USAGE.into());
+    }
+    let bar = program("nirubar").ok_or("nirubar is not installed")?;
+    let status = std::process::Command::new(bar)
+        .arg("--workspaces")
+        .args(args)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        std::process::exit(status.code().unwrap_or(1))
     }
 }
 

@@ -2,6 +2,22 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.50.0 (2026-12-15)
+
+Bundles NIRUBAR 0.45.0: which workspaces the bar shows and their style.
+
+- Super+Alt+W cycles which workspaces the bar shows: all, occupied (with
+  windows and the active one), active, none. Super+Alt+Shift+W cycles the
+  style: numbers, retro (chrome block digits with a 150 ms transition),
+  icons, words, roman. Both keys were free in NIRUWM, NIRUX and the REAPER
+  studio keys. The cheat sheet lists them.
+- `niructl bar workspaces [status | show all|occupied|active|none|next|prev |
+  style numbers|retro|icons|words|roman|next|prev]` checks the words and
+  hands them to NIRUBAR (no display needed); a wrong word is an error.
+  tests/niructl-args.sh covers it.
+- `[bar.workspaces]` (show, style, animate, icons, words) is accepted in the
+  shared file and described in config.example.toml.
+
 ## 0.49.2 (2026-12-14)
 
 Bundles NIRUBAR 0.44.3: the default `dnd` bell renders only when Do Not

@@ -85,6 +85,8 @@ Run `niructl keys --update-doc docs/KEYBINDINGS.md` after changing a default.
 | `Super+Ctrl+,` | Previous layout |
 | `Super+Ctrl+.` | Next layout |
 | `Super+Alt+B` | Bar: top, bottom, hidden |
+| `Super+Alt+W` | Bar workspaces: all, with windows, active only, none |
+| `Super+Alt+Shift+W` | Bar workspace style: numbers, retro, icons, words, roman |
 | `Super+H` | Narrower master area |
 | `Super+L` | Wider master area |
 | `Super+I` | One more window in the master area |

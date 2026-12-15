@@ -652,6 +652,14 @@ impl Action {
         add("super+alt+p", "pip_toggle");
         add("super+ctrl+p", "pip_corner");
         add("super+alt+b", "bar_cycle");
+        // The bar's workspaces: which ones it shows (all, with windows,
+        // the active one, none) and their style (NIRUBAR 0.45). W as in
+        // workspaces; both free in NIRUWM, NIRUX and the REAPER keys.
+        add("super+alt+w", "shell niructl bar workspaces show next");
+        add(
+            "super+alt+shift+w",
+            "shell niructl bar workspaces style next",
+        );
         // The NIRUX demo (NIRUDEMO) and the screensaver right now.
         add("super+alt+d", "shell nirudemo");
         add("super+alt+z", "shell niructl screensaver");
@@ -1440,6 +1448,14 @@ fn describe_shell(command: &str) -> Option<(&'static str, &'static str)> {
         "niruio --window" => (
             "Apps and launchers",
             "Sound, microphones and cameras (NIRUIO)",
+        ),
+        "niructl bar workspaces show next" => (
+            "Layouts",
+            "Bar workspaces: all, with windows, active only, none",
+        ),
+        "niructl bar workspaces style next" => (
+            "Layouts",
+            "Bar workspace style: numbers, retro, icons, words, roman",
         ),
         _ => return None,
     })

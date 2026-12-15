@@ -48,4 +48,34 @@ for cmd in dnd audio bluetooth display powerprofile mode config "do"; do
   [ "$code" -ne 101 ] || fail "niructl $cmd panicked: $(cat "$T/err")"
   if grep -q panicked "$T/err"; then fail "niructl $cmd panicked: $(cat "$T/err")"; fi
 done
+# `bar workspaces` checks its words and hands them to NIRUBAR unchanged,
+# without a display; a wrong word is an error before NIRUBAR is asked.
+cat > "$T/bin/nirubar" <<'STUB'
+#!/bin/sh
+printf 'nirubar %s\n' "$*" >> "$NIRU_CALLS"
+echo occupied
+STUB
+chmod +x "$T/bin/nirubar"
+P=$T/bin
+for words in "" "status" "show" "style" "show next" "show prev" "show all" "show occupied" \
+  "show active" "show none" "style next" "style numbers" "style retro" "style icons" \
+  "style words" "style roman"; do
+  : > "$T/calls"
+  # shellcheck disable=SC2086 # the words are split on purpose
+  run bar workspaces $words >/dev/null 2>"$T/err" || fail "bar workspaces $words: $(cat "$T/err")"
+  [ "$(cat "$T/calls")" = "nirubar --workspaces${words:+ $words}" ] ||
+    fail "bar workspaces $words asked: $(cat "$T/calls")"
+done
+for words in "show sometimes" "style gothic" "colour red" "show all extra"; do
+  : > "$T/calls"
+  code=0
+  # shellcheck disable=SC2086
+  run bar workspaces $words >/dev/null 2>"$T/err" || code=$?
+  [ "$code" -ne 0 ] && [ "$code" -ne 101 ] || fail "bar workspaces $words exited $code"
+  [ ! -s "$T/calls" ] || fail "bar workspaces $words reached nirubar"
+done
+P=$T/empty
+code=0
+run bar workspaces >/dev/null 2>"$T/err" || code=$?
+[ "$code" -ne 0 ] && [ "$code" -ne 101 ] || fail "bar workspaces without nirubar exited $code"
 echo 'niructl-args: ok'
