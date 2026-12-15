@@ -1502,6 +1502,11 @@ pub struct Bar {
     /// NIRUBAR.
     #[allow(dead_code)]
     pub history: Option<toml::Value>,
+    /// `[bar.workspaces]`: which workspaces the bar shows and their style
+    /// (show, style, animate, icons, words). Read by NIRUBAR 0.45; accepted
+    /// here so the shared file loads.
+    #[allow(dead_code)]
+    pub workspaces: Option<toml::Value>,
     /// Visibility of the optional microphone module. Read by NIRUBAR.
     pub microphone_visibility: String,
     /// When the bar shows the desktop mode icon: `always` (default) or
@@ -1726,6 +1731,7 @@ impl Default for Bar {
             quiet_hide: Vec::new(),
             contextual: None,
             history: None,
+            workspaces: None,
             tags: default_tags(),
             workspace_layout: None,
             microphone_visibility: "always".into(),
