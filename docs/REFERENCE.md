@@ -41,6 +41,8 @@ niructl urgent [--json]        # windows that asked for attention, newest last
 niructl urgent focus           # go to the newest one (Super+Shift+U)
 niructl reopen-closed          # the last closed window again, on its workspace (Super+Shift+T)
 niructl closed [--json]        # the closed windows it would bring back, newest first
+niructl tip [next]             # a NIRUX tip now (tips come by themselves once a day)
+niructl tip --list|on|off|status   # every tip with your own keys; tips on or off
 niructl swallow on|off|toggle|status
 niructl studio on|off|toggle|status   # studio (DAW) mode for this session
 niructl present on [--pid PID]|off|status   # presenting: DND on, private bar modules hidden

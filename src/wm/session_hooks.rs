@@ -3,7 +3,10 @@
 //! - `nirux whats-new --notify`, once, about 8 s after a fresh session start
 //!   (not after a restart in place or a crash), when nirunotify is up;
 //! - `nirux resume-check --notify`, 3 s after the machine woke from sleep,
-//!   at most once a minute, also while the screen is locked.
+//!   at most once a minute, also while the screen is locked;
+//! - `niructl tip --auto` (NIRUWM 0.51), 90 s after a fresh session start
+//!   and 20 s after each unlock: it shows a NIRUX tip when one is due and the
+//!   moment is quiet, and otherwise exits at once (at most one a day).
 //!
 //! Sleep is noticed without logind: CLOCK_BOOTTIME counts suspended time and
 //! CLOCK_MONOTONIC does not, so their difference only grows across a suspend.
@@ -15,6 +18,11 @@ use std::time::{Duration, Instant};
 
 /// Delay after a fresh session start before `nirux whats-new --notify`.
 pub(crate) const WHATS_NEW_DELAY: Duration = Duration::from_secs(8);
+/// Delay after a fresh session start before `niructl tip --auto`: after the
+/// login's own notices (whats-new at 8 s, the session restore).
+pub(crate) const TIP_LOGIN_DELAY: Duration = Duration::from_secs(90);
+/// Delay after an unlock before `niructl tip --auto`.
+pub(crate) const TIP_UNLOCK_DELAY: Duration = Duration::from_secs(20);
 /// A growth of BOOTTIME minus MONOTONIC above this means the machine slept.
 pub(crate) const SLEEP_JUMP: Duration = Duration::from_secs(5);
 /// Delay after the wake-up is noticed before `nirux resume-check --notify`.
@@ -39,6 +47,8 @@ pub(crate) struct SessionHooks {
     resume_at: Option<Instant>,
     /// When the last resume check was started.
     last_resume: Option<Instant>,
+    /// When to run `niructl tip --auto`.
+    tip_at: Option<Instant>,
 }
 
 /// What a tick asks the window manager to start.
@@ -46,6 +56,8 @@ pub(crate) struct SessionHooks {
 pub(crate) enum Hook {
     WhatsNew,
     ResumeCheck,
+    /// `niructl tip --auto` (not a `nirux` command).
+    Tip,
 }
 
 impl SessionHooks {
@@ -53,6 +65,7 @@ impl SessionHooks {
     pub(crate) fn new(fresh: bool, now: Instant) -> Self {
         Self {
             whats_new_at: fresh.then(|| now + WHATS_NEW_DELAY),
+            tip_at: fresh.then(|| now + TIP_LOGIN_DELAY),
             ..Self::default()
         }
     }
@@ -61,9 +74,17 @@ impl SessionHooks {
     /// from sleep is noticed by the clock-change timer (see
     /// [`ClockChange`]) or, at the latest, on the event loop's idle tick.
     pub(crate) fn next_due(&self) -> Option<Instant> {
-        match (self.whats_new_at, self.resume_at) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
+        [self.whats_new_at, self.resume_at, self.tip_at]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// The screen was unlocked: a tip may be due a little later. A tip
+    /// already waiting (the login's) keeps its time.
+    pub(crate) fn unlocked(&mut self, now: Instant) {
+        if self.tip_at.is_none() {
+            self.tip_at = Some(now + TIP_UNLOCK_DELAY);
         }
     }
 
@@ -82,6 +103,10 @@ impl SessionHooks {
                 }
             }
             self.last_offset = Some(offset);
+        }
+        if self.tip_at.is_some_and(|at| now >= at) {
+            self.tip_at = None;
+            due.push(Hook::Tip);
         }
         if self.resume_at.is_some_and(|at| now >= at) {
             self.resume_at = None;
@@ -210,6 +235,7 @@ impl Hook {
         match self {
             Hook::WhatsNew => &["whats-new", "--notify"],
             Hook::ResumeCheck => &["resume-check", "--notify"],
+            Hook::Tip => &["tip", "--auto"],
         }
     }
 }
@@ -239,12 +265,30 @@ mod tests {
         assert!(fresh.tick(t0 + s(7), Some(s(0))).is_empty());
         assert_eq!(fresh.tick(t0 + s(8), Some(s(0))), vec![Hook::WhatsNew]);
         assert!(fresh.tick(t0 + s(9), Some(s(0))).is_empty());
+        assert_eq!(fresh.tick(t0 + s(90), Some(s(0))), vec![Hook::Tip]);
         assert!(fresh.tick(t0 + s(600), Some(s(0))).is_empty());
 
         let mut restarted = SessionHooks::new(false, t0);
         for n in 0..30 {
             assert!(restarted.tick(t0 + s(n), Some(s(0))).is_empty());
         }
+    }
+
+    #[test]
+    fn a_tip_may_follow_each_unlock() {
+        let t0 = Instant::now();
+        let mut h = SessionHooks::new(false, t0);
+        assert_eq!(h.next_due(), None);
+        h.unlocked(t0 + s(5));
+        // A second unlock before it ran keeps the first time.
+        h.unlocked(t0 + s(10));
+        assert_eq!(h.next_due(), Some(t0 + s(25)));
+        assert!(h.tick(t0 + s(24), Some(s(0))).is_empty());
+        assert_eq!(h.tick(t0 + s(25), Some(s(0))), vec![Hook::Tip]);
+        assert_eq!(h.next_due(), None);
+        h.unlocked(t0 + s(100));
+        assert_eq!(h.tick(t0 + s(120), Some(s(0))), vec![Hook::Tip]);
+        assert_eq!(Hook::Tip.args(), ["tip", "--auto"]);
     }
 
     #[test]
