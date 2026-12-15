@@ -1887,14 +1887,24 @@ impl Wm {
         };
         for hook in due {
             use std::os::unix::process::CommandExt;
-            match Command::new(&nirux)
+            // Tips are niructl's; the rest are nirux commands.
+            let program = if hook == session_hooks::Hook::Tip {
+                std::path::PathBuf::from("niructl")
+            } else {
+                nirux.clone()
+            };
+            match Command::new(&program)
                 .args(hook.args())
                 .stdin(std::process::Stdio::null())
                 .process_group(0)
                 .spawn()
             {
                 Ok(child) => self.children.push(child),
-                Err(e) => eprintln!("niruwm: cannot start nirux {}: {e}", hook.args()[0]),
+                Err(e) => eprintln!(
+                    "niruwm: cannot start {} {}: {e}",
+                    program.display(),
+                    hook.args()[0]
+                ),
             }
         }
     }

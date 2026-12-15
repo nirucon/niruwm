@@ -866,6 +866,8 @@ impl Wm {
             } else {
                 self.keys_released = false;
                 self.grab()?;
+                // A tip may be due (`niructl tip --auto` decides).
+                self.session_hooks.unlocked(std::time::Instant::now());
             }
             self.c.flush()?;
         } else if e.type_ == self.atom("_NET_CURRENT_DESKTOP") {

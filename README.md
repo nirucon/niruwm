@@ -362,6 +362,20 @@ switching screen and workspace or showing its scratchpad; the focus clears
 the mark. Activation requests (`_NET_ACTIVE_WINDOW`) from pagers, window
 switchers and notifications are always honoured, so they never need a mark.
 
+### Tips
+
+At the first login or unlock of the day NIRUWM starts `niructl tip --auto`
+(90 s after a fresh login, 20 s after an unlock). When a tip is due and the
+moment is quiet (unlocked, Do Not Disturb off, the default or evening desktop
+mode) it shows one short NIRUX tip as a low notification from NIRUX, with
+"Show more" (the manual section), "Next tip" and "Turn off tips"; otherwise it
+exits and the next unlock tries again. Nothing keeps running. The tips come
+from the NIRUX manual (`current/manual/tips.toml`) plus one per default key
+binding, always with your own keys. `niructl tip` shows one now, `niructl tip
+--list` lists them, `niructl tip on|off|status`. Settings: `[tips] enabled`
+and `frequency` (daily, weekly, updates) in `~/.config/nirux/tips.toml`; the
+state is `~/.local/state/nirux/tips`. Nothing leaves the machine.
+
 ### Reopening closed windows
 
 `Super+Shift+T` (or `niructl reopen-closed`) starts the last closed window

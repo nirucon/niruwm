@@ -20,6 +20,8 @@ mod config_tools;
 mod ctl_brightness;
 #[path = "../ctl/modes.rs"]
 mod ctl_modes;
+#[path = "../ctl/tips.rs"]
+mod ctl_tips;
 #[path = "../ddc.rs"]
 mod ddc;
 #[path = "../desktop_mode.rs"]
@@ -54,6 +56,8 @@ mod session_state;
 mod studio;
 #[path = "../subscribe.rs"]
 mod subscribe;
+#[path = "../tips.rs"]
+mod tips;
 #[path = "../wallpaper.rs"]
 #[allow(dead_code)] // status resolves assets without applying a wallpaper.
 mod wallpaper;
@@ -97,7 +101,7 @@ powerprofile status|list|set NAME|next|auto|watch | \
 do ACTION [ARG...]|do goto MONITOR TAG [WINDOW]|do --list [--json] | \
 focus left|right|up|down | swap left|right|up|down | resize left|right|up|down | tag back | \
 mark set|jump|goto|swap [X]|clear [X]|list [--json] | keymode NAME|default|status | subscribe [--events LIST] | \
-reopen-closed | closed [--json] | \
+reopen-closed | closed [--json] | tip [next|--list|on|off|status] | \
 pip toggle|corner | \
 lock [--manual|--silent|--reason NAME] | screensaver | logout | suspend | reboot | shutdown | update-shutdown | update-reboot | dnd on|off|toggle|status|meeting|hold [--minutes N|--until HH:MM] | \
 audio status [--json]|outputs|sources [--json]|output ID|next|source ID|next|input ID|next|mute|mic-status [--json]|mic-mute [on|off|toggle]|mic-level up|down|set N|mic-test [SECONDS] [--json] [--keep]|volume up|down | \
@@ -9962,6 +9966,10 @@ fn run() -> Result<()> {
             | "input"
     ) {
         return offline(cmd);
+    }
+    // Tips read local files; only `--auto` looks at the session.
+    if cmd == "tip" {
+        return ctl_tips::tip_command(args.get(1..).unwrap_or_default());
     }
     if cmd == "config" {
         return config_command(args.get(1..).unwrap_or_default());

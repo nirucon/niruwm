@@ -31,7 +31,7 @@ fn root_text_long(
 }
 
 /// The `mode` object the window manager publishes in `_NIRUWM_STATE`.
-fn published_mode() -> Option<serde_json::Value> {
+pub(crate) fn published_mode() -> Option<serde_json::Value> {
     let (c, s) = x11rb::connect(None).ok()?;
     let root = c.setup().roots[s].root;
     let text = root_text_long(&c, root, "_NIRUWM_STATE")?;
