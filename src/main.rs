@@ -6,6 +6,7 @@ mod bindings;
 mod config;
 #[allow(dead_code)] // the effects are applied by niructl
 mod desktop_mode;
+mod events_log;
 mod doctor;
 mod keyboard;
 mod layout;
@@ -114,7 +115,7 @@ fn main() {
         // `niructl restart-wm`: the bars are stopped (the manager was dropped)
         // and niruwm-session runs the installed binary again.
         Ok(true) => std::process::exit(wm::RESTART_STATUS),
-        Ok(false) => {}
+        Ok(false) => crate::events_log::record("wm", "stop"),
         Err(e) => {
             // A session that ends without a word is the worst possible outcome:
             // the bar appears for a moment and the screen goes black. Say what

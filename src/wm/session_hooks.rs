@@ -49,6 +49,9 @@ pub(crate) struct SessionHooks {
     last_resume: Option<Instant>,
     /// When to run `niructl tip --auto`.
     tip_at: Option<Instant>,
+    /// How long the machine slept, noticed on the last tick (for the
+    /// weekly report's event log); taken by the window manager.
+    pub(crate) slept_for: Option<Duration>,
 }
 
 /// What a tick asks the window manager to start.
@@ -98,8 +101,11 @@ impl SessionHooks {
         }
         if let Some(offset) = offset {
             if let Some(previous) = self.last_offset {
-                if slept(previous, offset) && self.resume_at.is_none() {
-                    self.resume_at = Some(now + RESUME_DELAY);
+                if slept(previous, offset) {
+                    self.slept_for = Some(offset.saturating_sub(previous));
+                    if self.resume_at.is_none() {
+                        self.resume_at = Some(now + RESUME_DELAY);
+                    }
                 }
             }
             self.last_offset = Some(offset);

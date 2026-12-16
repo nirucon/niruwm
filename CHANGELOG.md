@@ -2,6 +2,18 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.51.1 (2026-12-16)
+
+### Added
+
+- A small event record for the NIRUX weekly report (`nirux report week`):
+  `~/.local/state/nirux/events.log` gets one line when the session starts
+  (with the boot time, for the time from boot to the desktop), restarts in
+  place, starts again after a crash or ends, when the bar crashes and is
+  started again, when the desktop mode changes (its name only) and when the
+  machine wakes from sleep (how long it slept). Only numbers and mode names,
+  never window titles; written on these events only, kept under 128 KiB.
+
 ## 0.51.0 (2026-12-15)
 
 ### Added

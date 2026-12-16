@@ -809,6 +809,12 @@ impl Wm {
         // time: they are still running.
         if restarted && restart_state.is_none() {
             eprintln!("niruwm: started again after a crash; keeping the open windows");
+            crate::events_log::record("wm", "crash");
+        } else if restarted {
+            crate::events_log::record("wm", "restart");
+        } else {
+            let boot = crate::events_log::boot_time().unwrap_or(0);
+            crate::events_log::record("wm", &format!("start:{boot}"));
         }
         wm.present_startup();
         if wm.cfg.restore_session && !restarted {
@@ -1500,11 +1506,16 @@ impl Wm {
             return;
         }
         let mut dead = self.bars.is_empty();
+        let mut crashed = false;
         for child in &mut self.bars {
             if let Ok(Some(status)) = child.try_wait() {
                 eprintln!("niruwm: the bar exited ({status}); starting it again");
                 dead = true;
+                crashed = true;
             }
+        }
+        if crashed {
+            crate::events_log::record("bar", "crash");
         }
         if !dead {
             return;
@@ -1880,6 +1891,9 @@ impl Wm {
         let due = self
             .session_hooks
             .tick(std::time::Instant::now(), session_hooks::suspended_offset());
+        if let Some(slept) = self.session_hooks.slept_for.take() {
+            crate::events_log::record("slept", &slept.as_secs().to_string());
+        }
         if due.is_empty() {
             return;
         }

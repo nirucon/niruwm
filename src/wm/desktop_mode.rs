@@ -232,6 +232,14 @@ impl Wm {
         if let Err(e) = self.publish_root8(dm::STATE, utf8, text.as_bytes()) {
             eprintln!("niruwm: cannot publish the desktop mode: {e}");
         }
+        // For the weekly report: which mode is in effect from now on.
+        let name = self
+            .desk
+            .manual
+            .as_ref()
+            .map(|m| dm::canonical(&m.name).to_string())
+            .unwrap_or_else(|| dm::DEFAULT.to_string());
+        crate::events_log::record("mode", &name);
         // Kept across a reboot.
         let path = dm::state_file();
         let kept = if text.is_empty() {
