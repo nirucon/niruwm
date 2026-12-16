@@ -2,6 +2,16 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.51.2 (2026-12-16)
+
+### Changed
+
+- Bundles NIRUBAR 0.47.0 (the calmer power hog icon: averages over a
+  window, hysteresis, icon only, and day totals for the weekly report).
+- `config.example.toml` describes the new `[bar.powerhog]` keys and
+  defaults (`cpu_percent = 80`, `wakeups = 2000`, `window_seconds = 120`,
+  `clear_percent = 50`, `min_shown_seconds = 60`).
+
 ## 0.51.1 (2026-12-16)
 
 ### Added
