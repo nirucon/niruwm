@@ -23,7 +23,9 @@ const MAX_BYTES: u64 = 128 * 1024;
 fn path() -> PathBuf {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state"));
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")
+        });
     base.join("nirux/events.log")
 }
 
@@ -47,7 +49,13 @@ pub(crate) fn boot_time() -> Option<u64> {
 pub(crate) fn line(at: u64, kind: &str, value: &str) -> String {
     let clean: String = value
         .chars()
-        .map(|c| if c.is_whitespace() || c.is_control() { '_' } else { c })
+        .map(|c| {
+            if c.is_whitespace() || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     if clean.is_empty() {
         format!("{at} {kind}")
@@ -74,7 +82,10 @@ fn append(path: &std::path::Path, text: &str) -> std::io::Result<()> {
         std::fs::write(&temp, format!("{keep}\n"))?;
         std::fs::rename(&temp, path)?;
     }
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
     writeln!(f, "{text}")
 }
 

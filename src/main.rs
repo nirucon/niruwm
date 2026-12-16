@@ -6,8 +6,8 @@ mod bindings;
 mod config;
 #[allow(dead_code)] // the effects are applied by niructl
 mod desktop_mode;
-mod events_log;
 mod doctor;
+mod events_log;
 mod keyboard;
 mod layout;
 mod logcap;
