@@ -6,7 +6,12 @@
 //!   at most once a minute, also while the screen is locked;
 //! - `niructl tip --auto` (NIRUWM 0.51), 90 s after a fresh session start
 //!   and 20 s after each unlock: it shows a NIRUX tip when one is due and the
-//!   moment is quiet, and otherwise exits at once (at most one a day).
+//!   moment is quiet, and otherwise exits at once (at most one a day);
+//! - `niructl auto-reload --trigger unlock` (NIRUWM 0.52), 3 s after an
+//!   unlock while a NIRUX update waits to be loaded
+//!   (`~/.local/share/nirux/reload-pending`), and with
+//!   `[update] auto_reload = "idle"` a look once a minute whether the user
+//!   has been away long enough (`--trigger idle`; see `src/auto_reload.rs`).
 //!
 //! Sleep is noticed without logind: CLOCK_BOOTTIME counts suspended time and
 //! CLOCK_MONOTONIC does not, so their difference only grows across a suspend.
@@ -29,11 +34,31 @@ pub(crate) const SLEEP_JUMP: Duration = Duration::from_secs(5);
 pub(crate) const RESUME_DELAY: Duration = Duration::from_secs(3);
 /// At most one resume check per this much awake time.
 pub(crate) const RESUME_DEBOUNCE: Duration = Duration::from_secs(60);
+/// Delay after an unlock before a waiting reload: the lock screen hands the
+/// keyboard back first.
+pub(crate) const RELOAD_UNLOCK_DELAY: Duration = Duration::from_secs(3);
+/// How often `auto_reload = "idle"` looks at the idle time.
+pub(crate) const RELOAD_IDLE_EVERY: Duration = Duration::from_secs(60);
 
 /// True when the suspended time grew by more than [`SLEEP_JUMP`] between two
 /// readings of BOOTTIME minus MONOTONIC.
 pub(crate) fn slept(previous: Duration, current: Duration) -> bool {
     current.saturating_sub(previous) > SLEEP_JUMP
+}
+
+/// `NIRUWM_RELOAD_IDLE_TEST=1` (tests/auto-reload.sh only): a look every
+/// second, and a configured minute counts as a second.
+pub(crate) fn reload_idle_test() -> bool {
+    static TEST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TEST.get_or_init(|| std::env::var_os("NIRUWM_RELOAD_IDLE_TEST").is_some_and(|v| v == "1"))
+}
+
+fn reload_idle_every() -> Duration {
+    if reload_idle_test() {
+        Duration::from_secs(1)
+    } else {
+        RELOAD_IDLE_EVERY
+    }
 }
 
 /// The state behind both hooks. Times are monotonic instants (awake time).
@@ -49,6 +74,10 @@ pub(crate) struct SessionHooks {
     last_resume: Option<Instant>,
     /// When to run `niructl tip --auto`.
     tip_at: Option<Instant>,
+    /// When to run `niructl auto-reload --trigger unlock`.
+    reload_at: Option<Instant>,
+    /// When to look whether an idle reload is due (`auto_reload = "idle"`).
+    reload_look_at: Option<Instant>,
     /// How long the machine slept, noticed on the last tick (for the
     /// weekly report's event log); taken by the window manager.
     pub(crate) slept_for: Option<Duration>,
@@ -61,6 +90,11 @@ pub(crate) enum Hook {
     ResumeCheck,
     /// `niructl tip --auto` (not a `nirux` command).
     Tip,
+    /// `niructl auto-reload --trigger unlock`.
+    ReloadUnlock,
+    /// Look at the idle time; the window manager decides whether to start
+    /// `niructl auto-reload --trigger idle`.
+    ReloadIdleLook,
 }
 
 impl SessionHooks {
@@ -77,10 +111,16 @@ impl SessionHooks {
     /// from sleep is noticed by the clock-change timer (see
     /// [`ClockChange`]) or, at the latest, on the event loop's idle tick.
     pub(crate) fn next_due(&self) -> Option<Instant> {
-        [self.whats_new_at, self.resume_at, self.tip_at]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.whats_new_at,
+            self.resume_at,
+            self.tip_at,
+            self.reload_at,
+            self.reload_look_at,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// The screen was unlocked: a tip may be due a little later. A tip
@@ -88,6 +128,20 @@ impl SessionHooks {
     pub(crate) fn unlocked(&mut self, now: Instant) {
         if self.tip_at.is_none() {
             self.tip_at = Some(now + TIP_UNLOCK_DELAY);
+        }
+    }
+
+    /// The screen was unlocked and a reload waits: start it shortly.
+    pub(crate) fn reload_after_unlock(&mut self, now: Instant) {
+        self.reload_at = Some(now + RELOAD_UNLOCK_DELAY);
+    }
+
+    /// `auto_reload = "idle"` on: look once a minute; off: stop looking.
+    pub(crate) fn watch_idle_reload(&mut self, now: Instant, on: bool) {
+        if !on {
+            self.reload_look_at = None;
+        } else if self.reload_look_at.is_none() {
+            self.reload_look_at = Some(now + reload_idle_every());
         }
     }
 
@@ -113,6 +167,15 @@ impl SessionHooks {
         if self.tip_at.is_some_and(|at| now >= at) {
             self.tip_at = None;
             due.push(Hook::Tip);
+        }
+        if self.reload_at.is_some_and(|at| now >= at) {
+            self.reload_at = None;
+            due.push(Hook::ReloadUnlock);
+        }
+        if self.reload_look_at.is_some_and(|at| now >= at) {
+            // The window manager looks and calls watch_idle_reload again.
+            self.reload_look_at = None;
+            due.push(Hook::ReloadIdleLook);
         }
         if self.resume_at.is_some_and(|at| now >= at) {
             self.resume_at = None;
@@ -242,6 +305,8 @@ impl Hook {
             Hook::WhatsNew => &["whats-new", "--notify"],
             Hook::ResumeCheck => &["resume-check", "--notify"],
             Hook::Tip => &["tip", "--auto"],
+            Hook::ReloadUnlock => &["auto-reload", "--trigger", "unlock"],
+            Hook::ReloadIdleLook => &["auto-reload", "--trigger", "idle"],
         }
     }
 }
@@ -350,6 +415,37 @@ mod tests {
             h.tick(t0 + s(8), Some(s(30))),
             vec![Hook::WhatsNew, Hook::ResumeCheck]
         );
+    }
+
+    #[test]
+    fn a_waiting_reload_follows_the_unlock() {
+        let t0 = Instant::now();
+        let mut h = SessionHooks::new(false, t0);
+        h.reload_after_unlock(t0);
+        assert_eq!(h.next_due(), Some(t0 + s(3)));
+        assert!(h.tick(t0 + s(2), Some(s(0))).is_empty());
+        assert_eq!(h.tick(t0 + s(3), Some(s(0))), vec![Hook::ReloadUnlock]);
+        assert!(h.tick(t0 + s(4), Some(s(0))).is_empty(), "once");
+        assert_eq!(
+            Hook::ReloadUnlock.args(),
+            ["auto-reload", "--trigger", "unlock"]
+        );
+    }
+
+    #[test]
+    fn the_idle_reload_looks_once_a_minute_while_on() {
+        let t0 = Instant::now();
+        let mut h = SessionHooks::new(false, t0);
+        h.watch_idle_reload(t0, true);
+        // Asked again: the first look keeps its time.
+        h.watch_idle_reload(t0 + s(30), true);
+        assert_eq!(h.next_due(), Some(t0 + s(60)));
+        assert_eq!(h.tick(t0 + s(60), Some(s(0))), vec![Hook::ReloadIdleLook]);
+        assert_eq!(h.next_due(), None, "the window manager schedules the next");
+        h.watch_idle_reload(t0 + s(60), true);
+        assert_eq!(h.next_due(), Some(t0 + s(120)));
+        h.watch_idle_reload(t0 + s(61), false);
+        assert_eq!(h.next_due(), None);
     }
 
     #[test]

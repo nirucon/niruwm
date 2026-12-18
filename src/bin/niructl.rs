@@ -6,6 +6,8 @@
 #[path = "../stdout.rs"]
 #[macro_use]
 mod stdout;
+#[path = "../auto_reload.rs"]
+mod auto_reload;
 #[path = "../backlight.rs"]
 mod backlight;
 #[path = "../bindings.rs"]
@@ -16,6 +18,8 @@ mod bindings;
 mod config;
 #[path = "../config_tools.rs"]
 mod config_tools;
+#[path = "../ctl/auto_reload.rs"]
+mod ctl_auto_reload;
 #[path = "../ctl/brightness.rs"]
 mod ctl_brightness;
 #[path = "../ctl/modes.rs"]
@@ -101,7 +105,7 @@ powerprofile status|list|set NAME|next|auto|watch | \
 do ACTION [ARG...]|do goto MONITOR TAG [WINDOW]|do --list [--json] | \
 focus left|right|up|down | swap left|right|up|down | resize left|right|up|down | tag back | \
 mark set|jump|goto|swap [X]|clear [X]|list [--json] | keymode NAME|default|status | subscribe [--events LIST] | \
-reopen-closed | closed [--json] | tip [next|--list|on|off|status] | \
+reopen-closed | closed [--json] | tip [next|--list|on|off|status] | auto-reload [status] | \
 pip toggle|corner | \
 lock [--manual|--silent|--reason NAME] | screensaver | logout | suspend | reboot | shutdown | update-shutdown | update-reboot | dnd on|off|toggle|status|meeting|hold [--minutes N|--until HH:MM] | \
 audio status [--json]|outputs|sources [--json]|output ID|next|source ID|next|input ID|next|mute|mic-status [--json]|mic-mute [on|off|toggle]|mic-level up|down|set N|mic-test [SECONDS] [--json] [--keep]|volume up|down | \
@@ -9966,6 +9970,10 @@ fn run() -> Result<()> {
             | "input"
     ) {
         return offline(cmd);
+    }
+    // The reload after an update (NIRUWM 0.52); status works without X.
+    if cmd == "auto-reload" {
+        return ctl_auto_reload::command(args.get(1..).unwrap_or_default());
     }
     // Tips read local files; only `--auto` looks at the session.
     if cmd == "tip" {

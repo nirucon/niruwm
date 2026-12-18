@@ -743,6 +743,11 @@ impl Wm {
         // set with `niructl swallow`, which the root window still carries.
         let restarted = std::env::var_os("NIRUWM_RESTARTED").is_some_and(|v| v == "1");
         wm.session_hooks = session_hooks::SessionHooks::new(!restarted, std::time::Instant::now());
+        // `[update] auto_reload = "idle"`: look at the idle time once a minute.
+        wm.session_hooks.watch_idle_reload(
+            std::time::Instant::now(),
+            crate::auto_reload::load_settings().0.mode == crate::auto_reload::Mode::Idle,
+        );
         wm.swallow_enabled = if restarted {
             swallow::published_switch(&wm).unwrap_or(wm.cfg.swallow.enabled)
         } else {
@@ -1902,9 +1907,13 @@ impl Wm {
             return;
         };
         for hook in due {
+            use session_hooks::Hook;
             use std::os::unix::process::CommandExt;
-            // Tips are niructl's; the rest are nirux commands.
-            let program = if hook == session_hooks::Hook::Tip {
+            if hook == Hook::ReloadIdleLook && !self.idle_reload_due() {
+                continue;
+            }
+            // Tips and the reload are niructl's; the rest are nirux commands.
+            let program = if matches!(hook, Hook::Tip | Hook::ReloadUnlock | Hook::ReloadIdleLook) {
                 std::path::PathBuf::from("niructl")
             } else {
                 nirux.clone()
@@ -1922,6 +1931,46 @@ impl Wm {
                     hook.args()[0]
                 ),
             }
+        }
+    }
+
+    /// `auto_reload = "idle"`: whether a waiting reload may start now (the
+    /// screen unlocked and no input for the configured minutes; niructl
+    /// checks the rest). Schedules the next look while the setting is on.
+    pub(crate) fn idle_reload_due(&mut self) -> bool {
+        let (settings, _) = crate::auto_reload::load_settings();
+        let on = settings.mode == crate::auto_reload::Mode::Idle;
+        let now = std::time::Instant::now();
+        self.session_hooks.watch_idle_reload(now, on);
+        if !on || self.keys_released || !crate::auto_reload::pending() {
+            return false;
+        }
+        use x11rb::protocol::screensaver::ConnectionExt as _;
+        // The X server's idle time: programs that keep the screen awake
+        // (a video, a call) reset it, which is right here too.
+        let idle_ms = self
+            .c
+            .screensaver_query_info(self.root)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .map(|r| u64::from(r.ms_since_user_input));
+        let minute = if session_hooks::reload_idle_test() {
+            1_000
+        } else {
+            60_000
+        };
+        idle_ms.is_some_and(|ms| ms >= u64::from(settings.idle_minutes) * minute)
+    }
+
+    /// The screen was unlocked: a waiting reload starts shortly, and the
+    /// idle look follows the setting as it is now.
+    pub(crate) fn reload_after_unlock(&mut self) {
+        let now = std::time::Instant::now();
+        let (settings, _) = crate::auto_reload::load_settings();
+        self.session_hooks
+            .watch_idle_reload(now, settings.mode == crate::auto_reload::Mode::Idle);
+        if settings.mode != crate::auto_reload::Mode::Off && crate::auto_reload::pending() {
+            self.session_hooks.reload_after_unlock(now);
         }
     }
 

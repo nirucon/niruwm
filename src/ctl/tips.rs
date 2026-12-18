@@ -293,6 +293,18 @@ pub(crate) fn tip_command(args: &[String]) -> Result<()> {
             Ok(())
         }
         Some("--auto") => {
+            // An older NIRUWM runs this after each unlock and at login, but
+            // knows nothing of the reload after an update (NIRUWM 0.52):
+            // this is where the first update to it gets its reload. A
+            // reload started now is enough for this moment.
+            if crate::ctl_auto_reload::manager_without_hook()
+                && crate::ctl_auto_reload::trigger(
+                    crate::auto_reload::Trigger::Unlock,
+                    args.iter().any(|a| a == "--verbose"),
+                )
+            {
+                return Ok(());
+            }
             let settings = load_settings()?;
             if !enabled(&settings).0 {
                 return Ok(());

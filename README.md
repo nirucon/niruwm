@@ -74,6 +74,10 @@ the same commands, the same history file and the same gestures.
 - Session handoff: `niructl session-dump` describes the open windows and
   workspaces as JSON, and pending placements put windows that are about to
   open exactly there. NIRULINK uses both for `nirux handoff HOST`.
+- The desktop reloads by itself after a NIRUX update over SSH or at night
+  (NIRUWM 0.52): after the next unlock, or idle, never in a meeting, in
+  fullscreen or while REAPER runs (`[update] auto_reload` in
+  `~/.config/nirux/update.toml`, `niructl auto-reload status`).
 - Update without logging out: `niructl restart-wm` runs the installed NIRUWM
   in the same session. Every window keeps its screen, workspace, floating or
   tiled state, place in the layout and focus; each workspace keeps its layout;

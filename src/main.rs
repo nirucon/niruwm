@@ -1,6 +1,7 @@
 #[macro_use]
 mod stdout;
 mod auto_meeting;
+mod auto_reload;
 mod bindings;
 #[allow(dead_code)] // the catalogue is consumed by other binaries
 mod config;

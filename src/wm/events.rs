@@ -876,6 +876,8 @@ impl Wm {
                 self.grab()?;
                 // A tip may be due (`niructl tip --auto` decides).
                 self.session_hooks.unlocked(std::time::Instant::now());
+                // A NIRUX update may wait to be loaded (NIRUWM 0.52).
+                self.reload_after_unlock();
             }
             self.c.flush()?;
         } else if e.type_ == self.atom("_NET_CURRENT_DESKTOP") {

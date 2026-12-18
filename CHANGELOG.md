@@ -2,6 +2,33 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.52.0 (2026-12-18)
+
+### Added
+
+- The desktop reloads by itself after a NIRUX update. `nirux update` run
+  without the session's display (over SSH, a rollout, the nightly update)
+  leaves `~/.local/share/nirux/reload-pending`; NIRUWM then restarts in
+  place at a safe moment, every window, workspace and layout kept, and
+  NIRUNOTIFY says "NIRUX updated to X: desktop reloaded". Set in
+  `~/.config/nirux/update.toml`: `[update] auto_reload = "unlock"` (the
+  default: 3 s after the next unlock), `"idle"` (also after
+  `auto_reload_idle_minutes`, default 10, without input while unlocked) or
+  `"off"`. Never while locked, with a fullscreen window shown, in a desktop
+  mode other than default or evening, with studio mode or a presentation
+  holding the screen awake, or while REAPER runs or NIRUCLIP or OBS
+  records; it then waits for the next unlock. It runs once: the marker is
+  taken before the restart, and one older than the running manager is
+  removed. A failed restart leaves a notification with the fix.
+- `niructl auto-reload status` shows the setting, what waits and why;
+  `niructl auto-reload --trigger unlock|idle` is what NIRUWM starts.
+- `niructl tip --auto`, which an older NIRUWM runs after each unlock,
+  applies a waiting reload under a manager older than 0.52, so the first
+  update to this version is loaded the same way.
+- tests/auto-reload.sh: the whole path in a private Xvfb (unlock, never
+  twice, stale marker, meeting mode, fullscreen, REAPER, idle, off, and an
+  older NIRUWM with the new niructl).
+
 ## 0.51.2 (2026-12-16)
 
 ### Changed
