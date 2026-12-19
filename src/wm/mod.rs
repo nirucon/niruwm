@@ -2,6 +2,7 @@ mod attention;
 mod clients;
 mod debug;
 mod desktop_mode;
+mod display_wake;
 mod events;
 mod handoff;
 mod keys;
@@ -436,6 +437,8 @@ pub(crate) struct Wm {
     pub(crate) overview: overview::Overview,
     /// `nirux whats-new` after login and `nirux resume-check` after sleep.
     pub(crate) session_hooks: session_hooks::SessionHooks,
+    /// The look at the screens after a DPMS wake (`display_wake.rs`).
+    pub(crate) display_wake: display_wake::WakeWatch,
     /// The binding mode in effect (`modes.rs`); empty for the normal keys.
     pub(crate) mode: String,
     /// A chord or a mark letter waiting for its next key.
@@ -720,6 +723,7 @@ impl Wm {
             restart_saved: HashMap::new(),
             overview: overview::Overview::default(),
             session_hooks: session_hooks::SessionHooks::default(),
+            display_wake: display_wake::WakeWatch::default(),
             mode: String::new(),
             pending: None,
             keymap: Vec::new(),
@@ -748,6 +752,8 @@ impl Wm {
             std::time::Instant::now(),
             crate::auto_reload::load_settings().0.mode == crate::auto_reload::Mode::Idle,
         );
+        // DPMS wakes, for the look at the screens after them.
+        wm.watch_dpms();
         wm.swallow_enabled = if restarted {
             swallow::published_switch(&wm).unwrap_or(wm.cfg.swallow.enabled)
         } else {
@@ -1898,6 +1904,9 @@ impl Wm {
             .tick(std::time::Instant::now(), session_hooks::suspended_offset());
         if let Some(slept) = self.session_hooks.slept_for.take() {
             crate::events_log::record("slept", &slept.as_secs().to_string());
+            // The screens woke with the machine: look at them as after a
+            // DPMS wake.
+            self.display_wake.resumed(std::time::Instant::now());
         }
         if due.is_empty() {
             return;

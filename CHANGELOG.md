@@ -2,6 +2,33 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## Unreleased
+
+### Fixed
+
+- A screen that did not wake from DPMS off is brought back. On a laptop
+  with an ultrawide screen behind a dock (DisplayPort MST, `DP-1-1`) the
+  screen stayed black after `dpms force on` although X said "Monitor is
+  On", until its power was switched off and on. NIRUWM now hears every DPMS
+  change (DPMS 1.2 `InfoNotify`, so also the wake X does by itself on
+  input) and every resume from sleep, and 3 seconds later looks at each
+  screen X drives: RandR `link-status` and the kernel connector in
+  `/sys/class/drm` that RandR's `CONNECTOR_ID` names (status, enabled,
+  dpms, EDID). One line per screen goes to the session log. A screen that
+  did not wake (link Bad, or the kernel connector disconnected, without an
+  encoder, not DPMS On or without EDID) is re-set once: its CRTC off and on
+  with the same mode, position, rotation and outputs, under a server grab.
+  A second look only reports; a screen that woke is never touched.
+
+### Added
+
+- `[idle] display_wake_check` (default `true`): `false` or `"off"` turns
+  the check off, `"mst"` also re-sets every DisplayPort MST screen once
+  after each wake, for a dock whose screen stays black although the check
+  finds nothing wrong. See "Screens after a DPMS wake" in
+  docs/REFERENCE.md. The key is in `[idle]`, whose keys NIRUBAR does not
+  check, so the bar accepts it without a new release.
+
 ## 0.53.0 (2026-12-19)
 
 ### Changed

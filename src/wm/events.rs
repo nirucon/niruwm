@@ -124,6 +124,7 @@ impl Wm {
             .present_watching
             .then(|| self.present_checked + Duration::from_secs(1)));
         at(self.session_hooks.next_due());
+        at(self.display_wake.next_due());
         // A chord or mark prompt waiting for its key.
         at(self.pending.as_ref().map(|p| p.deadline));
         at(self.log_checked.map(|t| t + IDLE_TICK));
@@ -199,6 +200,8 @@ impl Wm {
             self.desk_tick()?;
             self.scroll_anim_tick()?;
             self.session_hooks_tick();
+            // The screens after a DPMS wake or a resume.
+            self.display_wake_tick();
             self.c.flush()?;
 
             // Nothing queued. Sleep until X has something for us, a child
@@ -527,6 +530,8 @@ impl Wm {
                 Event::RandrNotify(_) => {
                     self.refresh_monitors_if_changed()?;
                 }
+                // The display went off or came back (DPMS 1.2).
+                Event::DpmsInfoNotify(e) => self.dpms_notify(&e),
                 Event::ClientMessage(e) => {
                     if !self.client_message(e)? {
                         return Ok(false);

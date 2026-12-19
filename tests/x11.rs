@@ -7140,3 +7140,116 @@ fn super_shift_t_reopens_the_last_closed_window_on_its_workspace() {
     c.flush().unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+#[ignore = "requires isolated X server"]
+fn a_server_without_dpms_events_is_said_once_and_the_manager_runs_on() {
+    // Xvfb has no DPMS extension: the wake check after DPMS wakes cannot
+    // hear them, says so in the session log, and the manager keeps working.
+    let dir = std::env::temp_dir().join(format!("niruwm-dpms-wake-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("niruwm")).unwrap();
+    std::fs::write(
+        dir.join("niruwm/config.toml"),
+        "[bar]\nenabled = false\n[wallpaper]\nenabled = false\n",
+    )
+    .unwrap();
+    let log = std::fs::File::create(dir.join("log")).unwrap();
+    let _wm = Process(
+        Command::new(env!("CARGO_BIN_EXE_niruwm"))
+            .env("XDG_CONFIG_HOME", &dir)
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("PATH", "/nonexistent")
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap(),
+    );
+    let (c, s) = x11rb::connect(None).unwrap();
+    let root = c.setup().roots[s].root;
+    let logged = || std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+    wait(|| logged().contains("niruwm: display wake: no DPMS 1.2 events"));
+    // Still managing: a new window is mapped and focused.
+    let w = create(&c, root, b"dpms-wake-test");
+    wait(|| mapped(&c, w));
+    assert_eq!(
+        logged().matches("display wake").count(),
+        1,
+        "said once: {}",
+        logged()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires isolated X server"]
+fn a_screen_that_did_not_wake_is_re_set_once_with_the_same_mode() {
+    use x11rb::protocol::randr::ConnectionExt as _;
+    // NIRUWM_WAKE_TEST=1 assumes a wake and a Bad link on every screen:
+    // the manager turns the CRTC off and on again, once, looks again only
+    // to report, and the screen ends where it was.
+    let dir = std::env::temp_dir().join(format!("niruwm-wake-reset-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("niruwm")).unwrap();
+    std::fs::write(
+        dir.join("niruwm/config.toml"),
+        "[bar]\nenabled = false\n[wallpaper]\nenabled = false\n",
+    )
+    .unwrap();
+    let (c, s) = x11rb::connect(None).unwrap();
+    let root = c.setup().roots[s].root;
+    let crtcs = || {
+        let res = c
+            .randr_get_screen_resources_current(root)
+            .unwrap()
+            .reply()
+            .unwrap();
+        res.crtcs
+            .iter()
+            .map(|&crtc| {
+                let i = c
+                    .randr_get_crtc_info(crtc, res.config_timestamp)
+                    .unwrap()
+                    .reply()
+                    .unwrap();
+                (crtc, i.mode, i.x, i.y, i.width, i.height, i.outputs)
+            })
+            .filter(|v| v.1 != 0)
+            .collect::<Vec<_>>()
+    };
+    let before = crtcs();
+    assert!(!before.is_empty(), "the server drives a screen");
+    let log = std::fs::File::create(dir.join("log")).unwrap();
+    let _wm = Process(
+        Command::new(env!("CARGO_BIN_EXE_niruwm"))
+            .env("XDG_CONFIG_HOME", &dir)
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("PATH", "/nonexistent")
+            .env("NIRUWM_WAKE_TEST", "1")
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap(),
+    );
+    let logged = || std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+    wait(|| logged().contains("re-setting it once (link-status is Bad)"));
+    let end = Instant::now() + Duration::from_secs(10);
+    while !logged().contains("display wake: after the re-set") {
+        assert!(
+            Instant::now() < end,
+            "no report after the re-set: {}",
+            logged()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(crtcs(), before, "the same mode, place and outputs");
+    // The report does not re-set again (the screen still reads as Bad only
+    // on the first look): one re-set per wake.
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(logged().matches("re-setting it once").count(), before.len());
+    assert!(!logged().contains("could not re-set"), "{}", logged());
+    // The manager still manages windows on that screen.
+    let w = create(&c, root, b"wake-reset-test");
+    wait(|| mapped(&c, w));
+    std::fs::remove_dir_all(dir).unwrap();
+}

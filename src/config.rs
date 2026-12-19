@@ -1081,6 +1081,15 @@ pub struct IdleConfig {
     pub proximity_device: String,
     /// Seconds the phone must be out of reach before the session locks.
     pub proximity_lock_after: u32,
+    /// What NIRUWM does when the display comes back from DPMS off or the
+    /// machine from sleep: look whether every screen really woke and re-set
+    /// a screen that did not, once (NIRUWM 0.54). `true`/`"on"` (default),
+    /// `false`/`"off"`, or `"mst"` to also re-set every DisplayPort MST
+    /// screen (a dock or hub, names like `DP-1-1`) once after each wake.
+    /// Lives in `[idle]` beside `dpms_off_after_lock`; NIRUBAR does not
+    /// check the keys of this section, so it accepts the new one.
+    #[allow(dead_code)] // read by niruwm, not by niructl
+    pub display_wake_check: WakeCheck,
 }
 
 impl Default for IdleConfig {
@@ -1096,6 +1105,7 @@ impl Default for IdleConfig {
             honor_app_inhibit: true,
             proximity_device: String::new(),
             proximity_lock_after: 30,
+            display_wake_check: WakeCheck::On,
         }
     }
 }
@@ -1186,6 +1196,7 @@ impl IdleConfig {
                 *Self::PROXIMITY_SECONDS.start(),
                 *Self::PROXIMITY_SECONDS.end(),
             ),
+            display_wake_check: self.display_wake_check,
         }
     }
 
@@ -1437,6 +1448,45 @@ pub struct MonitorsConfig {
     /// default (NIRUWM 0.41).
     #[serde(default)]
     pub back_and_forth: bool,
+}
+
+/// `[idle] display_wake_check`: the look at the screens after a DPMS wake.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WakeCheck {
+    /// No check, no log line, nothing re-set.
+    Off,
+    /// Check and log every wake; re-set a screen only when the check says it
+    /// did not wake (RandR `link-status` Bad, or the kernel connector off,
+    /// disconnected or without EDID while X shows it).
+    #[default]
+    On,
+    /// As `On`, and also re-set each DisplayPort MST screen once after every
+    /// wake, for a dock whose screen stays black although all looks fine.
+    Mst,
+}
+
+impl<'de> Deserialize<'de> for WakeCheck {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = WakeCheck;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("true, false, \"on\", \"off\" or \"mst\"")
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> std::result::Result<WakeCheck, E> {
+                Ok(if v { WakeCheck::On } else { WakeCheck::Off })
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<WakeCheck, E> {
+                match v.trim().to_ascii_lowercase().as_str() {
+                    "on" | "true" | "yes" => Ok(WakeCheck::On),
+                    "off" | "false" | "no" => Ok(WakeCheck::Off),
+                    "mst" => Ok(WakeCheck::Mst),
+                    _ => Err(E::invalid_value(serde::de::Unexpected::Str(v), &self)),
+                }
+            }
+        }
+        d.deserialize_any(Visitor)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -3907,6 +3957,21 @@ mod tests {
     }
 
     #[test]
+    fn display_wake_check_is_on_by_default_and_takes_bools_and_words() {
+        assert_eq!(Config::default().idle.display_wake_check, WakeCheck::On);
+        let read = |v: &str| {
+            toml::from_str::<Config>(&format!("[idle]\ndisplay_wake_check = {v}\n"))
+                .map(|c| c.idle.display_wake_check)
+        };
+        assert_eq!(read("true").unwrap(), WakeCheck::On);
+        assert_eq!(read("false").unwrap(), WakeCheck::Off);
+        assert_eq!(read("\"off\"").unwrap(), WakeCheck::Off);
+        assert_eq!(read("\"MST\"").unwrap(), WakeCheck::Mst);
+        assert!(read("\"sometimes\"").is_err(), "a typo is an error");
+        assert!(read("3").is_err());
+    }
+
+    #[test]
     fn back_and_forth_is_off_unless_the_file_says_so() {
         assert!(!Config::default().monitors.back_and_forth);
         let c: Config = toml::from_str("[monitors]\nback_and_forth = true\n").unwrap();
@@ -4282,8 +4347,10 @@ cell_width = 34
             honor_app_inhibit: false,
             proximity_device: "aa:bb:cc:dd:ee:ff".into(),
             proximity_lock_after: 5,
+            display_wake_check: WakeCheck::Mst,
         };
         let safe = already.safe();
+        assert_eq!(safe.display_wake_check, WakeCheck::Mst, "kept as set");
         assert_eq!(safe.proximity_device, "AA:BB:CC:DD:EE:FF");
         assert_eq!(safe.proximity_lock_after, 10, "too short is clamped");
         let mut bad = Config::default();

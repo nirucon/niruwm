@@ -413,8 +413,23 @@ workspaces = 10
 #                           Bluetooth off it does nothing. "" turns it off.
 #                           `niructl proximity devices|set|status|test|off`.
 #   proximity_lock_after    seconds out of reach before locking, 10 to 600.
+#   display_wake_check      after the display wakes from DPMS off or the
+#                           machine from sleep, NIRUWM looks 3 s later
+#                           whether each screen really woke (RandR
+#                           link-status and the kernel connector in
+#                           /sys/class/drm) and logs one line per screen to
+#                           the session log. A screen that did not wake is
+#                           re-set once (its CRTC off and on with the same
+#                           mode), as unplugging it would; a screen that
+#                           woke is never touched. true or "on" (default),
+#                           false or "off" for no check, or "mst" to also
+#                           re-set every DisplayPort MST screen (a dock,
+#                           names like DP-1-1) once after each wake, for a
+#                           dock whose screen stays black although the check
+#                           finds nothing wrong (it blanks for a moment).
 #
-# Defaults: 15, 5, 5 on AC; 15, 2, 2 on battery; proximity off, 30 seconds.
+# Defaults: 15, 5, 5 on AC; 15, 2, 2 on battery; proximity off, 30 seconds;
+# display_wake_check true.
 # Studio mode, presenting and the desktop modes that keep the screen awake
 # hold the whole ladder (screensaver, lock and display-off).
 # A value above 1440 (one day) is rejected. At runtime, an out-of-range
@@ -437,6 +452,7 @@ lock_on_lid_close = true
 honor_app_inhibit = true
 proximity_device = ""
 proximity_lock_after = 30
+display_wake_check = true
 
 # ── Bar ─────────────────────────────────────────────────────────────────────
 [bar]

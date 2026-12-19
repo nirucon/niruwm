@@ -200,7 +200,11 @@ lock_after_screensaver_battery = 2
 dpms_off_after_lock_battery = 2
 lock_on_lid_close = true      # docked: lock (no sleep) when the lid is closed
 honor_app_inhibit = true      # programs may ask the screensaver to wait
+display_wake_check = true     # NIRUWM checks the screens after a DPMS wake
 ```
+
+`display_wake_check` is described under
+[Screens after a DPMS wake](#screens-after-a-dpms-wake).
 
 On battery (a laptop with no mains or USB supply online) the `_battery`
 values apply; a machine without a battery always uses the first three. A
@@ -931,6 +935,45 @@ niructl display doctor [--json]   # what fits, what is missing and why
 
 See [docs/display-profiles.md](docs/display-profiles.md) for the matching
 rules, the lid, verification and retries, the state files and the limits.
+
+### Screens after a DPMS wake
+
+A screen behind a dock (DisplayPort MST, outputs named like `DP-1-1`) can
+stay black after the display comes back from DPMS off, although
+`xset q` says "Monitor is On"; powering the screen off and on brings it
+back. Since 0.54 NIRUWM looks at every screen 3 seconds after each wake: a
+`dpms force on` from NIRUIDLE, the wake X does by itself on input after a
+DPMS timeout (both through the DPMS 1.2 `InfoNotify` event, X.Org 21.1 and
+later), and a resume from sleep.
+
+For each screen X drives it reads RandR's `link-status` and, through the
+RandR `CONNECTOR_ID`, the kernel connector in `/sys/class/drm` (`status`,
+`enabled`, `dpms`, `edid`), and writes one line to the session log:
+
+```text
+niruwm: display wake: DP-1-1 (card0-DP-5): connected, enabled, dpms On, EDID 256 bytes, link-status Good
+```
+
+A screen counts as not awake when `link-status` is Bad, or when the kernel
+connector is disconnected, has no encoder, is not DPMS On or has no EDID
+while X still shows the screen. Such a screen is re-set once: its CRTC is
+turned off and on again with the same mode, position, rotation and outputs
+(a full modeset with new link training, the kernel's answer to a Bad link),
+with the server grabbed so no program sees the screen missing. A second
+look 3 seconds later only reports; there is at most one re-set per wake. A
+screen that woke is never touched, so normal screens do not flicker.
+
+```toml
+[idle]
+display_wake_check = true      # default; false (or "off") turns the check off
+# display_wake_check = "mst"   # also re-set every MST screen once after each wake
+```
+
+`"mst"` is for a dock whose screen stays black although every value above
+looks right (the sink did not wake and the kernel cannot tell): every
+`DP-n-m` screen then blanks for a moment after each wake and comes back.
+Without DPMS 1.2 the session log says so once, and only a resume from
+sleep is checked.
 
 ## Places: settings that follow the network
 
