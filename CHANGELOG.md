@@ -31,6 +31,10 @@ Earlier versions are described in their release notes and commit messages.
   profile set by hand holds, and an old `power-saver` that equals
   `profile_on_battery` is not pinned on AC, so existing baselines need no
   edit.
+- The `embed/` library packages (`niruwm-embed-idle`, `-clipboard`,
+  `-gestures`) name `nirufont-icons` again, which the shared config and
+  layout code use since 0.46, so NIRU-SESSIOND builds from this version
+  and runs the new battery policy in its session task.
 
 ## 0.52.0 (2026-12-18)
 
