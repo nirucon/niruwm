@@ -5813,6 +5813,45 @@ fn power_source() -> String {
     power_source_in(&power_supply_root())
 }
 
+/// The charge of the computer's own batteries in percent (energy-weighted
+/// when the batteries report energy or charge, else the mean capacity), or
+/// None without one. Device batteries (`scope=Device`) do not count.
+fn battery_percent_in(base: &Path) -> Option<u32> {
+    let entries = std::fs::read_dir(base).ok()?;
+    let (mut now, mut full, mut caps, mut weighted) = (0u64, 0u64, Vec::new(), true);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let read = |name: &str| {
+            std::fs::read_to_string(path.join(name))
+                .map(|v| v.trim().to_string())
+                .unwrap_or_default()
+        };
+        if read("scope").eq_ignore_ascii_case("device") || read("type") != "Battery" {
+            continue;
+        }
+        if let Ok(c) = read("capacity").parse::<u32>() {
+            caps.push(c.min(100));
+        }
+        let pair =
+            |a: &str, b: &str| Some((read(a).parse::<u64>().ok()?, read(b).parse::<u64>().ok()?));
+        match pair("energy_now", "energy_full").or_else(|| pair("charge_now", "charge_full")) {
+            Some((n, f)) if f > 0 => {
+                now += n.min(f);
+                full += f;
+            }
+            _ => weighted = false,
+        }
+    }
+    if weighted && full > 0 {
+        return Some(((now * 100 + full / 2) / full) as u32);
+    }
+    (!caps.is_empty()).then(|| caps.iter().sum::<u32>() / caps.len() as u32)
+}
+
+fn battery_percent() -> Option<u32> {
+    battery_percent_in(&power_supply_root())
+}
+
 fn power_profile_state() -> Result<PowerProfileState> {
     let active = powerprofilesctl(&["get"])?.trim().to_string();
     if active.is_empty() {
@@ -5857,10 +5896,13 @@ fn powerprofile_status() {
                 state.active, state.source
             );
             let cfg = Config::load().map(|c| c.battery).unwrap_or_default();
+            let low = power_auto_low(&cfg, &state.source, power_auto_read().low);
             println!(
-                "auto={}\nauto_target={}\nhold={}",
+                "auto={}\nauto_target={}\nbattery_percent={}\npower_saver_below_percent={}\nhold={}",
                 if cfg.auto_profile { "on" } else { "off" },
-                cfg.profile_for(&state.source).unwrap_or("keep"),
+                cfg.profile_for(&state.source, low).unwrap_or("keep"),
+                battery_percent().map(|p| p.to_string()).unwrap_or_default(),
+                cfg.power_saver_below_percent,
                 if power_auto_read().hold {
                     "manual"
                 } else {
@@ -5934,11 +5976,19 @@ fn powerprofile(args: &[String]) -> Result<()> {
 // ── The power profile follows the power source ([battery] auto_profile) ────
 
 /// What the automatic profile remembers for this login: the source it last
-/// acted on, and whether a profile chosen by hand holds until it changes.
+/// acted on, whether a profile chosen by hand holds until it changes, and
+/// whether the battery counted as low at the last look (None: not looked).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct PowerAuto {
     source: String,
     hold: bool,
+    low: Option<bool>,
+}
+
+/// Whether the battery counts as low now ([battery]
+/// power_saver_below_percent); never on AC or without a battery.
+fn power_auto_low(cfg: &crate::config::BatteryConfig, source: &str, was: Option<bool>) -> bool {
+    source == "battery" && cfg.battery_low(battery_percent(), was)
 }
 
 fn power_auto_path() -> PathBuf {
@@ -5958,6 +6008,7 @@ fn power_auto_read() -> PowerAuto {
         match line.split_once('=') {
             Some(("source", v)) => auto.source = v.trim().to_string(),
             Some(("hold", v)) => auto.hold = v.trim() == "1",
+            Some(("low", v)) => auto.low = Some(v.trim() == "1"),
             _ => {}
         }
     }
@@ -5973,7 +6024,14 @@ fn power_auto_write(auto: &PowerAuto) -> Result<()> {
     let tmp = path.with_extension("tmp");
     fs::write(
         &tmp,
-        format!("source={}\nhold={}\n", auto.source, u8::from(auto.hold)),
+        format!(
+            "source={}\nhold={}\n{}",
+            auto.source,
+            u8::from(auto.hold),
+            auto.low
+                .map(|l| format!("low={}\n", u8::from(l)))
+                .unwrap_or_default()
+        ),
     )?;
     fs::rename(tmp, path)?;
     Ok(())
@@ -6010,13 +6068,15 @@ fn power_auto_apply(
     auto: &mut PowerAuto,
 ) -> Result<String> {
     auto.source = source.to_string();
+    let low = power_auto_low(cfg, source, auto.low);
+    auto.low = Some(low);
     if !cfg.auto_profile {
         return Ok("automatic power profile is off ([battery] auto_profile)".into());
     }
     if source == "unknown" {
         return Ok("no system battery: the power profile is left alone".into());
     }
-    let Some(target) = cfg.profile_for(source) else {
+    let Some(target) = cfg.profile_for(source, low) else {
         return Ok(format!(
             "on {source}: the power profile is left alone (keep)"
         ));
@@ -6044,7 +6104,9 @@ fn studio_restore_profile(before: &str) -> String {
     if power_auto_read().hold {
         return before.to_string();
     }
-    cfg.profile_for(&power_source())
+    let source = power_source();
+    let low = power_auto_low(&cfg, &source, power_auto_read().low);
+    cfg.profile_for(&source, low)
         .map(str::to_string)
         .unwrap_or_else(|| before.to_string())
 }
@@ -6080,6 +6142,26 @@ fn power_step(
         return PowerStep::Apply;
     }
     PowerStep::Nothing
+}
+
+/// The watcher's decision when only the charge moved on battery: the
+/// battery turned low (or recovered past the hysteresis). A profile chosen
+/// by hand holds; studio mode holds it until it ends (`pending`).
+fn power_level_step(
+    was: Option<bool>,
+    low: bool,
+    hold: bool,
+    studio: bool,
+    pending: &mut bool,
+) -> PowerStep {
+    if was.is_none() || was == Some(low) || hold {
+        return PowerStep::Nothing;
+    }
+    if studio {
+        *pending = true;
+        return PowerStep::Nothing;
+    }
+    PowerStep::Apply
 }
 
 /// `niructl powerprofile watch`: applies the profile for the source at once,
@@ -14133,6 +14215,79 @@ mod battery_tests {
         );
         assert_eq!(power_source_in(&base), "ac", "USB-C charging is AC");
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_battery_charge_is_read_from_the_system_batteries() {
+        let base = std::env::temp_dir().join(format!("niructl-charge-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        assert_eq!(battery_percent_in(&base), None);
+        supply(
+            &base,
+            "hidpp_battery_0",
+            &[("type", "Battery"), ("scope", "Device"), ("capacity", "5")],
+        );
+        assert_eq!(battery_percent_in(&base), None, "a mouse is not the laptop");
+        supply(&base, "BAT0", &[("type", "Battery"), ("capacity", "79")]);
+        assert_eq!(battery_percent_in(&base), Some(79));
+        // Two batteries with energy: weighted by size.
+        supply(
+            &base,
+            "BAT0",
+            &[
+                ("type", "Battery"),
+                ("capacity", "50"),
+                ("energy_now", "10000000"),
+                ("energy_full", "20000000"),
+            ],
+        );
+        supply(
+            &base,
+            "BAT1",
+            &[
+                ("type", "Battery"),
+                ("capacity", "100"),
+                ("energy_now", "60000000"),
+                ("energy_full", "60000000"),
+            ],
+        );
+        assert_eq!(battery_percent_in(&base), Some(88));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_low_battery_changes_the_profile_unless_held() {
+        let mut pending = false;
+        // Not looked before, or no change: nothing.
+        assert_eq!(
+            power_level_step(None, true, false, false, &mut pending),
+            PowerStep::Nothing
+        );
+        assert_eq!(
+            power_level_step(Some(false), false, false, false, &mut pending),
+            PowerStep::Nothing
+        );
+        // Turned low: apply.
+        assert_eq!(
+            power_level_step(Some(false), true, false, false, &mut pending),
+            PowerStep::Apply
+        );
+        // A profile chosen by hand holds.
+        assert_eq!(
+            power_level_step(Some(false), true, true, false, &mut pending),
+            PowerStep::Nothing
+        );
+        assert!(!pending);
+        // Studio mode holds it until it ends.
+        assert_eq!(
+            power_level_step(Some(false), true, false, true, &mut pending),
+            PowerStep::Nothing
+        );
+        assert!(pending);
+        assert_eq!(
+            power_step("battery", "battery", true, false, &mut pending),
+            PowerStep::Apply
+        );
     }
 
     #[test]

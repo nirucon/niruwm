@@ -639,24 +639,56 @@ impl Power {
         }))
     }
 
-    /// One look, as the old loop made every 5 seconds.
+    /// The settings changed: read `[battery]` again and look at once (the
+    /// low-battery threshold may have moved).
+    fn config_changed(&mut self, now: &str, studio_now: bool) {
+        if let Ok(c) = Config::load() {
+            self.cfg = c.battery;
+        }
+        self.look(now, studio_now);
+    }
+
+    /// One look, as the old loop made every 5 seconds. Besides a plug or
+    /// unplug, on battery the charge crossing `[battery]
+    /// power_saver_below_percent` (0.53) changes the profile.
     fn look(&mut self, now: &str, studio_now: bool) {
         let last = self.auto.source.clone();
-        if power_step(&last, now, self.studio, studio_now, &mut self.pending) == PowerStep::Apply {
+        let mut apply =
+            power_step(&last, now, self.studio, studio_now, &mut self.pending) == PowerStep::Apply;
+        if !apply && now == last && now == "battery" {
+            let file = power_auto_read();
+            let low = power_auto_low(&self.cfg, now, self.auto.low);
+            if self.auto.low != Some(low) {
+                self.auto.hold = file.hold;
+                apply =
+                    power_level_step(self.auto.low, low, file.hold, studio_now, &mut self.pending)
+                        == PowerStep::Apply;
+                if !apply {
+                    self.auto.low = Some(low);
+                    let _ = power_auto_write(&self.auto);
+                }
+            }
+        }
+        if apply {
             let cfg = Config::load()
                 .map(|c| c.battery)
                 .unwrap_or(self.cfg.clone());
             let mut next = power_auto_read();
             next.hold = false;
+            if now == last && next.low.is_none() {
+                next.low = self.auto.low;
+            }
             match power_auto_apply(&cfg, now, studio_now, &mut next) {
                 Ok(line) => {
                     println!("{line}");
-                    if let Some(n) = power_notice(&cfg, now, studio_now, &line) {
+                    let low = next.low == Some(true);
+                    if let Some(n) = power_notice(&cfg, now, low, studio_now, &line) {
                         notice(n);
                     }
                 }
                 Err(e) => eprintln!("niructl powerprofile watch: {e}"),
             }
+            self.cfg = cfg;
             self.auto = next;
             let _ = power_auto_write(&self.auto);
         } else if now != last {
@@ -686,16 +718,32 @@ impl Power {
 pub(crate) fn power_notice(
     cfg: &crate::config::BatteryConfig,
     source: &str,
+    low_battery: bool,
     studio: bool,
     line: &str,
 ) -> Option<Notice> {
-    let target = cfg.profile_for(source)?;
+    let target = cfg.profile_for(source, low_battery)?;
     if studio || !line.ends_with(&format!("power profile {target}")) {
         return None;
     }
+    let low = source == "battery"
+        && low_battery
+        && cfg.profile_on_battery.trim() == "power-saver"
+        && cfg.power_saver_below_percent < 100;
     Some(Notice {
-        summary: format!("Power profile {target}: on {}", source_name(source)),
-        detail: "The power profile follows the power source.".into(),
+        summary: if low {
+            format!(
+                "Power profile {target}: battery below {} %",
+                cfg.power_saver_below_percent
+            )
+        } else {
+            format!("Power profile {target}: on {}", source_name(source))
+        },
+        detail: if low {
+            "The battery is low: power-saver keeps it going longer.".into()
+        } else {
+            "The power profile follows the power source.".into()
+        },
         how: BATTERY_HOW,
         setting: POWER_SETTING,
     })
@@ -2013,6 +2061,10 @@ impl Daemon {
                 let studio = x.studio_on();
                 f.look(x, &self.source, studio, true);
             }
+            let studio = self.studio_on();
+            if let Some(p) = self.power.as_mut() {
+                p.config_changed(&self.source, studio);
+            }
         }
         if let Some(n) = self.nightlight.as_mut() {
             n.wake(&w);
@@ -2218,14 +2270,15 @@ mod tests {
             &cfg,
             "battery",
             false,
-            "on battery: power profile power-saver",
+            false,
+            "on battery: power profile balanced",
         )
         .expect("a profile was chosen");
-        assert_eq!(power.summary, "Power profile power-saver: on battery");
+        assert_eq!(power.summary, "Power profile balanced: on battery");
         let (summary, body, setting) = combine(&[frugal.clone(), power]).unwrap();
         assert_eq!(
             summary,
-            "Frugal mode on: on battery; Power profile power-saver: on battery"
+            "Frugal mode on: on battery; Power profile balanced: on battery"
         );
         // Both details, and the shared "where to change it" once.
         assert_eq!(body.matches(BATTERY_HOW).count(), 1);
@@ -2243,17 +2296,22 @@ mod tests {
     #[test]
     fn the_power_notice_only_says_what_the_source_chose() {
         let cfg = crate::config::BatteryConfig::default();
-        assert!(power_notice(&cfg, "ac", false, "on ac: power profile balanced").is_some());
+        assert!(power_notice(&cfg, "ac", false, false, "on ac: power profile balanced").is_some());
         assert_eq!(
-            power_notice(&cfg, "ac", false, "on ac: power profile balanced")
+            power_notice(&cfg, "ac", false, false, "on ac: power profile balanced")
                 .unwrap()
                 .summary,
             "Power profile balanced: on AC"
         );
         // Studio mode holds it, or the profile was left alone.
-        assert!(
-            power_notice(&cfg, "battery", true, "studio mode holds the power profile").is_none()
-        );
+        assert!(power_notice(
+            &cfg,
+            "battery",
+            false,
+            true,
+            "studio mode holds the power profile"
+        )
+        .is_none());
         let keep = crate::config::BatteryConfig {
             profile_on_ac: "keep".into(),
             ..Default::default()
@@ -2262,7 +2320,26 @@ mod tests {
             &keep,
             "ac",
             false,
+            false,
             "on ac: the power profile is left alone (keep)"
+        )
+        .is_none());
+        // 0.53: power-saver only once the battery is low, and it says so.
+        let low = power_notice(
+            &cfg,
+            "battery",
+            true,
+            false,
+            "on battery: power profile power-saver",
+        )
+        .expect("low battery chose power-saver");
+        assert_eq!(low.summary, "Power profile power-saver: battery below 30 %");
+        assert!(power_notice(
+            &cfg,
+            "battery",
+            false,
+            false,
+            "on battery: power profile power-saver"
         )
         .is_none());
     }

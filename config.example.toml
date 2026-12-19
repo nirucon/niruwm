@@ -272,6 +272,12 @@ charge_limit = 80
 # auto_profile = true
 # profile_on_battery = "power-saver"
 # profile_on_ac = "balanced"
+# With profile_on_battery = "power-saver": stay on balanced on battery while
+# the charge is at or above this percentage and use power-saver only below it
+# (back to balanced at this value plus 5, or on AC). 0 never uses
+# power-saver on battery; 100 uses it for the whole battery. Some laptops
+# cap the processor hard in power-saver, which makes the desktop lag.
+# power_saver_below_percent = 30
 # With `nirux hibernate on` (NIRUSLEEP): after this many minutes of sleep the
 # laptop saves everything to its encrypted disk and switches off, so the
 # battery lasts; the disk password brings every window back. 0 keeps plain

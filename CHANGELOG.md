@@ -2,6 +2,36 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.53.0 (2026-12-19)
+
+### Changed
+
+- On battery the power profile stays `balanced` while the charge is at or
+  above `[battery] power_saver_below_percent` (new, default 30) and turns
+  to `power-saver` only below it; it goes back to `balanced` at the
+  threshold plus 5 or on AC. On an AMD Strix Point laptop power-saver
+  capped the processor at 2 GHz (platform profile low-power, EPP power),
+  and the screensaver, NIRUNOTE and the rest lagged on battery at 80 %.
+  0 never uses power-saver on battery, 100 keeps it for the whole battery
+  (the behaviour before 0.53). The session daemon looks at the charge on
+  battery uevents and once a minute; a profile set by hand holds, studio
+  mode holds it until it ends, and the change is said once ("Power profile
+  power-saver: battery below 30 %"). AC and frugal mode are unchanged.
+- `niructl powerprofile status` also shows `battery_percent` and
+  `power_saver_below_percent`, and `auto_target` follows the charge.
+
+### Fixed
+
+- A desktop mode baseline no longer keeps a power profile the battery
+  automation chose. `niructl mode baseline save` (and the first capture) on
+  battery stored `power_profile = "power-saver"`, and every mode change put
+  it back, also on AC with a profile set by hand. The baseline now stores
+  `power_profile = "auto"` when the battery settings decide. Putting a
+  baseline back, the battery settings decide while `auto_profile` is on, a
+  profile set by hand holds, and an old `power-saver` that equals
+  `profile_on_battery` is not pinned on AC, so existing baselines need no
+  edit.
+
 ## 0.52.0 (2026-12-18)
 
 ### Added

@@ -289,6 +289,18 @@ ctl mode baseline reset
 ctl mode baseline save
 grep -q 'power_profile = ' "$XDG_CONFIG_HOME/niruwm/mode-baseline.toml" || fail 'baseline save'
 ok 'mode baseline show, reset and save'
+# 0.53: on a laptop whose battery settings chose the profile, the baseline
+# stores `auto`, never the profile the automation set.
+mkdir -p "$T/supply/BAT0" "$T/supply/AC"
+printf 'Battery\n' > "$T/supply/BAT0/type"
+printf '80\n' > "$T/supply/BAT0/capacity"
+printf 'Mains\n' > "$T/supply/AC/type"
+printf '0\n' > "$T/supply/AC/online"
+NIRUCTL_POWER_SUPPLY=$T/supply "$BIN/niructl" mode baseline save >"$T/out" 2>"$T/err" \
+    || fail "baseline save on battery: $(cat "$T/err")"
+grep -qx 'power_profile = "auto"' "$XDG_CONFIG_HOME/niruwm/mode-baseline.toml" \
+    || fail "baseline kept the automatic profile: $(cat "$XDG_CONFIG_HOME/niruwm/mode-baseline.toml")"
+ok 'a baseline saved on battery leaves the profile to the battery settings'
 [ "$(grep -c 'ddcutil.* detect' "$LOG")" = 1 ] || fail 'ddcutil detect ran again'
 ok 'ddcutil detect ran once in the whole test'
 printf 'desktop-modes: all passed\n'

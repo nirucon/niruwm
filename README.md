@@ -566,7 +566,14 @@ unplug; `niructl powerprofile auto` goes back to the automatic one.
 auto_profile = true                  # false: the profile is left alone
 profile_on_battery = "power-saver"   # performance, balanced, power-saver or "keep"
 profile_on_ac = "balanced"
+power_saver_below_percent = 30    # power-saver only below this charge
 ```
+
+On battery the laptop stays on `balanced` until the charge drops below
+`power_saver_below_percent` and only then turns to `power-saver` (back to
+`balanced` at 35 % or on AC), because power-saver caps the processor hard on
+some laptops (2 GHz on AMD Strix Point) and the desktop lags. 100 keeps
+power-saver for the whole battery, as before 0.53.
 
 ### Bar modules and the disk warning
 

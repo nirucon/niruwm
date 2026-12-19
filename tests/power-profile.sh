@@ -113,6 +113,52 @@ wait_for power-saver
 kill $WATCH 2>/dev/null || :
 wait $WATCH 2>/dev/null || :
 
+# 0.53: on battery balanced while the charge is at or above [battery]
+# power_saver_below_percent (30); power-saver below it, back at 35 % or on AC.
+printf '79\n' > "$T/supply/BAT0/capacity"
+plug 0
+"$BIN" powerprofile auto | grep -q 'on battery: power profile balanced' || fail 'balanced above 30 %'
+"$BIN" powerprofile status | grep -qx 'battery_percent=79' || fail 'status battery_percent'
+"$BIN" powerprofile status | grep -qx 'auto_target=balanced' || fail 'status auto_target above 30 %'
+: > "$T/notices"
+"$BIN" powerprofile watch > "$T/watch.log" 2>&1 &
+WATCH=$!
+# The watcher has started (its first line) before the charge drops.
+i=0
+until grep -q 'on battery: power profile balanced' "$T/watch.log" 2>/dev/null; do
+  i=$((i + 1)); [ "$i" -gt 80 ] && fail "the watcher did not start: $(cat "$T/watch.log")"
+  sleep 0.1
+done
+printf '29\n' > "$T/supply/BAT0/capacity"
+wait_for power-saver
+i=0
+until grep -q 'Power profile power-saver: battery below 30 %' "$T/notices" 2>/dev/null; do
+  i=$((i + 1)); [ "$i" -gt 50 ] && fail "no low battery notice: $(cat "$T/notices" 2>/dev/null) log: $(cat "$T/watch.log")"
+  sleep 0.1
+done
+# Hysteresis: 32 % stays on power-saver.
+printf '32\n' > "$T/supply/BAT0/capacity"
+sleep 1
+[ "$(active)" = power-saver ] || fail 'left power-saver inside the hysteresis'
+plug 1
+wait_for balanced
+# A profile chosen by hand holds when the battery turns low.
+printf '50\n' > "$T/supply/BAT0/capacity"
+plug 0
+wait_for balanced
+"$BIN" powerprofile set performance > /dev/null
+printf '20\n' > "$T/supply/BAT0/capacity"
+sleep 1
+[ "$(active)" = performance ] || fail 'a low battery overrode the manual profile'
+kill $WATCH 2>/dev/null || :
+wait $WATCH 2>/dev/null || :
+# 100 keeps power-saver for the whole battery (as before 0.53).
+printf '[battery]\npower_saver_below_percent = 100\n' > "$XDG_CONFIG_HOME/niruwm/config.toml"
+printf '90\n' > "$T/supply/BAT0/capacity"
+"$BIN" powerprofile auto | grep -q 'on battery: power profile power-saver' || fail 'threshold 100'
+rm -f "$T/supply/BAT0/capacity"
+echo 'PASS: on battery power-saver waits for a low charge, with hysteresis and the manual hold'
+
 # "keep" and auto_profile = false leave it alone.
 printf '[battery]\nprofile_on_battery = "keep"\n' > "$XDG_CONFIG_HOME/niruwm/config.toml"
 printf 'performance\n' > "$T/active"

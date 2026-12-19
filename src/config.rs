@@ -1308,8 +1308,17 @@ pub struct BatteryConfig {
     /// The power profile follows the power source (NIRUWM 0.26): one profile
     /// on battery, another on AC. Studio mode wins while it is on.
     pub auto_profile: bool,
-    /// The profile on battery; "" or "keep" leaves it alone.
+    /// The profile on battery; "" or "keep" leaves it alone. When it is
+    /// `power-saver`, `power_saver_below_percent` decides when it starts.
     pub profile_on_battery: String,
+    /// NIRUWM 0.53: with `profile_on_battery = "power-saver"` the laptop
+    /// stays on `balanced` on battery while the charge is at or above this
+    /// percentage, and turns to `power-saver` only below it. It goes back
+    /// to `balanced` at this value plus 5 (or on AC). 0 never uses
+    /// power-saver on battery; 100 uses it for the whole battery (the
+    /// behaviour before 0.53). On some laptops power-saver caps the CPU
+    /// clock hard (2 GHz on AMD Strix Point), which makes the desktop lag.
+    pub power_saver_below_percent: u32,
     /// The profile on AC; "" or "keep" leaves it alone.
     pub profile_on_ac: String,
     /// With NIRUSLEEP on (`nirux hibernate on`): minutes of sleep before the
@@ -1332,6 +1341,7 @@ impl Default for BatteryConfig {
             auto_profile: true,
             profile_on_battery: "power-saver".into(),
             profile_on_ac: "balanced".into(),
+            power_saver_below_percent: 30,
             hibernate_after_minutes: 120,
             frugal: true,
             frugal_compositor: true,
@@ -1342,11 +1352,36 @@ impl Default for BatteryConfig {
 /// The profile names power-profiles-daemon knows.
 pub const POWER_PROFILES: [&str; 3] = ["performance", "balanced", "power-saver"];
 
+/// Points above `power_saver_below_percent` the charge must reach before a
+/// low battery counts as recovered, so the profile does not flap.
+pub const POWER_SAVER_HYSTERESIS: u32 = 5;
+
 impl BatteryConfig {
+    /// Whether the battery counts as low (power-saver territory) at
+    /// `percent`, given whether it counted as low at the last look. Below
+    /// `power_saver_below_percent` it becomes low; it stays low until the
+    /// charge reaches the threshold plus [`POWER_SAVER_HYSTERESIS`]. A
+    /// battery that does not report its charge counts as low, as every
+    /// battery did before 0.53 (unless the threshold is 0).
+    pub fn battery_low(&self, percent: Option<u32>, was_low: Option<bool>) -> bool {
+        let t = self.power_saver_below_percent.min(100);
+        if t == 100 {
+            return true;
+        }
+        match (percent, was_low) {
+            (None, _) => t > 0,
+            (Some(p), Some(true)) => p < t + POWER_SAVER_HYSTERESIS,
+            (Some(p), _) => p < t,
+        }
+    }
+
     /// The profile for a power source ("ac" or "battery"), or `None` to
     /// leave the profile alone (auto off, "keep", "" or an unknown source).
+    /// `low_battery` (see [`Self::battery_low`]): on battery a
+    /// `profile_on_battery` of power-saver only applies when the battery is
+    /// low; above that the profile is balanced.
     #[allow(dead_code)] // niructl reads it; the WM shares this file
-    pub fn profile_for(&self, source: &str) -> Option<&str> {
+    pub fn profile_for(&self, source: &str, low_battery: bool) -> Option<&str> {
         if !self.auto_profile {
             return None;
         }
@@ -1355,6 +1390,9 @@ impl BatteryConfig {
             "battery" => self.profile_on_battery.trim(),
             _ => return None,
         };
+        if source == "battery" && p == "power-saver" && !low_battery {
+            return Some("balanced");
+        }
         (!p.is_empty() && p != "keep").then_some(p)
     }
 }
@@ -2352,6 +2390,9 @@ impl Config {
         }
         if !(50..=100).contains(&self.battery.charge_limit) {
             return Err("battery.charge_limit must be 50..100 (100 means no limit)".into());
+        }
+        if self.battery.power_saver_below_percent > 100 {
+            return Err("battery.power_saver_below_percent must be 0..100".into());
         }
         if self.battery.hibernate_after_minutes > 10080 {
             return Err(
@@ -4273,22 +4314,65 @@ cell_width = 34
         assert!(!keep.battery.frugal_compositor && keep.battery.frugal);
         let c: Config = toml::from_str("[battery]\ncharge_limit = 80\n").unwrap();
         assert!(c.validate().is_ok());
-        assert_eq!(c.battery.profile_for("battery"), Some("power-saver"));
-        assert_eq!(c.battery.profile_for("ac"), Some("balanced"));
-        assert_eq!(c.battery.profile_for("unknown"), None);
+        assert_eq!(c.battery.profile_for("battery", true), Some("power-saver"));
+        assert_eq!(c.battery.profile_for("battery", false), Some("balanced"));
+        assert_eq!(c.battery.profile_for("ac", false), Some("balanced"));
+        assert_eq!(c.battery.profile_for("unknown", true), None);
         let c: Config = toml::from_str(
             "[battery]\nauto_profile = true\nprofile_on_battery = \"keep\"\nprofile_on_ac = \"performance\"\n",
         )
         .unwrap();
         assert!(c.validate().is_ok());
-        assert_eq!(c.battery.profile_for("battery"), None);
-        assert_eq!(c.battery.profile_for("ac"), Some("performance"));
+        assert_eq!(c.battery.profile_for("battery", true), None);
+        assert_eq!(c.battery.profile_for("battery", false), None);
+        assert_eq!(c.battery.profile_for("ac", false), Some("performance"));
         let c: Config = toml::from_str("[battery]\nauto_profile = false\n").unwrap();
-        assert_eq!(c.battery.profile_for("battery"), None);
+        assert_eq!(c.battery.profile_for("battery", true), None);
         let c: Config = toml::from_str("[battery]\nprofile_on_ac = \"turbo\"\n").unwrap();
         assert!(c.validate().is_err());
         let c: Config = toml::from_str("[battery]\nprofile_on_battery = \"\"\n").unwrap();
         assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn power_saver_waits_for_a_low_battery() {
+        let c = BatteryConfig::default();
+        assert_eq!(c.power_saver_below_percent, 30);
+        // Coming off AC at 79 %: balanced, not the 2 GHz power-saver.
+        assert!(!c.battery_low(Some(79), None));
+        assert!(!c.battery_low(Some(30), Some(false)));
+        assert!(c.battery_low(Some(29), Some(false)));
+        // Hysteresis: low until 35 %.
+        assert!(c.battery_low(Some(31), Some(true)));
+        assert!(c.battery_low(Some(34), Some(true)));
+        assert!(!c.battery_low(Some(35), Some(true)));
+        // Unknown charge: low, as before 0.53.
+        assert!(c.battery_low(None, None));
+        assert!(c.battery_low(None, Some(false)));
+        // 0 never, 100 always (the pre-0.53 behaviour).
+        let never = BatteryConfig {
+            power_saver_below_percent: 0,
+            ..Default::default()
+        };
+        assert!(!never.battery_low(Some(1), Some(false)));
+        assert!(!never.battery_low(None, None));
+        let always = BatteryConfig {
+            power_saver_below_percent: 100,
+            ..Default::default()
+        };
+        assert!(always.battery_low(Some(99), None));
+        assert!(always.battery_low(Some(100), Some(false)));
+        // Another battery profile ignores the charge.
+        let b = BatteryConfig {
+            profile_on_battery: "performance".into(),
+            ..Default::default()
+        };
+        assert_eq!(b.profile_for("battery", false), Some("performance"));
+        assert_eq!(b.profile_for("battery", true), Some("performance"));
+        let bad: Config = toml::from_str("[battery]\npower_saver_below_percent = 101\n").unwrap();
+        assert!(bad.validate().is_err());
+        let ok: Config = toml::from_str("[battery]\npower_saver_below_percent = 15\n").unwrap();
+        assert!(ok.validate().is_ok());
     }
 
     #[test]

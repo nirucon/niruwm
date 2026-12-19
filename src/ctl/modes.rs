@@ -404,13 +404,35 @@ impl dm::Backend for RealBackend {
         program("powerprofilesctl")?;
         power_profile_state().ok().map(|p| (p.active, p.profiles))
     }
+    fn power_for_baseline(&mut self) -> Option<String> {
+        let (active, _) = self.power()?;
+        let cfg = &self.cfg.battery;
+        let source = power_source();
+        let auto = power_auto_read();
+        let low = power_auto_low(cfg, &source, auto.low);
+        let decides = cfg.profile_for(&source, low).is_some();
+        Some(dm::capture_power(active, decides, auto.hold))
+    }
     fn set_power(&mut self, profile: &str, by_mode: bool) -> std::result::Result<(), String> {
-        // The baseline's profile gives way to the battery settings, as
-        // studio's restore does.
+        // The baseline's profile gives way to the battery settings, and a
+        // profile chosen by hand holds (0.53, `dm::baseline_power`).
         let profile = if by_mode {
             profile.to_string()
         } else {
-            studio_restore_profile(profile)
+            let cfg = Config::load().map(|c| c.battery).unwrap_or_default();
+            let source = power_source();
+            let auto = power_auto_read();
+            let low = power_auto_low(&cfg, &source, auto.low);
+            match dm::baseline_power(
+                profile,
+                cfg.profile_for(&source, low),
+                auto.hold,
+                &source,
+                &cfg.profile_on_battery,
+            ) {
+                Some(p) => p,
+                None => return Ok(()),
+            }
         };
         if power_profile_state().is_ok_and(|p| p.active == profile) {
             return Ok(());
@@ -491,8 +513,11 @@ fn mode_apply(release: bool, after_call: bool, quiet: bool) -> Result<()> {
                     if saved.dnd && b.dnd.is_some() {
                         b.dnd = Some("off".into());
                     }
-                    if let (Some((prev, _)), Some(_)) = (&saved.power, &b.power_profile) {
-                        b.power_profile = Some(prev.clone());
+                    // `auto` (0.53): the battery settings decide anyway.
+                    if let (Some((prev, _)), Some(p)) = (&saved.power, &b.power_profile) {
+                        if p != dm::AUTO_POWER {
+                            b.power_profile = Some(prev.clone());
+                        }
                     }
                 }
             }

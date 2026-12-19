@@ -704,7 +704,7 @@ impl Owned {
             b.dnd = Some("off".into());
         }
         if let Some((prev, _)) = &self.power {
-            if b.power_profile.is_some() {
+            if b.power_profile.as_deref().is_some_and(|p| p != AUTO_POWER) {
                 b.power_profile = Some(prev.clone());
             }
         }
@@ -836,11 +836,63 @@ pub trait Backend {
     fn set_mic_muted(&mut self, muted: bool) -> Result<(), String>;
     /// The active profile and the available ones.
     fn power(&mut self) -> Option<(String, Vec<String>)>;
+    /// The power profile a baseline keeps (0.53): the active one when the
+    /// user chose it, [`AUTO_POWER`] when the battery settings choose it.
+    fn power_for_baseline(&mut self) -> Option<String> {
+        self.power().map(|p| p.0)
+    }
     /// `by_mode`: the mode chose it; otherwise it is the baseline and the
     /// battery settings may decide.
     fn set_power(&mut self, profile: &str, by_mode: bool) -> Result<(), String>;
     fn dnd(&mut self) -> Option<String>;
     fn set_dnd(&mut self, level: &str) -> Result<(), String>;
+}
+
+/// A baseline `power_profile` that leaves the profile to the battery
+/// settings (`[battery] auto_profile`). NIRUWM 0.53 writes it instead of the
+/// active profile when the automation chose that profile: before, a
+/// `niructl mode baseline save` on battery stored `power-saver`, and every
+/// mode change put it back, even on AC.
+pub const AUTO_POWER: &str = "auto";
+
+/// What `capture` stores for the power profile: `auto` when the battery
+/// settings decide (and nothing was chosen by hand since the last plug or
+/// unplug), otherwise the active profile.
+pub fn capture_power(active: String, auto_decides: bool, held: bool) -> String {
+    if auto_decides && !held {
+        AUTO_POWER.to_string()
+    } else {
+        active
+    }
+}
+
+/// The profile to put back for a baseline's `power_profile` (a mode did not
+/// choose one), or None to leave the profile alone:
+/// - a profile chosen by hand (`held`, until the next plug or unplug) stays;
+/// - with the automatic profile on (`auto`), the battery settings decide;
+/// - `auto` with the automation off leaves it alone;
+/// - `power-saver` on AC that equals `[battery] profile_on_battery` is taken
+///   for one the automation set before 0.53 and is not pinned on AC;
+/// - otherwise the baseline's own.
+pub fn baseline_power(
+    baseline: &str,
+    auto: Option<&str>,
+    held: bool,
+    source: &str,
+    battery_profile: &str,
+) -> Option<String> {
+    if held {
+        return None;
+    }
+    if let Some(t) = auto {
+        return Some(t.to_string());
+    }
+    if baseline == AUTO_POWER
+        || (source == "ac" && baseline == "power-saver" && battery_profile.trim() == "power-saver")
+    {
+        return None;
+    }
+    Some(baseline.to_string())
 }
 
 /// The current state as a baseline.
@@ -856,7 +908,7 @@ pub fn capture(b: &mut dyn Backend) -> Baseline {
         volume: volume.map(|v| v.0),
         mic_level: mic.map(|m| m.0),
         mic_muted: mic.map(|m| m.1),
-        power_profile: b.power().map(|p| p.0),
+        power_profile: b.power_for_baseline(),
         dnd: b.dnd(),
     }
 }
@@ -872,7 +924,9 @@ pub fn apply(b: &mut dyn Backend, t: &Target) -> Vec<String> {
     };
     if let Some((profile, by_mode)) = &t.power {
         if let Some((active, available)) = b.power() {
-            if available.iter().any(|p| p == profile) && (active != *profile || !*by_mode) {
+            let known =
+                available.iter().any(|p| p == profile) || (profile == AUTO_POWER && !by_mode);
+            if known && (active != *profile || !*by_mode) {
                 let r = b.set_power(profile, *by_mode);
                 note(format!("power profile {profile}"), r);
             }
@@ -1355,6 +1409,8 @@ mod tests {
         pub power: Option<(String, Vec<String>)>,
         pub dnd: Option<String>,
         pub calls: Vec<String>,
+        /// The battery settings choose the profile.
+        pub power_auto: bool,
     }
 
     impl Backend for Fake {
@@ -1398,6 +1454,10 @@ mod tests {
         fn power(&mut self) -> Option<(String, Vec<String>)> {
             self.power.clone()
         }
+        fn power_for_baseline(&mut self) -> Option<String> {
+            let auto = self.power_auto;
+            self.power().map(|p| capture_power(p.0, auto, false))
+        }
         fn set_power(&mut self, profile: &str, by_mode: bool) -> Result<(), String> {
             self.calls.push(format!("power {profile} {by_mode}"));
             if let Some(p) = &mut self.power {
@@ -1413,6 +1473,96 @@ mod tests {
             self.dnd = Some(level.into());
             Ok(())
         }
+    }
+
+    #[test]
+    fn the_baseline_never_keeps_a_profile_the_battery_chose() {
+        // Saved on battery while the automation had set power-saver: auto.
+        assert_eq!(capture_power("power-saver".into(), true, false), AUTO_POWER);
+        // Chosen by hand, or no automation: the active one.
+        assert_eq!(
+            capture_power("power-saver".into(), true, true),
+            "power-saver"
+        );
+        assert_eq!(
+            capture_power("performance".into(), false, false),
+            "performance"
+        );
+        let mut f = Fake {
+            power: Some(("power-saver".into(), vec!["power-saver".into()])),
+            power_auto: true,
+            ..Fake::default()
+        };
+        assert_eq!(capture(&mut f).power_profile.as_deref(), Some(AUTO_POWER));
+    }
+
+    #[test]
+    fn a_baseline_profile_gives_way_to_the_battery_settings() {
+        // The automation decides: its profile, whatever the baseline says.
+        assert_eq!(
+            baseline_power("power-saver", Some("balanced"), false, "ac", "power-saver").as_deref(),
+            Some("balanced")
+        );
+        assert_eq!(
+            baseline_power(
+                AUTO_POWER,
+                Some("balanced"),
+                false,
+                "battery",
+                "power-saver"
+            )
+            .as_deref(),
+            Some("balanced")
+        );
+        // A profile chosen by hand holds.
+        assert_eq!(
+            baseline_power("power-saver", Some("balanced"), true, "ac", "power-saver"),
+            None
+        );
+        // Automation off: auto leaves it alone, an old power-saver is not
+        // pinned on AC, anything else is the user's own.
+        assert_eq!(
+            baseline_power(AUTO_POWER, None, false, "ac", "power-saver"),
+            None
+        );
+        assert_eq!(
+            baseline_power("power-saver", None, false, "ac", "power-saver"),
+            None
+        );
+        assert_eq!(
+            baseline_power("power-saver", None, false, "battery", "power-saver").as_deref(),
+            Some("power-saver")
+        );
+        assert_eq!(
+            baseline_power("power-saver", None, false, "ac", "keep").as_deref(),
+            Some("power-saver")
+        );
+        assert_eq!(
+            baseline_power("performance", None, false, "ac", "power-saver").as_deref(),
+            Some("performance")
+        );
+        // apply() passes `auto` on to the backend, which resolves it.
+        let mut f = Fake {
+            power: Some((
+                "power-saver".into(),
+                vec!["balanced".into(), "power-saver".into()],
+            )),
+            ..Fake::default()
+        };
+        let t = Target {
+            power: Some((AUTO_POWER.into(), false)),
+            ..Target::default()
+        };
+        assert!(apply(&mut f, &t).is_empty());
+        assert!(f.calls.contains(&"power auto false".to_string()));
+        // A mode never asks for `auto`.
+        f.calls.clear();
+        let t = Target {
+            power: Some((AUTO_POWER.into(), true)),
+            ..Target::default()
+        };
+        apply(&mut f, &t);
+        assert!(f.calls.is_empty());
     }
 
     #[test]

@@ -1007,6 +1007,13 @@ requires verified screen-lock readiness.
 The power profile follows the power source on laptops (`[battery]
 auto_profile = true`, the default): `profile_on_battery` (`power-saver`) on
 battery, `profile_on_ac` (`balanced`) on AC; `keep` or `""` leaves it alone.
+Since 0.53 a `profile_on_battery` of `power-saver` waits for a low battery:
+above `power_saver_below_percent` (default 30) the profile on battery is
+`balanced`, below it `power-saver`, and it goes back to `balanced` at the
+threshold plus 5 or on AC. 0 never uses power-saver on battery, 100 uses it
+for the whole battery (the behaviour before 0.53); a battery that does not
+report its charge gets power-saver. A profile set by hand holds when the
+battery turns low; studio mode holds it until it ends.
 The session daemon (`niructl session`; `niructl powerprofile watch` does the
 same alone) does this when the computer has a battery of its own (a wireless
 mouse's does not count) and power-profiles-daemon is installed; it applies the
@@ -1016,8 +1023,15 @@ look once a minute).
 `niructl powerprofile auto` applies the source's profile at once. Studio
 mode wins: nothing changes while it is on, and when it turns off it gives the
 profile of the power source at that moment (or, with a profile set by hand,
-the one it found). `niructl powerprofile status` shows `auto`, `auto_target`
-and `hold`.
+the one it found). `niructl powerprofile status` shows `auto`, `auto_target`,
+`battery_percent`, `power_saver_below_percent` and `hold`.
+
+A desktop mode baseline (`mode-baseline.toml`) stores `power_profile =
+"auto"` when the battery settings chose the active profile (0.53), so a
+`niructl mode baseline save` on battery no longer keeps `power-saver` as this
+computer's own. Putting the baseline back, the battery settings decide while
+`auto_profile` is on, a profile set by hand holds, and an old `power-saver`
+that equals `profile_on_battery` is not pinned on AC.
 
 ### Desktop modes
 
