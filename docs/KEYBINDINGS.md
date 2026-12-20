@@ -38,6 +38,7 @@ Run `niructl keys --update-doc docs/KEYBINDINGS.md` after changing a default.
 | `Super+W` / `Alt+Tab` / `` Super+` `` | Window switcher |
 | `Super+Shift+F` | Open the file manager (NIRUFM) |
 | `Super+Alt+D` | Play the NIRUX demo (any key ends it) |
+| `Super+Ctrl+R` | RETROMODE: the retro terminal, open or close (C64) |
 
 ### Session
 

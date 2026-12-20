@@ -2,6 +2,16 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.55.0
+
+### Added
+
+- **Super+Ctrl+R: RETROMODE.** Opens NIRUTERM's full-screen retro terminal
+  (`niruterm retromode --toggle`, NIRUTERM 0.6.0) with the profile used
+  last (C64 at first), and closes it again. The key was free in NIRUWM,
+  NIRUX and the REAPER keys. It is listed in the cheat sheet under Apps and
+  launchers.
+
 ## 0.54.0
 
 ### Fixed

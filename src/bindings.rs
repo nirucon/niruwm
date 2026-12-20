@@ -663,6 +663,11 @@ impl Action {
         // The NIRUX demo (NIRUDEMO) and the screensaver right now.
         add("super+alt+d", "shell nirudemo");
         add("super+alt+z", "shell niructl screensaver");
+        // RETROMODE (NIRUTERM 0.6): the full-screen retro terminal, open or
+        // closed again with the same key. R as in retro; Super+Alt+R is the
+        // resize mode and Super+Ctrl+Shift+R the reload, Super+Ctrl+R was
+        // free in NIRUWM, NIRUX and the REAPER keys.
+        add("super+ctrl+r", "shell niruterm retromode --toggle");
         add("super+shift+s", "scratchpad");
         // Numbered scratchpads: Super+Alt+N shows or hides slot N,
         // Super+Alt+Shift+N sends the focused window there (or back).
@@ -1443,6 +1448,10 @@ fn describe_shell(command: &str) -> Option<(&'static str, &'static str)> {
         "nirudemo" => (
             "Apps and launchers",
             "Play the NIRUX demo (any key ends it)",
+        ),
+        "niruterm retromode --toggle" => (
+            "Apps and launchers",
+            "RETROMODE: the retro terminal, open or close (C64)",
         ),
         "niructl screensaver" => ("Session", "Start the screensaver now"),
         "niruio --window" => (
@@ -2236,6 +2245,10 @@ mod tests {
         assert_eq!(find("super+ctrl+c"), Some("shell nirushot pick"));
         assert_eq!(find("super+ctrl+o"), Some("shell nirushot ocr"));
         assert_eq!(find("super+alt+d"), Some("shell nirudemo"));
+        assert_eq!(
+            find("super+ctrl+r"),
+            Some("shell niruterm retromode --toggle")
+        );
         assert_eq!(find("super+alt+z"), Some("shell niructl screensaver"));
         assert_eq!(find("super+alt+period"), Some("focusmon 1"));
         assert_eq!(find("super+comma"), Some("focusmon -1"));

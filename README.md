@@ -233,6 +233,7 @@ The most important keys (the full list is in
 | `Super+Ctrl+P` | Picture-in-picture to the next corner |
 | `Super+Alt+D` | Play the NIRUX demo (NIRUDEMO; any key ends it) |
 | `Super+Alt+Z` | Start the screensaver now |
+| `Super+Ctrl+R` | RETROMODE: the retro terminal (C64), open or close |
 | `Super+Shift+U` | Go to the window that asked for attention (urgent) |
 | `Super+Shift+T` | Reopen the last closed window on its workspace |
 | `Super+Escape` | Lock |
