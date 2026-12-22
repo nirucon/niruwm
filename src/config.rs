@@ -1938,6 +1938,7 @@ impl Default for Bar {
                 "niruxupdate".into(),
                 "restart".into(),
                 "nirusec".into(),
+                "vault".into(),
                 "timer".into(),
                 "disk".into(),
                 "drives".into(),

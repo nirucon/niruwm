@@ -2,6 +2,15 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.55.2
+
+### Changed
+
+- Bundles NIRUBAR 0.48.0: the `vault` module, NIRUVAULT's sync status with
+  a menu (the projects that need a look, Sync now, Pause, NIRUVAULT). It is
+  in the default module list after `nirusec` and draws nothing without
+  NIRUVAULT.
+
 ## 0.55.1
 
 ### Changed
