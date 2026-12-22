@@ -2,6 +2,13 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.55.1
+
+### Changed
+
+- Bundles NIRUBAR 0.47.1: the disk warning no longer measures network
+  filesystems (NFS, SMB, SSHFS), such as the NIRUX media share.
+
 ## 0.55.0
 
 ### Added
