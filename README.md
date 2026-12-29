@@ -129,7 +129,10 @@ the same commands, the same history file and the same gestures.
   overrides go in `[popup_timeout]` in `~/.config/nirubar/config.toml`, not in
   this config ([NIRUBAR docs](https://github.com/nirucon/nirubar/blob/main/docs/CONFIGURATION.md#display-and-panels)).
 - Display profiles that follow screens by EDID identity, with optional
-  automatic switching on hotplug and lid events.
+  automatic switching on hotplug and lid events. With or without it, a
+  screen that is plugged in or comes back from a deep sleep without a
+  picture is lit, and the session is never left with nothing lit while a
+  screen is connected.
 - Shared NIRU themes (ten built in, plus user themes), theme wallpapers per
   screen in two styles (each theme's artwork, or NIRUX Signature: one photo in
   every theme's colours, `niructl wallpaper style toggle`) and a theme hook for

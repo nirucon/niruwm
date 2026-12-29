@@ -2,6 +2,39 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## Unreleased
+
+### Fixed
+
+- **A screen that comes back is lit again, with automatic switching on or
+  off.** A monitor plugged in later, or back from a deep sleep (often on
+  another connector), stayed `connected` without a mode until `xrandr` was
+  run by hand; with the lid closed the user saw "no signal". The display
+  watcher now lights a screen that came (back) without a picture, and any
+  connected screen when nothing that counts is lit (with the lid closed,
+  only the panel lit while an external screen is connected counts as
+  nothing). It chooses the layout as automatic switching does: a profile
+  that fits by identity, else the last layout for these screens, else side
+  by side at preferred modes, upright. A screen still dark is tried again
+  after 2, 4, 8, 16 and 32 s. A screen turned off by hand while another one
+  shows the desktop stays off. The same rule runs when the watcher starts.
+- **A screen that returns on another connector is a change.** The watcher
+  compared only the identities of the screens, so a monitor that left `DP-1`
+  and came back on `DP-3` within one settle window was not noticed; it now
+  also compares the connectors.
+- **A screen without an EDID is never rotated from the memory.** Such a
+  screen is remembered by connector name only and may be another monitor;
+  it keeps the remembered mode and position but is upright. Profiles saved
+  with identities were already never applied to other monitors on the same
+  connector; unit tests now hold that.
+
+### Tests
+
+- `tests/display-dark.sh`: the watcher on a private Xorg with the dummy
+  driver lights a dark screen with automatic switching off and on, and
+  keeps a manual change. Unit tests for the dark and arrival rules, profiles
+  for other monitors and unknown screens.
+
 ## 0.55.2
 
 ### Changed
