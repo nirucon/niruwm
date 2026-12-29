@@ -314,7 +314,7 @@ previous settings in effect.
 |---|---|
 | top level | `theme`, `gap`, `border_width`, `bar_height`, `master_ratio`, `terminal`, `browser`, `launcher`, `font_size`, weather coordinates |
 | `[wallpaper]`, `[[wallpaper.outputs]]` | Theme wallpapers (Art or Signature style), single file, scale, rotation, per-screen pictures |
-| `[autostart]`, `[[recipes]]` | Programs started at login (also the user's `~/.config/autostart` entries), workspace recipes |
+| `[autostart]`, `[[recipes]]` | Programs started at login (also the user's `~/.config/autostart` entries), workspace recipes; `wait_terminal_ms`, `wait_browser_ms`, `wait_chat_ms`, `wait_other_ms` (default 1000, 2000, 3000 and 0) wait after an app of that kind opened before the next starts, `wait_after_ms` on one app overrides it |
 | `[nightlight]`, `[brightness]` | Night light and brightness |
 | `[monitors]` | Per-workspace layouts, master ratios and counts, per-screen profiles |
 | `[scroll]` | Scroll layout: `animation_ms` (`160`, 0 jumps), `center` (`never` or `always`) |

@@ -35,6 +35,8 @@ mod desktop_mode;
 mod display_auto;
 #[path = "../keysheet.rs"]
 mod keysheet;
+#[path = "../launch_wait.rs"]
+mod launch_wait;
 #[path = "../layout.rs"]
 #[allow(dead_code)] // niructl prints the layout names
 mod layout;
@@ -7705,9 +7707,10 @@ fn launch_sequence(
     atom: &dyn Fn(&str) -> Result<Atom>,
     apps: &[config::AutostartApp],
     settle_seconds: u32,
-    window_timeout_ms: u64,
+    waits: &config::AutostartConfig,
     return_to: Option<u32>,
 ) -> Result<()> {
+    let window_timeout_ms = waits.window_timeout_ms;
     let mut apps = apps.to_vec();
     apps.sort_by_key(|app| app.workspace);
     let mut index = 0;
@@ -7728,8 +7731,15 @@ fn launch_sequence(
             break;
         }
         last_workspace = workspace;
+        // The wait the group's last app still asks for, before the next group.
+        let mut last_wait = Duration::ZERO;
+        let moved_away = || current_tag(c, root, atom) != Some(workspace - 1);
         while index < apps.len() && apps[index].workspace == workspace {
             let app = &apps[index];
+            let next_in_group = apps
+                .get(index + 1)
+                .is_some_and(|n| n.workspace == workspace);
+            let wait = launch_wait::wait_for(app, waits);
             let command = &app.command;
             if let Some((program, arguments)) = command.split_first() {
                 let before: HashSet<Window> = client_windows(c, root, atom).into_iter().collect();
@@ -7741,10 +7751,12 @@ fn launch_sequence(
                         continue;
                     }
                 }
-                if let Some(wanted) = app.class.as_deref().filter(|wanted| !wanted.is_empty()) {
+                let wanted = app.class.as_deref().filter(|wanted| !wanted.is_empty());
+                let has_class = wanted.is_some();
+                let mut placed = false;
+                if let Some(wanted) = wanted {
                     let wanted = wanted.to_ascii_lowercase();
                     let deadline = Instant::now() + Duration::from_millis(window_timeout_ms);
-                    let mut placed = false;
                     while Instant::now() < deadline {
                         if current_tag(c, root, atom) != Some(workspace - 1) {
                             user_moved = true;
@@ -7774,8 +7786,14 @@ fn launch_sequence(
                             "niructl: autostart {program}: no window matching {wanted:?} within {window_timeout_ms} ms"
                         );
                     }
-                } else {
-                    std::thread::sleep(Duration::from_millis(250));
+                }
+                // Once the user moved, the rest of this group still starts
+                // (as before), only without waits.
+                if !user_moved {
+                    let pause =
+                        launch_wait::pause_after_app(wait, has_class, placed, next_in_group);
+                    user_moved = launch_wait::pause(pause, moved_away);
+                    last_wait = launch_wait::carried_wait(wait, has_class, placed);
                 }
             }
             index += 1;
@@ -7783,9 +7801,12 @@ fn launch_sequence(
         if user_moved {
             break;
         }
-        if settle_seconds > 0 {
-            std::thread::sleep(Duration::from_secs(u64::from(settle_seconds)));
-        }
+        let gap = launch_wait::group_gap(
+            Duration::from_secs(u64::from(settle_seconds)),
+            last_wait,
+            index < apps.len(),
+        );
+        user_moved = launch_wait::pause(gap, moved_away);
     }
 
     if !user_moved {
@@ -7957,7 +7978,7 @@ fn autostart(
         atom,
         &cfg.autostart.apps,
         cfg.autostart.settle_seconds,
-        cfg.autostart.window_timeout_ms,
+        &cfg.autostart,
         (cfg.autostart.return_workspace > 0).then_some(cfg.autostart.return_workspace),
     );
     start_xdg_entries(&cfg, true);
@@ -7986,15 +8007,7 @@ fn recipe(
                 .find(|recipe| recipe.name == *name)
                 .ok_or_else(|| format!("unknown recipe: {name}"))?;
             let return_to = current_tag(c, root, atom).map(|tag| tag + 1);
-            launch_sequence(
-                c,
-                root,
-                atom,
-                &recipe.apps,
-                0,
-                cfg.autostart.window_timeout_ms,
-                return_to,
-            )?;
+            launch_sequence(c, root, atom, &recipe.apps, 0, &cfg.autostart, return_to)?;
         }
         _ => return Err("recipe needs list or run NAME".into()),
     }

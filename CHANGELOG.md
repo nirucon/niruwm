@@ -4,6 +4,23 @@ Earlier versions are described in their release notes and commit messages.
 
 ## Unreleased
 
+### Added
+
+- **Autostart and recipes wait after each app by its kind.** The next app
+  used to start as soon as the previous app's window appeared. Now it waits
+  `[autostart] wait_terminal_ms` (default 1000) after a terminal (niruterm,
+  kitty and other terminals), `wait_browser_ms` (2000) after a browser or
+  web app (Helium, Chromium family, Firefox, `niruwebapp`, webapp
+  wrappers), `wait_chat_ms` (3000) after Discord and its clients and
+  `wait_other_ms` (0) after anything else. `wait_after_ms` on one
+  `[[autostart.apps]]` or `[[recipes.apps]]` entry sets its own wait. The
+  kind comes from the command (through `env` and `flatpak run`) or the
+  `class`. An app without a `class` keeps its 250 ms spacing unless its
+  kind waits longer; the last app of a workspace group waits the longer of
+  its wait and `settle_seconds`. A workspace switch by the user still
+  stops the sequence at once, now also during `settle_seconds`. New test:
+  `tests/autostart-waits.sh` (private Xvfb).
+
 ### Fixed
 
 - **A locked screen always goes dark.** A program's request to keep the

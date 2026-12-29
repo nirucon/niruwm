@@ -1631,9 +1631,26 @@ pub struct AutostartConfig {
     pub window_timeout_ms: u64,
     /// Workspace to return to when the sequence finishes. 0 leaves the last one.
     pub return_workspace: u32,
+    /// Milliseconds to wait after a terminal (niruterm, kitty, ...) opened
+    /// before the next app starts. Also used by `[[recipes]]`.
+    #[allow(dead_code)] // read by niructl, not by the WM binary
+    pub wait_terminal_ms: u64,
+    /// The same after a browser or web app (Helium, Chromium, NIRUWEBAPP).
+    #[allow(dead_code)]
+    pub wait_browser_ms: u64,
+    /// The same after a chat app (Discord and its clients).
+    #[allow(dead_code)]
+    pub wait_chat_ms: u64,
+    /// The same after any other app.
+    #[allow(dead_code)]
+    pub wait_other_ms: u64,
     /// Applications to start, grouped by 1-based workspace.
     pub apps: Vec<AutostartApp>,
 }
+
+/// The longest wait after one app, in milliseconds (`wait_*_ms`,
+/// `wait_after_ms`).
+pub const AUTOSTART_WAIT_MAX_MS: u64 = 30_000;
 
 impl Default for AutostartConfig {
     fn default() -> Self {
@@ -1642,6 +1659,10 @@ impl Default for AutostartConfig {
             settle_seconds: 2,
             window_timeout_ms: 5000,
             return_workspace: 1,
+            wait_terminal_ms: 1000,
+            wait_browser_ms: 2000,
+            wait_chat_ms: 3000,
+            wait_other_ms: 0,
             apps: Vec::new(),
         }
     }
@@ -1659,6 +1680,11 @@ pub struct AutostartApp {
     pub class: Option<String>,
     /// Argument list, never passed through a shell.
     pub command: Vec<String>,
+    /// Milliseconds to wait after this app opened before the next one
+    /// starts, instead of the `[autostart] wait_*_ms` default for its kind.
+    #[allow(dead_code)] // read by niructl, not by the WM binary
+    #[serde(default)]
+    pub wait_after_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -2508,6 +2534,34 @@ impl Config {
         if !(500..=30_000).contains(&self.autostart.window_timeout_ms) {
             return Err("autostart.window_timeout_ms must be between 500 and 30000".into());
         }
+        for (key, value) in [
+            ("wait_terminal_ms", self.autostart.wait_terminal_ms),
+            ("wait_browser_ms", self.autostart.wait_browser_ms),
+            ("wait_chat_ms", self.autostart.wait_chat_ms),
+            ("wait_other_ms", self.autostart.wait_other_ms),
+        ] {
+            if value > AUTOSTART_WAIT_MAX_MS {
+                return Err(format!("autostart.{key} must be between 0 and 30000").into());
+            }
+        }
+        let waits = self
+            .autostart
+            .apps
+            .iter()
+            .map(|a| ("autostart.apps", a))
+            .chain(
+                self.recipes
+                    .iter()
+                    .flat_map(|r| r.apps.iter().map(|a| ("recipes.apps", a))),
+            );
+        for (section, app) in waits {
+            if app
+                .wait_after_ms
+                .is_some_and(|ms| ms > AUTOSTART_WAIT_MAX_MS)
+            {
+                return Err(format!("{section} wait_after_ms must be between 0 and 30000").into());
+            }
+        }
         for recipe in &self.recipes {
             if recipe.name.trim().is_empty() {
                 return Err("recipe name must not be empty".into());
@@ -2958,6 +3012,13 @@ pub fn dump() -> Result<String> {
     out.push_str(&format!(
         "return_workspace = {}\n",
         c.autostart.return_workspace
+    ));
+    out.push_str(&format!(
+        "wait_terminal_ms = {}\nwait_browser_ms = {}\nwait_chat_ms = {}\nwait_other_ms = {}\n",
+        c.autostart.wait_terminal_ms,
+        c.autostart.wait_browser_ms,
+        c.autostart.wait_chat_ms,
+        c.autostart.wait_other_ms
     ));
     for app in &c.autostart.apps {
         out.push_str(&format!(
@@ -3660,6 +3721,51 @@ mod tests {
         assert!(c.bar.enabled);
         assert!(c.bar.show_title, "the bar shows the focused window title");
         assert_eq!(c.bar.cell_width, 30);
+    }
+
+    #[test]
+    fn autostart_waits_have_the_owner_defaults_and_parse() {
+        let d = AutostartConfig::default();
+        assert_eq!(
+            (
+                d.wait_terminal_ms,
+                d.wait_browser_ms,
+                d.wait_chat_ms,
+                d.wait_other_ms
+            ),
+            (1000, 2000, 3000, 0)
+        );
+        let text = "[autostart]\nwait_terminal_ms = 500\nwait_browser_ms = 0\n\
+                    wait_chat_ms = 4000\nwait_other_ms = 100\n\
+                    [[autostart.apps]]\nworkspace = 1\ncommand = [\"kitty\"]\n\
+                    [[autostart.apps]]\nworkspace = 2\ncommand = [\"x\"]\nwait_after_ms = 1500\n\
+                    [[recipes]]\nname = \"r\"\n[[recipes.apps]]\nworkspace = 1\n\
+                    command = [\"helium\"]\nwait_after_ms = 0\n";
+        let c = Config::from_text(text).unwrap();
+        let a = &c.autostart;
+        assert_eq!(
+            (
+                a.wait_terminal_ms,
+                a.wait_browser_ms,
+                a.wait_chat_ms,
+                a.wait_other_ms
+            ),
+            (500, 0, 4000, 100)
+        );
+        assert_eq!(a.apps[0].wait_after_ms, None);
+        assert_eq!(a.apps[1].wait_after_ms, Some(1500));
+        assert_eq!(c.recipes[0].apps[0].wait_after_ms, Some(0));
+        // Out of range, per kind and per app, in both sections.
+        assert!(Config::from_text("[autostart]\nwait_chat_ms = 30001\n").is_err());
+        let long = "[[autostart.apps]]\nworkspace = 1\ncommand = [\"x\"]\nwait_after_ms = 30001\n";
+        assert!(Config::from_text(long).is_err());
+        let long = "[[recipes]]\nname = \"r\"\n[[recipes.apps]]\nworkspace = 1\n\
+                    command = [\"x\"]\nwait_after_ms = 30001\n";
+        assert!(Config::from_text(long).is_err());
+        // A misspelled key is still refused.
+        assert!(Config::from_text("[autostart]\nwait_terminal = 1\n").is_err());
+        let typo = "[[autostart.apps]]\nworkspace = 1\ncommand = [\"x\"]\nwait_after = 1\n";
+        assert!(Config::from_text(typo).is_err());
     }
 
     #[test]

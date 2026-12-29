@@ -349,6 +349,37 @@ start after that list. The
 system entries in `/etc/xdg/autostart` are not run: the session starts its own
 helpers.
 
+`[[autostart.apps]]` start one after the other, grouped by workspace. An app
+with a `class` is waited for until its window appears (at most
+`window_timeout_ms`) and moved to its workspace. After an app opened, the
+next app starts only after a wait by the app's kind, so a terminal, a
+browser restoring its tabs or Discord updating itself is not competing with
+the next one:
+
+| Key in `[autostart]` | Kind | Default |
+| --- | --- | --- |
+| `wait_terminal_ms` | terminals: niruterm, kitty, alacritty, foot, wezterm, ghostty, xterm, gnome-terminal, konsole, xfce4-terminal, tilix and others | 1000 |
+| `wait_browser_ms` | browsers and web apps: helium, chromium, google-chrome, brave, vivaldi, microsoft-edge, firefox, librewolf and others, `niruwebapp` and any program with `webapp` in its name | 2000 |
+| `wait_chat_ms` | Discord and its clients (vesktop, webcord, legcord, armcord) | 3000 |
+| `wait_other_ms` | everything else | 0 |
+
+The kind comes from the command's program name (the last part of its path,
+`-stable`, `-browser` and `-bin` endings ignored; `env VAR=x prog` and
+`flatpak run com.discordapp.Discord` are looked through), and from the
+`class` when the program name says nothing (a wrapper script). One app sets
+its own wait with `wait_after_ms = N` in its `[[autostart.apps]]` or
+`[[recipes.apps]]` entry; `0` takes the wait away. All waits are 0 to 30000
+ms. The wait counts from the window's appearance; an app whose window did
+not appear within `window_timeout_ms` gets no extra wait. An app without a
+`class` keeps the 250 ms spacing it always had, or its kind's wait when that
+is longer. The last app of a workspace group waits the longer of its wait
+and `settle_seconds` before the next group; after the last app of the whole
+list nothing waits for a next one. `[[recipes]]` (`niructl recipe run NAME`)
+use the same waits from `[autostart]` and no `settle_seconds`. Switching
+workspace yourself during a wait stops the sequence within 50 ms, as before:
+the rest of that workspace's apps still start, without waits, and later
+workspaces do not.
+
 When the machine is about to sleep, the session daemon runs `niructl autostart
 snapshot`, which writes down which of these programs run
 (`$XDG_RUNTIME_DIR/niruwm-autostart-<display>.before-sleep`). After the

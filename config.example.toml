@@ -176,6 +176,25 @@ settle_seconds = 2
 window_timeout_ms = 5000
 # Return here when the sequence finishes. 0 leaves the last workspace active.
 return_workspace = 1
+# How long to wait after an app opened (its window appeared, or it started
+# when it has no `class`) before the next app starts, by kind, in
+# milliseconds (0 to 30000). Also used by [[recipes]]. The kind comes from
+# the command's program name (or the `class` for a wrapper script):
+#   terminals    niruterm, kitty, alacritty, foot, wezterm, ghostty, xterm,
+#                gnome-terminal, konsole, xfce4-terminal and other terminals
+#   browsers     helium, chromium, google-chrome, brave, vivaldi, firefox and
+#                other browsers, niruwebapp and wrappers with "webapp" in
+#                the name
+#   chat         discord and its clients (vesktop, webcord, legcord)
+# `env VAR=x prog` and `flatpak run ID` are looked through. An app without
+# a `class` keeps its 250 ms spacing, or its kind's wait when that is longer.
+# The wait after the last app of a workspace group overlaps settle_seconds:
+# the longer one counts. Switching workspace yourself still stops the
+# sequence at once. One app sets its own wait with `wait_after_ms`.
+wait_terminal_ms = 1000
+wait_browser_ms = 2000
+wait_chat_ms = 3000
+wait_other_ms = 0
 # `class` is an optional case-insensitive substring of WM_CLASS. With it,
 # autostart waits for that app's window (even a slow starter) and moves it to
 # this workspace. Without it, the app opens normally after a short delay.
@@ -193,6 +212,12 @@ return_workspace = 1
 # workspace = 3
 # class = "helium"
 # command = ["helium"]
+#
+# [[autostart.apps]]
+# workspace = 4
+# class = "discord"
+# command = ["discord"]
+# wait_after_ms = 5000     # this app only: 5 s before the next one
 
 # Launcher-invoked workspace recipes. They reuse the same class/window
 # matching as autostart and return to the workspace you started from.
