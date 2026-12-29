@@ -3892,6 +3892,9 @@ fn drm_uevent_is_hotplug(message: &[u8]) -> bool {
 /// What the watcher compares between two events.
 struct DisplaySeen {
     set: Vec<String>,
+    /// Connectors of the usable screens: a screen back on another connector
+    /// is a change even when its identity keeps the set the same.
+    usable: Vec<String>,
     layout: Vec<String>,
     legacy: Vec<(String, bool)>,
     connected: Vec<String>,
@@ -3904,6 +3907,7 @@ impl DisplaySeen {
         match DisplaySnapshot::read() {
             Ok(snapshot) => Self {
                 set: snapshot.set(),
+                usable: display_auto::usable_connectors(&snapshot.screens),
                 layout: snapshot.layout_signature(),
                 legacy: display_output_signature(&snapshot.outputs),
                 connected: display_connected_signature(&snapshot.outputs),
@@ -3914,6 +3918,7 @@ impl DisplaySeen {
                 eprintln!("niructl: display watch: {error}");
                 Self {
                     set: Vec::new(),
+                    usable: Vec::new(),
                     layout: Vec::new(),
                     legacy: Vec::new(),
                     connected: Vec::new(),
@@ -5027,6 +5032,39 @@ fn display_auto_reconcile(trigger: DisplayTrigger, quiet: bool) -> Result<bool> 
         let _ = windows_rescue_run(&c, root, false, true);
     }
     Ok(true)
+}
+
+/// The rule that holds with automatic switching off too: a screen that came
+/// (back) without a picture, or a session that shows nothing although a
+/// screen is connected, gets the layout the automation would choose (a
+/// profile that fits by identity, else the layout these screens had last
+/// time, else side by side at preferred modes). `before` are the usable
+/// connectors at the last look. Returns true when nothing is lit
+/// afterwards, so the caller tries again a little later.
+fn display_light_dark(before: &[String], quiet: bool) -> Result<bool> {
+    let snapshot = DisplaySnapshot::read()?;
+    let lid_closed = snapshot.lid_closed();
+    let arrived = display_auto::arrived_dark(&snapshot.screens, lid_closed, before);
+    let dark = display_auto::all_dark(&snapshot.screens, lid_closed);
+    if arrived.is_empty() && !dark {
+        return Ok(false);
+    }
+    if !quiet {
+        if dark {
+            println!("display watch: no screen shows the desktop; choosing a layout");
+        } else {
+            println!(
+                "display watch: {} connected without a picture; choosing a layout",
+                arrived.join(", ")
+            );
+        }
+    }
+    if !display_auto_reconcile(DisplayTrigger::Screens, quiet)? {
+        // A preview is open; the watcher looks again when it ends.
+        return Ok(false);
+    }
+    let after = DisplaySnapshot::read()?;
+    Ok(display_auto::all_dark(&after.screens, after.lid_closed()))
 }
 
 /// Seconds the machine has been suspended since boot: CLOCK_BOOTTIME keeps

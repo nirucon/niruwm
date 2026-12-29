@@ -1329,10 +1329,17 @@ struct DisplayWatch {
     deferred: bool,
     retry_next: Option<u64>,
     last_step: Instant,
+    /// Tries left to light a screen that stayed dark, and the usable
+    /// connectors from before it came, so a later try still sees it as new.
+    light_tries: u32,
+    light_before: Option<Vec<String>>,
     _guard: WatchPidFile,
 }
 
 const DISPLAY_SETTLE: Duration = Duration::from_millis(700);
+/// A screen that is still dark after lighting it (a monitor that answers
+/// hotplug before it takes a mode) is tried again after 2, 4, 8, 16 and 32 s.
+const DISPLAY_LIGHT_TRIES: u32 = 5;
 /// Waking from sleep: some GPUs (amdgpu does a full reset) bring the
 /// screens back in the server's default layout, without rotation. That is
 /// not the user's choice, so for a short while after a wake a layout change
@@ -1364,6 +1371,8 @@ impl DisplayWatch {
             deferred: false,
             retry_next: None,
             last_step: Instant::now(),
+            light_tries: 0,
+            light_before: None,
             _guard: guard,
         };
         d.lid_was = d.seen.lid;
@@ -1378,7 +1387,38 @@ impl DisplayWatch {
             d.seen = DisplaySeen::read();
             d.retry_next = display_retry_next();
         }
+        // A session that starts with nothing lit (an X server started
+        // without screens, no greeter) gets a layout at once.
+        let usable = d.seen.usable.clone();
+        d.light(&usable);
+        d.seen = DisplaySeen::read();
         Ok(Some(d))
+    }
+
+    /// Light a screen that came without a picture, or any screen when none
+    /// shows the desktop; with automatic switching on or off. See
+    /// `display_light_dark`. A screen still dark is tried again later.
+    fn light(&mut self, before: &[String]) {
+        let before = self.light_before.clone().unwrap_or_else(|| before.to_vec());
+        match display_light_dark(&before, self.quiet) {
+            Ok(true) if self.light_tries < DISPLAY_LIGHT_TRIES => {
+                self.light_tries += 1;
+                let wait = Duration::from_secs(1 << self.light_tries);
+                self.light_before = Some(before);
+                self.pending = Some(Instant::now() + wait);
+                if !self.quiet {
+                    println!(
+                        "display watch: still no picture; trying again in {}s",
+                        wait.as_secs()
+                    );
+                }
+            }
+            Ok(_) => {
+                self.light_tries = 0;
+                self.light_before = None;
+            }
+            Err(error) => eprintln!("niructl: display watch: {error}"),
+        }
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -1473,6 +1513,8 @@ impl DisplayWatch {
                     eprintln!("niructl: display watch: {error}");
                 }
             }
+            let before = self.seen.usable.clone();
+            self.light(&before);
             self.seen = DisplaySeen::read();
             self.retry_next = if automatic {
                 display_retry_next()
@@ -1481,7 +1523,8 @@ impl DisplayWatch {
             };
             return;
         }
-        if now_seen.set != self.seen.set {
+        let before = self.seen.usable.clone();
+        if now_seen.set != self.seen.set || now_seen.usable != self.seen.usable {
             if automatic {
                 match display_auto_reconcile(DisplayTrigger::Screens, quiet) {
                     Ok(done) => self.deferred = !done,
@@ -1510,6 +1553,9 @@ impl DisplayWatch {
                 let _ = display_auto_observe();
             }
         }
+        // The backstop, automatic switching on or off: a screen that came
+        // back without a picture, or nothing lit at all, gets a layout.
+        self.light(&before);
         // Record the settled state, so our own change does not look like a
         // new one when its RandR events arrive.
         self.seen = DisplaySeen::read();
