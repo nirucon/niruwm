@@ -390,11 +390,14 @@ workspaces = 10
 #                           browser), mpv, VLC and others use the standard
 #                           org.freedesktop.ScreenSaver service on the
 #                           session bus, which NIRUIDLE provides. While any
-#                           program holds such a request, the screensaver,
-#                           the idle lock and display-off all wait, exactly
-#                           as with `niructl idle on`; the timers start
-#                           again from zero when the last request ends or
-#                           the program exits. This means the screen does
+#                           program holds such a request while the screen
+#                           is unlocked, the screensaver and the idle lock
+#                           wait, as with `niructl idle on`; the timers
+#                           start again from zero when the last request
+#                           ends or the program exits. Behind a lock (the
+#                           idle lock or a lock by hand) a request no longer
+#                           keeps the display on: it goes off
+#                           dpms_off_after_lock minutes after the lock. This means the screen does
 #                           not lock on its own while, for example, a video
 #                           plays in a browser tab you left open (GNOME and
 #                           KDE behave the same). Super+Escape and

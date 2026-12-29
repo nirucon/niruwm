@@ -2,6 +2,24 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## Unreleased
+
+### Fixed
+
+- **A locked screen always goes dark.** A program's request to keep the
+  screen awake (org.freedesktop.ScreenSaver Inhibit, such as a browser tab's
+  video wake lock held since login) paused the whole idle ladder, also behind
+  the lock, so a screen locked by hand stayed lit for good. Now a program's
+  request holds the screensaver and the idle lock only while the screen is
+  unlocked; once locked (the idle lock, Super+Escape, `niructl lock` or
+  another locker's window) the display goes off `dpms_off_after_lock`
+  minutes after the lock as usual, and a program's `SimulateUserActivity`
+  no longer counts as activity behind the lock. A request still does not
+  light a dark locked display. `niructl idle on`, studio mode, presenting
+  and desktop modes that keep the screen awake hold everything as before,
+  locked too. New test: `tests/idle-app-lock.sh` (private Xvfb and session
+  bus).
+
 ## 0.55.2
 
 ### Changed

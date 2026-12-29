@@ -852,6 +852,26 @@ fn inhibition_wakes_display(by_file: bool, by_session: bool, locked: bool) -> bo
     by_file || by_session || !locked
 }
 
+/// Whether an inhibition holds the whole ladder (no screensaver, no lock, no
+/// display-off) this tick. `niructl idle on` (the file) and the session's
+/// holders (studio, presenting) always do. A program's request (a browser's
+/// video wake lock, a call, mpv) only while the session is unlocked: it keeps
+/// the screen on and unlocked for the person watching, but behind a lock
+/// (ours or another locker's) nobody is watching, so the display goes dark
+/// after `dpms_off_after_lock` as usual (a Helium tab holding a video wake
+/// lock since login used to keep a locked screen lit for good).
+fn inhibition_holds_ladder(by_file: bool, by_session: bool, by_apps: bool, locked: bool) -> bool {
+    by_file || by_session || (by_apps && !locked)
+}
+
+/// Whether a program's `SimulateUserActivity` counts as activity: only while
+/// unlocked, for the same reason as [`inhibition_holds_ladder`]. Behind the
+/// lock it would restart the display-off delay (and reset the X screensaver,
+/// which lights a dark display) for nobody.
+fn program_activity_counts(locked: bool) -> bool {
+    !locked
+}
+
 /// Whether the screensaver step should be up at `idle` seconds.
 ///
 /// It runs from `screensaver_timeout` until the lock. With
@@ -1014,6 +1034,9 @@ pub fn daemon() -> i32 {
     );
     let _ = conn.flush();
     let mut external_locked = false;
+    // Whether program requests are held while locked, so the ladder runs
+    // past them (logged once per change).
+    let mut apps_ignored_locked = false;
     // Programs that asked the screensaver to wait (org.freedesktop.ScreenSaver).
     // `_NIRUIDLE_APP_INHIBIT` on the root lists them for `niructl idle status`;
     // like the session property it vanishes with the X server.
@@ -1112,7 +1135,10 @@ pub fn daemon() -> i32 {
         if let Some(handle) = &bus {
             let mut shared = idle_bus::lock(handle);
             shared.saver_active = saver_child.is_some() || blanked || locker_child.is_some();
-            if std::mem::take(&mut shared.activity) {
+            // Last tick's lock state: a program's activity report counts
+            // only while unlocked.
+            let locked_before = locker_child.is_some() || external_locked;
+            if std::mem::take(&mut shared.activity) && program_activity_counts(locked_before) {
                 let _ = conn.force_screen_saver(ScreenSaver::RESET);
                 if let Some(c) = &clock {
                     c.touch();
@@ -1200,8 +1226,29 @@ pub fn daemon() -> i32 {
         // any display-off state niruidle itself set.
         let by_file = inhibit_active_from(&inhibit, now_secs());
         let by_session = !by_file && session_inhibit_active(&conn, root, session_inhibit);
-        if by_file || by_session || apps.is_some() {
+        let by_apps = apps.is_some();
+        // Locked (our locker or another program's lock window): only looked
+        // up when something inhibits, the ladder below looks again anyway.
+        let locked_now = (by_file || by_session || by_apps)
+            && (locker_child.is_some() || lock_ready_window(&conn, root, &atoms).is_some());
+        let apps_behind_lock =
+            by_apps && !inhibition_holds_ladder(by_file, by_session, by_apps, locked_now);
+        if apps_behind_lock != apps_ignored_locked {
+            apps_ignored_locked = apps_behind_lock;
+            if apps_behind_lock {
+                eprintln!(
+                    "niruidle: locked: program requests do not keep the display on; the ladder runs"
+                );
+            }
+        }
+        if inhibition_holds_ladder(by_file, by_session, by_apps, locked_now) {
             file_inhibited |= by_file;
+            // The ladder below is skipped, so notice an unlock here: the
+            // activity check above relies on this state.
+            if external_locked && !locked_now {
+                external_locked = false;
+                eprintln!("niruidle: external lock cleared");
+            }
             if !inhibited {
                 let source = if by_file {
                     String::new()
@@ -1216,9 +1263,8 @@ pub fn daemon() -> i32 {
                 // A program's request does not wake a display that went dark
                 // behind the lock: a video starting in a background tab must
                 // not light up a locked screen.
-                let locked_now =
-                    locker_child.is_some() || lock_ready_window(&conn, root, &atoms).is_some();
                 if display_off && inhibition_wakes_display(by_file, by_session, locked_now) {
+                    eprintln!("niruidle: idle inhibition: display on");
                     set_display(&conn, true);
                     display_off = false;
                 }
@@ -1233,7 +1279,10 @@ pub fn daemon() -> i32 {
             continue;
         }
         if inhibited {
-            eprintln!("niruidle: idle inhibition off");
+            // Program requests behind the lock: logged above instead.
+            if !apps_behind_lock {
+                eprintln!("niruidle: idle inhibition off");
+            }
             if file_inhibited {
                 restore_saver(&conn);
             }
@@ -1295,6 +1344,7 @@ pub fn daemon() -> i32 {
         // from this input. Locked, the display goes dark again once the
         // lock screen is left alone for `dpms_off_after_lock`.
         if display_off && idle < dark_at_idle {
+            eprintln!("niruidle: input: display on");
             set_display(&conn, true);
             display_off = false;
             blanked = false;
@@ -1554,6 +1604,41 @@ mod tests {
         assert!(inhibition_wakes_display(false, true, true));
         assert!(inhibition_wakes_display(true, false, true));
         assert!(inhibition_wakes_display(false, false, false));
+    }
+
+    #[test]
+    fn a_program_request_holds_the_ladder_only_while_unlocked() {
+        // Unlocked: a playing video keeps the screensaver and lock away.
+        assert!(inhibition_holds_ladder(false, false, true, false));
+        // Locked (by hand or by the ladder): it no longer keeps the display on.
+        assert!(!inhibition_holds_ladder(false, false, true, true));
+        // `niructl idle on`, studio and presenting hold everything, locked too.
+        assert!(inhibition_holds_ladder(true, false, false, true));
+        assert!(inhibition_holds_ladder(false, true, false, true));
+        assert!(inhibition_holds_ladder(true, false, true, true));
+        assert!(inhibition_holds_ladder(false, true, true, true));
+        // Nothing asked: nothing held.
+        assert!(!inhibition_holds_ladder(false, false, false, false));
+        assert!(!inhibition_holds_ladder(false, false, false, true));
+        assert!(program_activity_counts(false));
+        assert!(!program_activity_counts(true));
+    }
+
+    #[test]
+    fn a_lock_by_hand_with_a_video_wake_lock_still_goes_dark() {
+        // othala, 2026-12: Super+L with a Helium video wake lock held since
+        // login; the display must go off 5 minutes after the lock (AC).
+        let t = defaults().timing(Power::Ac);
+        let locked = true;
+        assert!(!inhibition_holds_ladder(false, false, true, locked));
+        // The ladder then runs: idle and locked time start at the lock.
+        assert_eq!(ladder(&t, 0, Some(0)), (false, true, false));
+        assert_eq!(ladder(&t, 299, Some(299)), (false, true, false));
+        assert_eq!(ladder(&t, 300, Some(300)), (false, true, true));
+        // 19 minutes AFK: long dark.
+        assert!(wants_display_off(&t, 19 * 60, Some(19 * 60)));
+        // And the request does not light the dark display again.
+        assert!(!inhibition_wakes_display(false, false, locked));
     }
 
     #[test]

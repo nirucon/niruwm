@@ -216,7 +216,10 @@ nothing already shown is taken back. The display goes off
 `dpms_off_after_lock` minutes after the lock started or after the last input
 at the lock screen, whichever is later, so a lock by hand (`Super+L`) gets the
 same delay as the idle lock. Studio mode, presenting, desktop modes that keep
-the screen awake and programs' requests hold the whole ladder as before.
+the screen awake and `niructl idle on` hold the whole ladder, also while
+locked. Programs' requests hold it only while the screen is unlocked: behind
+a lock (the idle lock, a lock by hand or another locker's window) the display
+still goes off `dpms_off_after_lock` minutes after the lock.
 NIRUIDLE passes the time of the last real input to the screensaver and the
 idle lock (`NIRU_LAST_INPUT`, Unix seconds) for their AFK time.
 
@@ -227,8 +230,12 @@ cookie, `UnInhibit(cookie)` ends the request; also `GetActive` and
 Chromium and Helium (video, calls such as Teams in the browser), Firefox, mpv
 and VLC use it. `niruidle` owns the name when no other program does; it never
 takes it from another owner and logs who has it. While any request is held,
-the screensaver, the idle lock and display-off wait, as with `niructl idle on`,
-and the timers start again from zero when the last request ends. A request
+the screensaver and the idle lock wait, as with `niructl idle on`, and the
+timers start again from zero when the last request ends. Once the screen is
+locked a request no longer keeps the display on: it goes off
+`dpms_off_after_lock` minutes after the lock as without a request (the log
+says `niruidle: locked: program requests do not keep the display on`), and a
+program's `SimulateUserActivity` does not count as activity behind the lock. A request
 ends with `UnInhibit` or when the program leaves the bus (it exited or
 crashed). The session log shows `niruidle: app inhibit on: APP (REASON)` and
 `niruidle: app inhibit off: APP`; `niructl idle status` lists the current
@@ -238,7 +245,8 @@ Be aware of what this means: a video left playing in a browser tab keeps the
 screen from locking on its own, exactly as on GNOME or KDE. Locking by hand
 (Super+Escape, `niructl lock`), closing the lid and suspending still lock. A
 request that starts while the screen is already locked does not turn a dark
-display back on. Set `honor_app_inhibit = false` to ignore every request.
+display back on, and a request held when you lock (a browser tab's video wake
+lock) does not keep the locked display lit. Set `honor_app_inhibit = false` to ignore every request.
 Without a session bus nothing changes: the ladder runs on its timers alone.
 Requests are held by the running `niruidle`; when a restart in place replaces
 it (a new version was installed), programs that held one ask again the next
