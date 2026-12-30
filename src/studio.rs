@@ -1334,6 +1334,8 @@ mod tests {
         assert!(d.is_daw("bitwig-studio\0Bitwig Studio\0"));
         assert!(d.is_daw("ardour_ardour\0Ardour\0"));
         assert!(d.is_daw("carla\0Carla\0"));
+        // NIRUDAW names its window "nirudaw" (instance and class).
+        assert!(d.is_daw("nirudaw\0nirudaw\0"));
         assert!(!d.is_daw("helium\0Helium\0"));
         assert!(!d.is_daw("carla-notes\0Notes\0"));
         assert!(d.daw_opaque, "DAW windows are opaque by default");

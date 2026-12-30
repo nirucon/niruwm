@@ -4,6 +4,17 @@ Earlier versions are described in their release notes and commit messages.
 
 ## Unreleased
 
+### Changed
+
+- **NIRUDAW turns studio mode on like REAPER.** `nirudaw` (NIRUDAW's
+  window class) is in the default `[studio] daw_classes`, so opening it
+  selects the performance power profile on the charger (on an Intel
+  laptop or desktop on the balanced profile the DSP worker threads ran at
+  0.9 GHz instead of 3.8 GHz), pauses the idle lock and the compositor and
+  sets `pipewire_quantum` (256 unless set: set it to 128 to record at
+  128 frames, or 0 to leave NIRUDAW's own buffer). A `daw_classes` list of
+  your own is kept as it is: add "nirudaw" to it.
+
 ### Fixed
 
 - **Studio mode's xrun warning no longer counts the quantum switch.** Turning

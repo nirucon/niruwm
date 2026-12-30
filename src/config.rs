@@ -915,6 +915,7 @@ pub const DAW_CLASSES: &[&str] = &[
     "Renoise",
     "LMMS",
     "Zrythm",
+    "nirudaw",
 ];
 
 impl Default for StudioConfig {
