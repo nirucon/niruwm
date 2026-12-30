@@ -42,6 +42,8 @@ cat > "$XDG_CONFIG_HOME/niruwm/config.toml" <<'EOF'
 dnd = false
 compositor = false
 pipewire_quantum = 0
+# The fake pw-top reports its xruns at once: count them from the start.
+xrun_grace_seconds = 0
 auto_enable = false
 
 [battery]
