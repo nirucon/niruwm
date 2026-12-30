@@ -7,7 +7,7 @@ use super::*;
 use crate::desktop_mode::Display;
 
 /// `ddcutil` when it is installed and this user can open an I2C device.
-fn ddcutil() -> Option<String> {
+pub(crate) fn ddcutil() -> Option<String> {
     let prog = program("ddcutil")?;
     let dev = std::env::var_os("NIRUCTL_DEV_DIR")
         .map(PathBuf::from)
@@ -15,7 +15,7 @@ fn ddcutil() -> Option<String> {
     ddc::i2c_accessible(&dev).then_some(prog)
 }
 
-fn ddc_run(prog: &str, args: &[&str], secs: u64) -> Result<String> {
+pub(crate) fn ddc_run(prog: &str, args: &[&str], secs: u64) -> Result<String> {
     let mut all: Vec<String> = vec!["--sleep-multiplier".into(), "0.5".into()];
     all.extend(args.iter().map(|a| a.to_string()));
     provider_query_for(prog, &all, Duration::from_secs(secs))
@@ -50,7 +50,7 @@ fn connected_outputs() -> Vec<String> {
 
 /// The screens ddcutil reaches: from the cache while the same screens are
 /// connected, else one `ddcutil detect`.
-fn ddc_displays(prog: &str) -> Vec<ddc::DdcDisplay> {
+pub(crate) fn ddc_displays(prog: &str) -> Vec<ddc::DdcDisplay> {
     let signature = connected_outputs().join(",");
     let path = ddc::cache_path();
     if let Some(list) = std::fs::read_to_string(&path)
