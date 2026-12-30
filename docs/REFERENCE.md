@@ -45,6 +45,8 @@ niructl tip [next]             # a NIRUX tip now (tips come by themselves once a
 niructl tip --list|on|off|status   # every tip with your own keys; tips on or off
 niructl swallow on|off|toggle|status
 niructl studio on|off|toggle|status   # studio (DAW) mode for this session
+niructl idle status            # keep awake, and who else holds the idle ladder (with cookies)
+niructl idle ignore COOKIE|APP # stop counting one program's request until it ends it
 niructl present on [--pid PID]|off|status   # presenting: DND on, private bar modules hidden
 niructl do tag 3               # any key action by name, like [[keys]] action
 niructl do goto 1 2 0x1a00007  # screen 1 (from 0), workspace 2, that window
@@ -265,10 +267,33 @@ program's `SimulateUserActivity` does not count as activity behind the lock. A r
 ends with `UnInhibit` or when the program leaves the bus (it exited or
 crashed). The session log shows `niruidle: app inhibit on: APP (REASON)` and
 `niruidle: app inhibit off: APP`; `niructl idle status` lists the current
-requests as `app inhibit: APP (REASON)` lines after its first line.
+requests as `app inhibit: APP (REASON) [cookie N]` lines after its first line
+(NIRUIDLE 0.57 and later; an older one gives `app inhibit: APP (REASON)`).
+
+One request can be ignored: `niructl idle ignore COOKIE` (or `niructl idle
+ignore APP` for each current request of that program), or the row in the
+bar's `awake` panel. That request stops holding the ladder until the program
+ends it (`UnInhibit`, or it leaves the bus); `idle status` lists it as `app
+inhibit ignored: APP (REASON) [cookie N]`, and the log says `niruidle: app
+inhibit ignored until it ends`. Only that cookie: the program's next request
+counts again (a new video, the next call). It is NIRUX's own method
+`IgnoreInhibit(u cookie) -> b` on the interface `org.nirux.Idle` at the same
+paths; anyone in the session may call it, since it can only let the screen
+sleep. With nothing counting, `idle status` ends with `ignore one: niructl
+idle ignore N ...` for the first request that does.
+
+NIRUIDLE publishes who holds the ladder on the root window as
+`_NIRUIDLE_HOLDERS` (UTF-8, written only when it changes, absent when
+nothing holds, gone with the X server), one line per holder with tabs
+between the fields: `file<TAB>UNTIL` for `niructl idle on` (Unix time, 0
+without expiry), `session<TAB>HOLDER` for `_NIRU_IDLE_INHIBIT` (`studio`)
+and `app<TAB>COOKIE<TAB>on|ignored<TAB>APP<TAB>REASON` for each request.
+NIRUBAR's `awake` module reads it; `_NIRUIDLE_FEATURES` then includes
+`holders`. `_NIRUIDLE_APP_INHIBIT` still lists the requests that count.
 
 Be aware of what this means: a video left playing in a browser tab keeps the
-screen from locking on its own, exactly as on GNOME or KDE. Locking by hand
+screen from locking on its own, exactly as on GNOME or KDE. The bar's `awake`
+module shows an eye while anything holds the ladder and names it. Locking by hand
 (Super+Escape, `niructl lock`), closing the lid and suspending still lock. A
 request that starts while the screen is already locked does not turn a dark
 display back on, and a request held when you lock (a browser tab's video wake

@@ -1993,6 +1993,7 @@ impl Default for Bar {
                 "bluetooth".into(),
                 "mode".into(),
                 "dnd".into(),
+                "awake".into(),
                 "powerhog".into(),
                 "battery".into(),
                 "updates".into(),

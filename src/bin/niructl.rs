@@ -114,7 +114,7 @@ audio status [--json]|outputs|sources [--json]|output ID|next|source ID|next|inp
 bluetooth status|list|power on|off|toggle|connect MAC|disconnect MAC|scan [SECONDS]|pair MAC|forget MAC | \
 proximity status|devices|set MAC|off|test [MAC] | \
 place status [--json]|list|save NAME|set NAME KEY VALUE|delete NAME|rename OLD NEW|apply|watch [--quiet] | \
-explain [--launcher] | idle on|off|toggle|status [MINUTES] | \
+explain [--launcher] | idle on|off|toggle|status [MINUTES]|ignore COOKIE|APP | \
 storage review [--json]|clean cache --yes | \
 agent [--dry-run] TASK | task list [--json]|clear | \
 windows rescue [--dry-run] | \
@@ -1392,7 +1392,9 @@ fn xset(args: &[&str]) {
 }
 
 /// Who else pauses the idle ladder in this session: the session property
-/// (studio mode) and the programs NIRUIDLE lists in `_NIRUIDLE_APP_INHIBIT`.
+/// (studio mode) and the programs NIRUIDLE lists. NIRUIDLE 0.57 and later
+/// publish `_NIRUIDLE_HOLDERS` (with each request's cookie and whether it
+/// was ignored); an older one only `_NIRUIDLE_APP_INHIBIT`.
 fn idle_holders() -> Vec<String> {
     let Ok((c, screen)) = x11rb::connect(None) else {
         return Vec::new();
@@ -1403,14 +1405,192 @@ fn idle_holders() -> Vec<String> {
         let value = value.trim().to_string();
         (!value.is_empty()).then_some(value)
     };
+    let session = text(studio::IDLE_INHIBIT);
+    if ipc_features_say_holders(&c, root) {
+        let holders = idle_holders_text(&c, root);
+        return holder_lines(&parse_idle_holders(&holders), session.as_deref());
+    }
     let mut lines = Vec::new();
-    if let Some(holder) = text(studio::IDLE_INHIBIT) {
+    if let Some(holder) = session {
         lines.push(format!("session inhibit: {holder}"));
     }
     if let Some(apps) = text(nirux_ipc::prop::IDLE_APP_INHIBIT) {
         lines.extend(apps_from_property(&apps));
     }
     lines
+}
+
+/// NIRUIDLE's list of who holds the idle ladder (see niruidle.rs).
+const IDLE_HOLDERS: &str = "_NIRUIDLE_HOLDERS";
+
+/// `_NIRUIDLE_HOLDERS` as text ("" when absent).
+fn idle_holders_text(c: &x11rb::rust_connection::RustConnection, root: u32) -> String {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+    let Some(atom) = c
+        .intern_atom(true, IDLE_HOLDERS.as_bytes())
+        .ok()
+        .and_then(|r| r.reply().ok())
+        .map(|r| r.atom)
+        .filter(|a| *a != 0)
+    else {
+        return String::new();
+    };
+    c.get_property(false, root, atom, AtomEnum::ANY, 0, 16384)
+        .ok()
+        .and_then(|r| r.reply().ok())
+        .map(|r| String::from_utf8_lossy(&r.value).into_owned())
+        .unwrap_or_default()
+}
+
+/// Whether the running NIRUIDLE publishes `_NIRUIDLE_HOLDERS` (its
+/// `_NIRUIDLE_FEATURES` says `holders`), so an absent one means nothing
+/// holds rather than an older NIRUIDLE.
+fn ipc_features_say_holders(c: &x11rb::rust_connection::RustConnection, root: u32) -> bool {
+    ipc(c)
+        .ok()
+        .and_then(|a| a.read_text(c, root, nirux_ipc::prop::IDLE_FEATURES).ok())
+        .flatten()
+        .is_some_and(|f| f.split_whitespace().any(|w| w == "holders"))
+}
+
+/// One holder of the idle ladder from `_NIRUIDLE_HOLDERS`.
+#[derive(Debug, Clone, PartialEq)]
+enum IdleHolder {
+    /// `niructl idle on`: until (0 without expiry).
+    KeepAwake(u64),
+    Session(String),
+    App {
+        cookie: u32,
+        ignored: bool,
+        app: String,
+        reason: String,
+    },
+}
+
+fn parse_idle_holders(text: &str) -> Vec<IdleHolder> {
+    text.lines()
+        .filter_map(|line| {
+            let mut f = line.split('\t');
+            match f.next()? {
+                "file" => Some(IdleHolder::KeepAwake(f.next()?.trim().parse().ok()?)),
+                "session" => Some(IdleHolder::Session(f.next()?.trim().to_string())),
+                "app" => {
+                    let cookie = f.next()?.trim().parse().ok()?;
+                    let ignored = f.next()? == "ignored";
+                    let app = f.next()?.trim().to_string();
+                    let reason = f.next().unwrap_or("").trim().to_string();
+                    Some(IdleHolder::App {
+                        cookie,
+                        ignored,
+                        app,
+                        reason,
+                    })
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// `idle status` lines after the first: the session property, each program
+/// request (`app inhibit: Helium (Video Wake Lock) [cookie 5]`, ignored
+/// ones marked) and how to ignore one. The keep-awake switch is the first
+/// line already.
+fn holder_lines(holders: &[IdleHolder], session: Option<&str>) -> Vec<String> {
+    let mut lines = Vec::new();
+    let session = holders
+        .iter()
+        .find_map(|h| match h {
+            IdleHolder::Session(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .or(session);
+    if let Some(holder) = session {
+        lines.push(format!("session inhibit: {holder}"));
+    }
+    let mut counting = None;
+    for h in holders {
+        if let IdleHolder::App {
+            cookie,
+            ignored,
+            app,
+            reason,
+        } = h
+        {
+            let what = if reason.is_empty() {
+                app.clone()
+            } else {
+                format!("{app} ({reason})")
+            };
+            if *ignored {
+                lines.push(format!(
+                    "app inhibit ignored: {what} [cookie {cookie}] (counts again when {app} asks anew)"
+                ));
+            } else {
+                lines.push(format!("app inhibit: {what} [cookie {cookie}]"));
+                counting.get_or_insert(*cookie);
+            }
+        }
+    }
+    if let Some(cookie) = counting {
+        lines.push(format!(
+            "ignore one: niructl idle ignore {cookie} (until that program ends its request)"
+        ));
+    }
+    lines
+}
+
+/// `niructl idle ignore COOKIE|APP`: NIRUIDLE stops counting that request
+/// (or each current request of APP) until the program ends it. Later
+/// requests count as usual.
+fn idle_ignore(what: &str) -> Result<()> {
+    let cookies: Vec<(u32, String)> = match what.parse::<u32>() {
+        Ok(cookie) => vec![(cookie, format!("request {cookie}"))],
+        Err(_) => {
+            let (c, screen) =
+                x11rb::connect(None).map_err(|e| format!("idle ignore: no X display: {e}"))?;
+            let root = c.setup().roots[screen].root;
+            let holders = parse_idle_holders(&idle_holders_text(&c, root));
+            let found: Vec<(u32, String)> = holders
+                .into_iter()
+                .filter_map(|h| match h {
+                    IdleHolder::App {
+                        cookie,
+                        ignored: false,
+                        app,
+                        reason,
+                    } if app.eq_ignore_ascii_case(what) => {
+                        Some((cookie, format!("{app} ({reason})")))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if found.is_empty() {
+                return Err(format!("idle ignore: no request from {what} holds the screen awake (niructl idle status)").into());
+            }
+            found
+        }
+    };
+    let mut bus =
+        nirudbus::Connection::session().map_err(|e| format!("idle ignore: no session bus: {e}"))?;
+    for (cookie, label) in cookies {
+        let call = nirudbus::Message::method_call(
+            "org.freedesktop.ScreenSaver",
+            "/org/freedesktop/ScreenSaver",
+            "org.nirux.Idle",
+            "IgnoreInhibit",
+        )
+        .arg(cookie);
+        let reply = bus.call(call, Some(Duration::from_secs(3))).map_err(|e| {
+            format!("idle ignore: NIRUIDLE did not answer (0.57 or later needed): {e}")
+        })?;
+        if reply.bool(0) == Some(true) {
+            println!("ignored {label} until the program ends it");
+        } else {
+            return Err(format!("idle ignore: no request {cookie} (niructl idle status)").into());
+        }
+    }
+    Ok(())
 }
 
 /// `app<TAB>reason` lines from NIRUIDLE as `app inhibit: app (reason)`.
@@ -1430,7 +1610,10 @@ fn apps_from_property(text: &str) -> Vec<String> {
 
 fn idle(args: &[String]) -> Result<()> {
     let action = args.first().map(String::as_str).unwrap_or("status");
-    let minutes = args.get(1).map(|v| v.parse::<u64>());
+    let minutes = args
+        .get(1)
+        .filter(|_| action != "ignore")
+        .map(|v| v.parse::<u64>());
     let minutes = match minutes {
         Some(Ok(0)) => return Err("idle minutes must be at least 1".into()),
         Some(Ok(n)) if n > 24 * 60 => return Err("idle minutes must be at most 1440".into()),
@@ -1483,7 +1666,13 @@ fn idle(args: &[String]) -> Result<()> {
                 println!("{line}");
             }
         }
-        _ => return Err("idle needs on, off, toggle or status".into()),
+        "ignore" => {
+            let what = args
+                .get(1)
+                .ok_or("idle ignore needs a cookie or program name (niructl idle status)")?;
+            return idle_ignore(what);
+        }
+        _ => return Err("idle needs on, off, toggle, status or ignore".into()),
     }
     Ok(())
 }
@@ -13486,6 +13675,29 @@ mod tests {
         assert_eq!(
             super::config_lookup(text, "idle.dpms_off_after_lock").unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn idle_status_names_cookies_and_ignored_requests() {
+        let holders = super::parse_idle_holders(
+            "file\t0\nsession\tstudio\napp\t5\ton\tHelium\tVideo Wake Lock\napp\t6\tignored\tmpv\t\nbogus\nfile\tx",
+        );
+        assert_eq!(holders.len(), 4);
+        assert_eq!(holders[0], super::IdleHolder::KeepAwake(0));
+        assert_eq!(
+            super::holder_lines(&holders, None),
+            vec![
+                "session inhibit: studio",
+                "app inhibit: Helium (Video Wake Lock) [cookie 5]",
+                "app inhibit ignored: mpv [cookie 6] (counts again when mpv asks anew)",
+                "ignore one: niructl idle ignore 5 (until that program ends its request)",
+            ]
+        );
+        assert!(super::holder_lines(&[], None).is_empty());
+        assert_eq!(
+            super::holder_lines(&[], Some("present")),
+            vec!["session inhibit: present"]
         );
     }
 

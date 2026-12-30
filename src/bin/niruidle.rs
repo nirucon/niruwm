@@ -582,26 +582,55 @@ fn now_secs() -> u64 {
 }
 
 /// Explicit expiry in the shared state file; `0` means until turned off.
+#[cfg(test)]
 fn inhibit_active_from(path: &std::path::Path, now: u64) -> bool {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(until) = text.trim().parse::<u64>() else {
-        return false;
-    };
-    until == 0 || until > now
+    inhibit_until_from(path, now).is_some()
+}
+
+/// The keep-awake switch's expiry while it holds (`0`: until turned off).
+fn inhibit_until_from(path: &std::path::Path, now: u64) -> Option<u64> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let until = text.trim().parse::<u64>().ok()?;
+    (until == 0 || until > now).then_some(until)
+}
+
+/// The root property that says who holds the ladder, for NIRUBAR and
+/// `niructl idle status`. Not in the nirux-ipc registry (yet): interned
+/// by name like `_NIRUX_FRUGAL_PICOM`. One line per holder:
+/// `file<TAB>until` (the keep-awake switch, `0` without expiry),
+/// `session<TAB>holder` (`_NIRU_IDLE_INHIBIT`, e.g. studio) and
+/// `app<TAB>cookie<TAB>on|ignored<TAB>app<TAB>reason` for each program
+/// request (none with `honor_app_inhibit = false`). Absent when nothing
+/// holds; written only when it changes.
+const HOLDERS: &str = "_NIRUIDLE_HOLDERS";
+
+fn holders_text(file: Option<u64>, session: Option<&str>, apps: &[String]) -> String {
+    let mut lines = Vec::new();
+    if let Some(until) = file {
+        lines.push(format!("file\t{until}"));
+    }
+    if let Some(holder) = session {
+        lines.push(format!("session\t{}", holder.replace(['\t', '\n'], " ")));
+    }
+    lines.extend(apps.iter().map(|a| format!("app\t{a}")));
+    lines.join("\n")
 }
 
 /// Session-scoped inhibition: `_NIRU_IDLE_INHIBIT` on the root window with
 /// any text (the holder, e.g. `studio`). Unlike the state file it vanishes
 /// with the X server, so it can never outlive the session that set it.
-fn session_inhibit_active(conn: &RustConnection, root: Window, atom: Atom) -> bool {
-    atom != 0
-        && conn
-            .get_property(false, root, atom, AtomEnum::ANY, 0, 16)
-            .ok()
-            .and_then(|cookie| cookie.reply().ok())
-            .is_some_and(|reply| session_inhibit_value(&reply.value))
+/// The holder text (e.g. `studio`) while it holds.
+fn session_inhibit_holder(conn: &RustConnection, root: Window, atom: Atom) -> Option<String> {
+    if atom == 0 {
+        return None;
+    }
+    let reply = conn
+        .get_property(false, root, atom, AtomEnum::ANY, 0, 64)
+        .ok()?
+        .reply()
+        .ok()?;
+    session_inhibit_value(&reply.value)
+        .then(|| String::from_utf8_lossy(&reply.value).trim().to_string())
 }
 
 fn session_inhibit_value(value: &[u8]) -> bool {
@@ -1030,7 +1059,7 @@ pub fn daemon() -> i32 {
         &conn,
         root,
         prop::IDLE_FEATURES,
-        "session-inhibit app-inhibit",
+        "session-inhibit app-inhibit holders",
     );
     let _ = conn.flush();
     let mut external_locked = false;
@@ -1042,6 +1071,13 @@ pub fn daemon() -> i32 {
     // like the session property it vanishes with the X server.
     let app_inhibit_atom = atoms.get(prop::IDLE_APP_INHIBIT);
     let _ = conn.delete_property(root, app_inhibit_atom);
+    let holders_atom = conn
+        .intern_atom(false, HOLDERS.as_bytes())
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map_or(0, |r| r.atom);
+    let _ = conn.delete_property(root, holders_atom);
+    let mut holders_published = String::new();
     // The shared config (timings) and the `niructl idle` state file.
     let mut folders = vec![crate::config::directory()];
     folders.extend(inhibit.parent().map(std::path::Path::to_path_buf));
@@ -1132,6 +1168,8 @@ pub fn daemon() -> i32 {
         // Requests from programs, as one snapshot per tick: the bus thread
         // answers calls at once, the ladder looks at the table here.
         let mut apps: Option<(usize, String)> = None;
+        // Every program request, ignored ones too, for `_NIRUIDLE_HOLDERS`.
+        let mut app_detail: Vec<String> = Vec::new();
         if let Some(handle) = &bus {
             let mut shared = idle_bus::lock(handle);
             shared.saver_active = saver_child.is_some() || blanked || locker_child.is_some();
@@ -1148,8 +1186,13 @@ pub fn daemon() -> i32 {
                     last_activity_log = Some(Instant::now());
                 }
             }
-            if settings.honor_apps && !shared.inhibitors.is_empty() {
-                apps = Some((shared.inhibitors.len(), shared.inhibitors.summary()));
+            // An ignored request (`niructl idle ignore`) is listed but
+            // holds nothing.
+            if settings.honor_apps && shared.inhibitors.active() > 0 {
+                apps = Some((shared.inhibitors.active(), shared.inhibitors.summary()));
+            }
+            if settings.honor_apps {
+                app_detail = shared.inhibitors.detail();
             }
             if (shared.generation, settings.honor_apps) != published {
                 published = (shared.generation, settings.honor_apps);
@@ -1224,8 +1267,15 @@ pub fn daemon() -> i32 {
         // Explicit inhibition state, never a guessed process id. While it is
         // active, reset the X idle clock so no saver or locker fires, and undo
         // any display-off state niruidle itself set.
-        let by_file = inhibit_active_from(&inhibit, now_secs());
-        let by_session = !by_file && session_inhibit_active(&conn, root, session_inhibit);
+        let file_until = inhibit_until_from(&inhibit, now_secs());
+        let by_file = file_until.is_some();
+        let session_holder = session_inhibit_holder(&conn, root, session_inhibit);
+        let by_session = !by_file && session_holder.is_some();
+        let holders = holders_text(file_until, session_holder.as_deref(), &app_detail);
+        if holders != holders_published && holders_atom != 0 {
+            publish_app_inhibitors(&conn, root, holders_atom, utf8, &holders);
+            holders_published = holders;
+        }
         let by_apps = apps.is_some();
         // Locked (our locker or another program's lock window): only looked
         // up when something inhibits, the ladder below looks again anyway.
@@ -1743,6 +1793,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("inhibit");
         assert!(!inhibit_active_from(&path, 100));
+        assert_eq!(inhibit_until_from(&path, 100), None);
+        std::fs::write(&path, "300\n").unwrap();
+        assert_eq!(inhibit_until_from(&path, 100), Some(300));
+        std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, "0\n").unwrap();
         assert!(inhibit_active_from(&path, 100));
         std::fs::write(&path, "200\n").unwrap();
@@ -1751,6 +1805,20 @@ mod tests {
         std::fs::write(&path, "garbage\n").unwrap();
         assert!(!inhibit_active_from(&path, 100));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_holders_property_names_each_holder_on_its_own_line() {
+        assert_eq!(holders_text(None, None, &[]), "");
+        assert_eq!(
+            holders_text(
+                Some(0),
+                Some("studio"),
+                &["5\ton\tHelium\tVideo Wake Lock".into(), "6\tignored\tmpv\tvideo".into()],
+            ),
+            "file\t0\nsession\tstudio\napp\t5\ton\tHelium\tVideo Wake Lock\napp\t6\tignored\tmpv\tvideo"
+        );
+        assert_eq!(holders_text(None, Some("a\tb"), &[]), "session\ta b");
     }
 
     #[test]

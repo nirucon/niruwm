@@ -13,6 +13,9 @@
 #   - a holder killed with SIGKILL (no UnInhibit) ends its request, and the
 #     screensaver comes one timeout later (the timer restarted from zero);
 #   - UnInhibit ends a request; a stranger's UnInhibit does not;
+#   - `niructl idle ignore COOKIE` stops one request from counting (listed
+#     as ignored, the screensaver comes), and the same program's next
+#     request counts again;
 #   - an Inhibit while the screensaver is up takes it down;
 #   - [idle] honor_app_inhibit = false ignores requests (reloaded live);
 #   - a name owned by another program is not taken, and is taken once free;
@@ -71,14 +74,18 @@ EOF
 cp "$BINDIR/niruidle" "$BINDIR/niructl" "$T/bin/"
 chmod 755 "$T/bin"/*
 
+# Written whole and renamed into place, as NIRUX writes it: NIRUIDLE reloads
+# on the file's time, and a read between a truncate and the write within the
+# same clock tick would keep the empty file.
 write_config() {
-  cat > "$H/.config/niruwm/config.toml" <<EOF
+  cat > "$H/.config/niruwm/config.toml.new" <<EOF
 [idle]
 screensaver_timeout = 1
 lock_after_screensaver = 1
 dpms_off_after_lock = 0
 honor_app_inhibit = $1
 EOF
+  mv "$H/.config/niruwm/config.toml.new" "$H/.config/niruwm/config.toml"
 }
 write_config true
 
@@ -194,7 +201,7 @@ wait_log "app inhibit on: Helium (Playing video)"
 wait_log "idle inhibition on (1 program request)" 80
 status=$(run "$T/bin/niructl" idle status)
 printf '%s\n' "$status" | sed -n 1p | grep -qx "idle off" || fail "first status line changed: $status"
-printf '%s\n' "$status" | grep -qx "app inhibit: Helium (Playing video)" || fail "idle status does not list the program: $status"
+printf '%s\n' "$status" | grep -qx "app inhibit: Helium (Playing video) \[cookie $(sed -n 1p "$HOLDER_OUT")\]" || fail "idle status does not list the program: $status"
 ok "niructl idle status lists it: $(printf '%s' "$status" | tr '\n' '|')"
 sleep 75
 [ "$(count saver)" -eq 0 ] || fail "the screensaver started while a program held a request"
@@ -245,6 +252,46 @@ wait_log "idle inhibition off" 80
 ok "UnInhibit ends the request"
 exec 7>&-
 kill "$H2" 2>/dev/null || :
+
+# ── Ignoring one request ────────────────────────────────────────────────────
+hold /org/freedesktop/ScreenSaver Helium "Video Wake Lock"
+H3=$HOLDER
+c3=$(sed -n 1p "$HOLDER_OUT")
+wait_log "app inhibit on: Helium (Video Wake Lock)"
+wait_log "idle inhibition on (1 program request)" 80
+status=$(run "$T/bin/niructl" idle status)
+printf '%s\n' "$status" | grep -qx "app inhibit: Helium (Video Wake Lock) \[cookie $c3\]" || fail "status before ignore: $status"
+printf '%s\n' "$status" | grep -qx "ignore one: niructl idle ignore $c3 (until that program ends its request)" || fail "no ignore hint: $status"
+if run "$T/bin/niructl" idle ignore 99999 > "$T/ignore.out" 2>&1; then fail "an unknown cookie was ignored"; fi
+grep -q "no request 99999" "$T/ignore.out" || fail "unknown cookie: $(cat "$T/ignore.out")"
+saver_before=$(count saver)
+out=$(run "$T/bin/niructl" idle ignore "$c3") || fail "idle ignore: $out"
+[ "$out" = "ignored request $c3 until the program ends it" ] || fail "idle ignore said: $out"
+t0=$(date +%s)
+wait_log "app inhibit ignored until it ends: Helium (Video Wake Lock)" 50
+status=$(run "$T/bin/niructl" idle status)
+printf '%s\n' "$status" | grep -qx "app inhibit ignored: Helium (Video Wake Lock) \[cookie $c3\] (counts again when Helium asks anew)" || fail "status after ignore: $status"
+! printf '%s\n' "$status" | grep -q "^ignore one" || fail "an ignore hint with nothing counting: $status"
+i=0
+until [ "$(count saver)" -gt "$saver_before" ]; do
+  i=$((i + 1)); [ "$i" -gt 100 ] && fail "an ignored request still held the screensaver back"
+  sleep 1
+done
+ok "an ignored request is listed but holds nothing: screensaver $(( $(date +%s) - t0 )) s later"
+SAVER_PID=$(awk '/^saver /{p=$3} END{print p}' "$EVENTS")
+hold /org/freedesktop/ScreenSaver Helium "Video Wake Lock"
+H4=$HOLDER
+c4=$(sed -n 1p "$HOLDER_OUT")
+[ "$c4" != "$c3" ] || fail "a new request got the ignored cookie"
+i=0
+while kill -0 "$SAVER_PID" 2>/dev/null; do
+  i=$((i + 1)); [ "$i" -gt 80 ] && fail "the program's next request did not count"
+  sleep 0.1
+done
+status=$(run "$T/bin/niructl" idle status)
+printf '%s\n' "$status" | grep -qx "app inhibit: Helium (Video Wake Lock) \[cookie $c4\]" || fail "next request: $status"
+ok "the same program's next request counts again (cookie $c4)"
+kill "$H3" "$H4" 2>/dev/null || :
 
 # ── honor_app_inhibit = false ───────────────────────────────────────────────
 saver_before=$(count saver)

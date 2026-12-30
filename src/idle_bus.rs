@@ -8,6 +8,13 @@
 //! empty the idle ladder (screensaver, lock, display off) is paused, like
 //! `niructl idle on`.
 //!
+//! One request can be ignored (`niructl idle ignore COOKIE`, the bar's
+//! *Ignore*): it stays in the table, shown as ignored, but no longer holds
+//! the ladder, until the program ends it (`UnInhibit`, or it leaves the
+//! bus). Ignoring is per cookie: the same program's next request counts
+//! again. The call is `IgnoreInhibit(u cookie) -> (b found)` on NIRUX's own
+//! interface `org.nirux.Idle`, at the same paths.
+//!
 //! A program that crashes never calls `UnInhibit`. Every request remembers
 //! the caller's unique bus name, and the bus says when that name goes away
 //! (`NameOwnerChanged`), so a crashed program's requests end with it.
@@ -23,6 +30,8 @@ use std::sync::{Arc, Mutex};
 
 pub const SERVICE: &str = "org.freedesktop.ScreenSaver";
 const INTERFACE: &str = "org.freedesktop.ScreenSaver";
+/// NIRUX's own methods beside the standard ones (ignoring one request).
+pub const NIRUX_INTERFACE: &str = "org.nirux.Idle";
 const PATHS: [&str; 2] = ["/org/freedesktop/ScreenSaver", "/ScreenSaver"];
 
 /// At most this many requests in all, and per caller. Real programs hold one
@@ -40,6 +49,8 @@ pub struct Inhibitor {
     pub owner: String,
     pub app: String,
     pub reason: String,
+    /// Ignored by the user: listed, but it does not hold the ladder.
+    pub ignored: bool,
 }
 
 /// The current requests, by cookie and by owner.
@@ -86,8 +97,40 @@ impl Inhibitors {
                 app
             },
             reason: clean_text(reason),
+            ignored: false,
         });
         Ok(cookie)
+    }
+
+    /// Stop counting one request until its program ends it. Anyone in the
+    /// session may ask (it only lets the screen sleep). The request found,
+    /// or None for an unknown cookie.
+    pub fn ignore(&mut self, cookie: u32) -> Option<Inhibitor> {
+        let found = self.list.iter_mut().find(|i| i.cookie == cookie)?;
+        found.ignored = true;
+        Some(found.clone())
+    }
+
+    /// Requests that hold the ladder (not ignored).
+    pub fn active(&self) -> usize {
+        self.list.iter().filter(|i| !i.ignored).count()
+    }
+
+    /// One `cookie<TAB>on|ignored<TAB>app<TAB>reason` line per request,
+    /// for `_NIRUIDLE_HOLDERS`.
+    pub fn detail(&self) -> Vec<String> {
+        self.list
+            .iter()
+            .map(|i| {
+                format!(
+                    "{}\t{}\t{}\t{}",
+                    i.cookie,
+                    if i.ignored { "ignored" } else { "on" },
+                    i.app,
+                    i.reason
+                )
+            })
+            .collect()
     }
 
     /// End a request. Only the connection that made it can end it, so one
@@ -113,14 +156,17 @@ impl Inhibitors {
         self.list.is_empty()
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.list.len()
     }
 
-    /// One `app<TAB>reason` line per request, for `_NIRUIDLE_APP_INHIBIT`.
+    /// One `app<TAB>reason` line per request that holds the ladder, for
+    /// `_NIRUIDLE_APP_INHIBIT` (an ignored one is left out).
     pub fn summary(&self) -> String {
         self.list
             .iter()
+            .filter(|i| !i.ignored)
             .map(|i| format!("{}\t{}", i.app, i.reason))
             .collect::<Vec<_>>()
             .join("\n")
@@ -323,6 +369,9 @@ const INTROSPECT: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Obj
     <method name="GetActive"><arg type="b" direction="out"/></method>
     <method name="SimulateUserActivity"/>
   </interface>
+  <interface name="org.nirux.Idle">
+    <method name="IgnoreInhibit"><arg name="cookie" type="u" direction="in"/><arg name="found" type="b" direction="out"/></method>
+  </interface>
   <interface name="org.freedesktop.DBus.Introspectable">
     <method name="Introspect"><arg name="data" type="s" direction="out"/></method>
   </interface>
@@ -363,6 +412,32 @@ pub fn answer(shared: &Handle, m: &Message) -> Reply {
             return Reply::Values(vec![Value::Str(xml)]);
         }
         _ => {}
+    }
+    if PATHS.contains(&path) && interface == Some(NIRUX_INTERFACE) && member == "IgnoreInhibit" {
+        let Some(cookie) = m.get(0).and_then(|v| match v {
+            Value::U32(c) => Some(*c),
+            _ => None,
+        }) else {
+            return Reply::Error(
+                "org.freedesktop.DBus.Error.InvalidArgs",
+                "IgnoreInhibit takes a cookie".into(),
+            );
+        };
+        let found = {
+            let mut s = lock(shared);
+            let found = s.inhibitors.ignore(cookie);
+            if found.is_some() {
+                s.changed();
+            }
+            found
+        };
+        if let Some(i) = &found {
+            eprintln!(
+                "niruidle: app inhibit ignored until it ends: {} ({}), asked by {sender}",
+                i.app, i.reason
+            );
+        }
+        return Reply::Values(vec![Value::Bool(found.is_some())]);
     }
     if !PATHS.contains(&path) || interface.is_some_and(|i| i != INTERFACE) {
         return Reply::Error(
@@ -498,6 +573,79 @@ mod tests {
         // A blank name falls back to the bus name.
         t.add(":1.8", "  ", "").unwrap();
         assert_eq!(t.list.last().unwrap().app, ":1.8");
+    }
+
+    #[test]
+    fn an_ignored_request_is_listed_but_holds_nothing_and_ends_as_usual() {
+        let mut t = Inhibitors::default();
+        let video = t.add(":1.10", "Helium", "Video Wake Lock").unwrap();
+        t.add(":1.11", "mpv", "video").unwrap();
+        assert_eq!(t.active(), 2);
+        assert_eq!(t.ignore(video).unwrap().app, "Helium");
+        assert!(t.ignore(9999).is_none(), "an unknown cookie");
+        assert_eq!(t.active(), 1);
+        assert_eq!(t.len(), 2, "still listed");
+        assert_eq!(t.summary(), "mpv\tvideo", "the ladder's list leaves it out");
+        assert_eq!(
+            t.detail(),
+            vec![
+                format!("{video}\tignored\tHelium\tVideo Wake Lock"),
+                "2\ton\tmpv\tvideo".to_string(),
+            ]
+        );
+        // The program's next request counts again: ignoring is per cookie.
+        let next = t.add(":1.10", "Helium", "Video Wake Lock").unwrap();
+        assert_ne!(next, video);
+        assert_eq!(t.active(), 2);
+        // UnInhibit and leaving the bus end an ignored request as usual.
+        assert!(t.remove(video, ":1.10").unwrap().ignored);
+        t.drop_owner(":1.10");
+        assert_eq!(t.active(), 1);
+    }
+
+    #[test]
+    fn ignore_inhibit_through_the_service() {
+        let shared: Handle = Arc::default();
+        let Reply::Values(values) = answer(
+            &shared,
+            &call(
+                ":1.20",
+                "/org/freedesktop/ScreenSaver",
+                "Inhibit",
+                &[
+                    Value::Str("Helium".into()),
+                    Value::Str("Video Wake Lock".into()),
+                ],
+            ),
+        ) else {
+            panic!("a cookie")
+        };
+        let [Value::U32(cookie)] = values.as_slice() else {
+            panic!("one cookie")
+        };
+        let ignore = |path: &str, cookie: u32, sender: &str| {
+            let built = Message::method_call(SERVICE, path, NIRUX_INTERFACE, "IgnoreInhibit")
+                .args(vec![Value::U32(cookie)]);
+            let mut m = Message::decode(&built.encode(9)).unwrap();
+            m.sender = Some(sender.to_string());
+            answer(&shared, &m)
+        };
+        // Anyone in the session may ask; an unknown cookie says false.
+        assert_eq!(
+            ignore("/ScreenSaver", cookie + 7, ":1.30"),
+            Reply::Values(vec![Value::Bool(false)])
+        );
+        assert_eq!(lock(&shared).generation, 1);
+        assert_eq!(
+            ignore("/org/freedesktop/ScreenSaver", *cookie, ":1.30"),
+            Reply::Values(vec![Value::Bool(true)])
+        );
+        assert_eq!(lock(&shared).generation, 2, "the loop looks again");
+        assert_eq!(lock(&shared).inhibitors.active(), 0);
+        assert!(matches!(
+            ignore("/elsewhere", *cookie, ":1.30"),
+            Reply::Error("org.freedesktop.DBus.Error.UnknownMethod", _)
+        ));
     }
 
     #[test]

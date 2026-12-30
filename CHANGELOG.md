@@ -6,6 +6,18 @@ Earlier versions are described in their release notes and commit messages.
 
 ### Added
 
+- **Who keeps the screen awake, and ignoring one request.** NIRUIDLE
+  publishes the holders of the idle ladder on the root window as
+  `_NIRUIDLE_HOLDERS` (keep awake with its expiry, the session holder such
+  as studio mode, and each program request with its cookie), which
+  NIRUBAR's new `awake` module (now in the default `[bar] modules`, after
+  `dnd`) shows as an eye with a panel. `niructl idle ignore COOKIE|APP`, or
+  the panel's row, makes NIRUIDLE stop counting that one request (Helium's
+  video wake lock, say) until the program ends it; the program's next
+  request counts again. `niructl idle status` names each request's cookie
+  and the ignored ones. New D-Bus method `IgnoreInhibit(u) -> b` on
+  `org.nirux.Idle` at the ScreenSaver paths.
+
 - **`niructl display doctor --fix` upgrades profiles saved before screen
   identities.** A profile saved before 0.17 names connectors only and took
   whatever monitor was on them: othala's login profile for two HP screens
@@ -48,6 +60,9 @@ Earlier versions are described in their release notes and commit messages.
 
 ### Tests
 
+- `tests/idle-app-inhibit.sh`: `niructl idle ignore` on a held request (the
+  screensaver then comes, status lists it as ignored, an unknown cookie is
+  refused) and the program's next request counting again.
 - `tests/studio-power.sh` (private Xvfb, fixture power supply, stand-ins for
   powerprofilesctl, pw-top and notify-send): the charger notice on battery,
   performance once plugged in, the old profile back at `off`, one xrun
