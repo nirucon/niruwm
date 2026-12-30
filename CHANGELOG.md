@@ -2,7 +2,13 @@
 
 Earlier versions are described in their release notes and commit messages.
 
-## Unreleased
+## 0.57.0
+
+### Changed
+
+- Bundles NIRUBAR 0.49.0: the new `awake` module (who keeps the screen
+  awake, with a row to ignore one program's request) and `xruns` module
+  (studio mode's audio dropout warning), both hidden until needed.
 
 ### Added
 
