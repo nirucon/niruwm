@@ -630,7 +630,9 @@ Session options (keyboard layout, notification provider, picom, idle) live in
 - **Windows ended up on a screen that is gone.** `niructl windows rescue`
   moves them back to a connected display.
 - **A display profile does not apply.** `niructl display doctor` explains what
-  matches and what is missing.
+  matches and what is missing. `niructl display doctor --fix` upgrades
+  profiles saved before 0.17 to screen identities and keeps one made for
+  another monitor from being applied (it backs up `displays.toml` first).
 - **The screen went back to the login screen.** The session log says why. A
   deliberate quit is logged as `quit requested ...`; a crash as `niruwm
   stopped with status N ... starting it again`. After a crash the window

@@ -97,7 +97,7 @@ timing show|set KEY MINUTES | \
 wallpaper list|status|apply [--json]|set PATH|mode VALUE|rotation MINUTES|scale VALUE|follow-theme on|off|style art|signature|toggle | \
          output list|set NAME KEY VALUE|reset NAME | \
 autostart | recipe list|run NAME | mode list [--json]|set NAME [--minutes N]|default|status [--json]|baseline show [--json]|save|reset | mode focus|presentation|clear|stop [MINUTES] | \
-display list [--json]|save NAME|save-json NAME|preview NAME [SECONDS]|preview-json [SECONDS]|apply NAME|keep|revert|status [--json]|delete NAME|rename OLD NEW|startup show|set NAME|off|apply|rotate OUTPUT normal|left|right|inverted|auto|automatic on|off|status [--json]|run|doctor [--json]|watch [--once] [--quiet] | \
+display list [--json]|save NAME|save-json NAME|preview NAME [SECONDS]|preview-json [SECONDS]|apply NAME|keep|revert|status [--json]|delete NAME|rename OLD NEW|startup show|set NAME|off|apply|rotate OUTPUT normal|left|right|inverted|auto|automatic on|off|status [--json]|run|doctor [--fix] [--json]|watch [--once] [--quiet] | \
 action list [--json]|save NAME -- CMD [ARG...]|run NAME|delete NAME|rename OLD NEW|pin NAME|unpin NAME | \
 layout show|save | \
 scratchpad [N] [toggle|show|hide]|send N|unscratch|list [--json] | \
@@ -3189,6 +3189,13 @@ struct DisplayProfile {
     /// `auto = false` keeps the profile out of automatic switching.
     #[serde(default = "display_true", skip_serializing_if = "display_is_true")]
     auto: bool,
+    /// Set by `niructl display doctor --fix` on a profile saved without
+    /// screen identities whose settings belong to another monitor than the
+    /// one on its connector now (why, in words). Such a profile is kept, but
+    /// never applied automatically or at login; saving it again, or a later
+    /// `doctor --fix` with its own monitors connected, clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stale: Option<String>,
 }
 
 impl Default for DisplayProfile {
@@ -3198,6 +3205,7 @@ impl Default for DisplayProfile {
             outputs: Vec::new(),
             off: Vec::new(),
             auto: true,
+            stale: None,
         }
     }
 }
@@ -3592,6 +3600,12 @@ fn display_startup_apply_profile() -> Result<Option<String>> {
         .find(|profile| profile.name == name)
         .ok_or_else(|| format!("startup display profile not found: {name}"))?;
     let snapshot = DisplaySnapshot::read()?;
+    if let Some(why) = display_profile_blocked(&profile, &snapshot) {
+        return Err(format!(
+            "startup display profile {name} is not applied: {why} (niructl display doctor)"
+        )
+        .into());
+    }
     let profile = display_resolve_profile(&profile, &snapshot)?;
     let outputs = snapshot.outputs;
     let previous = display_current_layout(&outputs);
@@ -4092,6 +4106,7 @@ fn display_output_json(
 fn display_profile_json(profile: &DisplayProfile) -> serde_json::Value {
     serde_json::json!({
         "name": profile.name,
+        "stale": profile.stale,
         "outputs": profile.outputs.iter().map(|output| serde_json::json!({
             "name": output.name,
             "mode": output.mode,
@@ -4868,7 +4883,8 @@ fn display_auto_reconcile(trigger: DisplayTrigger, quiet: bool) -> Result<bool> 
         .iter()
         .map(|(index, matched)| display_auto::Candidate {
             name: &file.profile[*index].name,
-            auto: file.profile[*index].auto,
+            auto: file.profile[*index].auto
+                && display_profile_blocked(&file.profile[*index], &snapshot).is_none(),
             matched,
         })
         .collect();
@@ -5239,7 +5255,215 @@ fn display_profile_status_json(
     })
 }
 
-fn display_doctor(json: bool) -> Result<()> {
+/// The checks of a profile's entries saved without a screen identity, by
+/// entry index, against the screens connected now.
+fn display_legacy_checks(
+    profile: &DisplayProfile,
+    snapshot: &DisplaySnapshot,
+) -> Vec<(usize, display_auto::EntryCheck)> {
+    profile
+        .outputs
+        .iter()
+        .enumerate()
+        .filter(|(_, output)| output.identity.is_none())
+        .map(|(index, output)| {
+            (
+                index,
+                display_auto::check_entry(
+                    &output.name,
+                    &output.mode,
+                    output.rate,
+                    &snapshot.screens,
+                ),
+            )
+        })
+        .collect()
+}
+
+/// Why a profile must not be applied automatically or at login now: an entry
+/// saved without an identity would set up another monitor on its connector,
+/// or `display doctor --fix` flagged it and its own screens are not back.
+fn display_profile_blocked(profile: &DisplayProfile, snapshot: &DisplaySnapshot) -> Option<String> {
+    match display_auto::migration(&display_legacy_checks(profile, snapshot)) {
+        Some(display_auto::Migration::Stale(why)) => Some(format!(
+            "it was saved without screen identities, for other screens: {why}"
+        )),
+        Some(display_auto::Migration::Upgrade(_)) => None,
+        _ => profile
+            .stale
+            .as_ref()
+            .map(|why| format!("display doctor flagged it as made for other screens: {why}")),
+    }
+}
+
+/// What `display doctor --fix` does to one profile.
+#[derive(Clone, Debug, PartialEq)]
+enum DisplayFix {
+    /// Save these identities with the entries (and the deliberately-off
+    /// screens), and clear a flag.
+    Upgrade {
+        on: Vec<(usize, display_auto::Identity)>,
+        off: Vec<(usize, display_auto::Identity)>,
+    },
+    /// Flag it: it is kept, but never applied automatically or at login.
+    Flag(String),
+    /// Already flagged and still for other screens: nothing to change.
+    Flagged(String),
+    /// Cannot be checked now; nothing to change.
+    Wait(String),
+}
+
+impl DisplayFix {
+    fn changes(&self) -> bool {
+        matches!(self, DisplayFix::Upgrade { .. } | DisplayFix::Flag(_))
+    }
+
+    fn action(&self) -> &'static str {
+        match self {
+            DisplayFix::Upgrade { .. } => "upgrade",
+            DisplayFix::Flag(_) => "flag",
+            DisplayFix::Flagged(_) => "flagged",
+            DisplayFix::Wait(_) => "wait",
+        }
+    }
+
+    /// One line about it; `done` says it was carried out.
+    fn describe(&self, profile: &DisplayProfile, done: bool) -> String {
+        let name = &profile.name;
+        match self {
+            DisplayFix::Upgrade { on, .. } => {
+                let screens: Vec<String> = on
+                    .iter()
+                    .map(|(index, identity)| {
+                        format!("{} on {}", identity.describe(), profile.outputs[*index].name)
+                    })
+                    .collect();
+                format!(
+                    "profile {name}: {} to screen identities ({}); it now follows these monitors to any connector and never fits another monitor",
+                    if done { "upgraded" } else { "upgrade" },
+                    screens.join(", ")
+                )
+            }
+            DisplayFix::Flag(why) => format!(
+                "profile {name}: {} as made for other screens ({why}); it is kept, but not applied automatically or at login",
+                if done { "flagged" } else { "flag" }
+            ),
+            DisplayFix::Flagged(why) => format!(
+                "profile {name}: made for other screens ({why}); not applied automatically or at login. Delete it (niructl display delete {name}) or apply it and save it again when it is right"
+            ),
+            DisplayFix::Wait(why) => format!(
+                "profile {name}: saved without screen identities, it follows connectors ({why}); connect its screens and run niructl display doctor --fix"
+            ),
+        }
+    }
+}
+
+/// What `display doctor --fix` would do, by profile index.
+fn display_fixes(file: &DisplayFile, snapshot: &DisplaySnapshot) -> Vec<(usize, DisplayFix)> {
+    let mut fixes = Vec::new();
+    for (index, profile) in file.profile.iter().enumerate() {
+        let fix = match display_auto::migration(&display_legacy_checks(profile, snapshot)) {
+            Some(display_auto::Migration::Upgrade(on)) => {
+                // The screens it leaves off get the identity of what is on
+                // their connector now, as a save would record them.
+                let off = profile
+                    .off
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, output)| output.identity.is_none())
+                    .filter_map(|(i, output)| {
+                        let identity = snapshot.identities.get(&output.name)?;
+                        Some((i, identity.clone()))
+                    })
+                    .collect();
+                DisplayFix::Upgrade { on, off }
+            }
+            Some(display_auto::Migration::Stale(why)) => match &profile.stale {
+                Some(_) => DisplayFix::Flagged(why),
+                None => DisplayFix::Flag(why),
+            },
+            Some(display_auto::Migration::Wait(why)) => match &profile.stale {
+                Some(flag) => DisplayFix::Flagged(flag.clone()),
+                None => DisplayFix::Wait(why),
+            },
+            None => match &profile.stale {
+                // Saved again by hand with identities since: nothing holds it.
+                Some(_) => DisplayFix::Upgrade {
+                    on: Vec::new(),
+                    off: Vec::new(),
+                },
+                None => continue,
+            },
+        };
+        fixes.push((index, fix));
+    }
+    fixes
+}
+
+fn display_apply_fixes(file: &mut DisplayFile, fixes: &[(usize, DisplayFix)]) {
+    for (index, fix) in fixes {
+        let Some(profile) = file.profile.get_mut(*index) else {
+            continue;
+        };
+        match fix {
+            DisplayFix::Upgrade { on, off } => {
+                for (entry, identity) in on {
+                    if let Some(output) = profile.outputs.get_mut(*entry) {
+                        output.identity = Some(identity.clone());
+                    }
+                }
+                for (entry, identity) in off {
+                    if let Some(output) = profile.off.get_mut(*entry) {
+                        output.identity = Some(identity.clone());
+                    }
+                }
+                profile.stale = None;
+            }
+            DisplayFix::Flag(why) => profile.stale = Some(why.clone()),
+            DisplayFix::Flagged(_) | DisplayFix::Wait(_) => {}
+        }
+    }
+}
+
+/// Copy displays.toml, byte for byte, to
+/// `~/.local/state/niruwm/display-backups/displays-STAMP.toml` before
+/// `display doctor --fix` writes it.
+fn display_backup_file() -> Result<PathBuf> {
+    let dir = state_dir().join("display-backups");
+    fs::create_dir_all(&dir)?;
+    let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let mut path = dir.join(format!("displays-{stamp}.toml"));
+    let mut n = 1;
+    while path.exists() {
+        path = dir.join(format!("displays-{stamp}-{n}.toml"));
+        n += 1;
+    }
+    fs::copy(display_profiles_path(), &path)?;
+    Ok(path)
+}
+
+fn display_doctor(json: bool, fix: bool) -> Result<()> {
+    // `--fix` first, under the display lock, so the report below shows the
+    // file as it is now.
+    let mut fixed: Vec<String> = Vec::new();
+    let mut backup: Option<PathBuf> = None;
+    if fix {
+        let _guard = display_transaction_lock()?;
+        let mut file = display_read_file()?;
+        let snapshot = DisplaySnapshot::read()?;
+        let fixes = display_fixes(&file, &snapshot);
+        if fixes.iter().any(|(_, fix)| fix.changes()) {
+            backup = Some(display_backup_file()?);
+            let before = file.clone();
+            display_apply_fixes(&mut file, &fixes);
+            display_write_file(&file)?;
+            fixed = fixes
+                .iter()
+                .filter(|(_, fix)| fix.changes())
+                .map(|(index, fix)| fix.describe(&before.profile[*index], true))
+                .collect();
+        }
+    }
     let file = display_read_file()?;
     let snapshot = DisplaySnapshot::read()?;
     let lid_closed = snapshot.lid_closed();
@@ -5268,8 +5492,11 @@ fn display_doctor(json: bool) -> Result<()> {
             ));
         }
     }
+    let fixes = display_fixes(&file, &snapshot);
+    // What `--fix` would change now.
+    let mut would: Vec<String> = Vec::new();
     let mut profiles = Vec::new();
-    for profile in &file.profile {
+    for (profile_index, profile) in file.profile.iter().enumerate() {
         let mut issues = Vec::new();
         let mut names = HashSet::new();
         for output in &profile.outputs {
@@ -5313,11 +5540,15 @@ fn display_doctor(json: bool) -> Result<()> {
             .outputs
             .iter()
             .any(|output| output.identity.is_none());
-        if legacy {
-            notes.push(format!(
-                "profile {}: saved without screen identities; it follows connectors. Save it again to upgrade.",
-                profile.name
-            ));
+        let migration = fixes
+            .iter()
+            .find(|(index, _)| *index == profile_index)
+            .map(|(_, fix)| fix);
+        match migration {
+            Some(fix) if fix.changes() => would.push(fix.describe(profile, false)),
+            Some(fix @ DisplayFix::Flagged(_)) => problems.push(fix.describe(profile, false)),
+            Some(fix) => notes.push(fix.describe(profile, false)),
+            None => {}
         }
         for issue in &issues {
             problems.push(format!("profile {}: {issue}", profile.name));
@@ -5328,6 +5559,11 @@ fn display_doctor(json: bool) -> Result<()> {
             "reason": reason,
             "auto": profile.auto,
             "identities": !legacy,
+            "stale": profile.stale,
+            "migration": migration.map(|fix| serde_json::json!({
+                "action": fix.action(),
+                "detail": fix.describe(profile, false),
+            })),
             "issues": issues,
         }));
     }
@@ -5374,6 +5610,9 @@ fn display_doctor(json: bool) -> Result<()> {
             "profiles": profiles,
             "problems": problems,
             "notes": notes,
+            "fix": would,
+            "fixed": fixed,
+            "backup": backup.as_ref().map(|path| path.display().to_string()),
             "last": state.last.as_ref().map(|event| serde_json::json!({
                 "time": event.time, "action": event.action, "profile": event.profile, "detail": event.detail, "ok": event.ok,
             })),
@@ -5455,10 +5694,22 @@ fn display_doctor(json: bool) -> Result<()> {
     for note in &notes {
         println!("note: {note}");
     }
+    if let Some(path) = &backup {
+        println!("backup: {}", path.display());
+    }
+    for line in &fixed {
+        println!("fixed: {line}");
+    }
+    for line in &would {
+        println!("fix: {line}");
+    }
+    if !would.is_empty() {
+        println!("niructl display doctor --fix does this (displays.toml is backed up first)");
+    }
     for problem in &problems {
         println!("problem: {problem}");
     }
-    if problems.is_empty() {
+    if problems.is_empty() && would.is_empty() {
         println!("no problems found");
     }
     Ok(())
@@ -5711,7 +5962,10 @@ fn display(args: &[String]) -> Result<()> {
         }
         "watch" => display_watch(args.get(1..).unwrap_or_default())?,
         "automatic" => display_auto_command(args.get(1..).unwrap_or_default())?,
-        "doctor" => display_doctor(args.iter().any(|arg| arg == "--json"))?,
+        "doctor" => display_doctor(
+            args.iter().any(|arg| arg == "--json"),
+            args.iter().any(|arg| arg == "--fix"),
+        )?,
         "auto" => {
             // Lay the connected screens out side by side in xrandr's own
             // order, each at its preferred mode and upright. This is the
@@ -12626,11 +12880,16 @@ fn main() {
 #[cfg(test)]
 mod display_parse_tests {
     use super::{
+        display_apply_fixes, display_auto, display_fixes, display_profile_blocked, display_screens,
+        DisplayOffOutput, DisplaySnapshot,
+    };
+    use super::{
         display_connected_signature, display_delete_profile, display_output_signature,
         display_outputs_from, display_rename_profile, display_resolve, is_watcher_cmdline,
         profile_outputs_connected, watcher_alive, DisplayFile, DisplayOutput, DisplayProfile,
         WatchPidFile,
     };
+    use std::collections::HashMap;
 
     const SAMPLE: &str = "Screen 0: minimum 320 x 200, current 5120 x 1440, maximum 16384 x 16384
 DisplayPort-3 disconnected primary (normal left inverted right x axis y axis)
@@ -12801,6 +13060,161 @@ DisplayPort-6 connected (normal left inverted right x axis y axis)
         };
         let resolved = display_resolve(&outputs, &profile).expect("an off screen is placeable");
         assert_eq!(resolved.mode, "1920x1200");
+    }
+
+    /// A snapshot from `xrandr --query` text and identities by connector.
+    fn snapshot_of(text: &str, identities: &[(&str, display_auto::Identity)]) -> DisplaySnapshot {
+        let outputs = display_outputs_from(text);
+        let identities: HashMap<String, display_auto::Identity> = identities
+            .iter()
+            .map(|(name, identity)| (name.to_string(), identity.clone()))
+            .collect();
+        let screens = display_screens(&outputs, &identities);
+        DisplaySnapshot {
+            outputs,
+            identities,
+            screens,
+            lid: None,
+        }
+    }
+
+    fn hp(serial: &str) -> display_auto::Identity {
+        display_auto::Identity {
+            manufacturer: "HPN".into(),
+            product_code: Some(0x3a4b),
+            model: Some("HP E27q G5".into()),
+            serial: Some(serial.into()),
+        }
+    }
+
+    /// othala's login profile from before 0.17: two HP screens, the upper
+    /// one inverted, by connector only.
+    fn two_screens() -> DisplayFile {
+        let entry = |name: &str, position: &str, rotation: &str, primary| DisplayOutput {
+            name: name.into(),
+            mode: "2560x1440".into(),
+            rate: Some(59.95),
+            position: position.into(),
+            rotation: rotation.into(),
+            primary,
+            identity: None,
+        };
+        DisplayFile {
+            profile: vec![DisplayProfile {
+                name: "Two screens".into(),
+                outputs: vec![
+                    entry("DisplayPort-4", "0x1440", "normal", true),
+                    entry("DisplayPort-5", "0x0", "inverted", false),
+                ],
+                off: vec![DisplayOffOutput {
+                    name: "DisplayPort-6".into(),
+                    identity: None,
+                }],
+                ..Default::default()
+            }],
+            startup_profile: Some("Two screens".into()),
+            automatic: true,
+        }
+    }
+
+    #[test]
+    fn doctor_fix_upgrades_a_connector_profile_on_its_own_monitors() {
+        let snapshot = snapshot_of(
+            SAMPLE,
+            &[
+                ("DisplayPort-4", hp("LOWER")),
+                ("DisplayPort-5", hp("UPPER")),
+            ],
+        );
+        let mut file = two_screens();
+        assert!(display_profile_blocked(&file.profile[0], &snapshot).is_none());
+        let fixes = display_fixes(&file, &snapshot);
+        assert_eq!(fixes.len(), 1);
+        let (_, fix) = &fixes[0];
+        assert_eq!(fix.action(), "upgrade");
+        assert!(fix
+            .describe(&file.profile[0], false)
+            .contains("HP E27q G5 (serial …PPER) on DisplayPort-5"));
+        display_apply_fixes(&mut file, &fixes);
+        let profile = &file.profile[0];
+        assert_eq!(profile.outputs[0].identity, Some(hp("LOWER")));
+        assert_eq!(profile.outputs[1].identity, Some(hp("UPPER")));
+        // DisplayPort-6 has no EDID here: its off entry stays by connector.
+        assert_eq!(profile.off[0].identity, None);
+        assert!(profile.stale.is_none());
+        // Nothing left to do, and the file round-trips.
+        assert!(display_fixes(&file, &snapshot).is_empty());
+        let text = toml::to_string_pretty(&file).unwrap();
+        assert!(!text.contains("stale"));
+        let back: DisplayFile = toml::from_str(&text).unwrap();
+        assert_eq!(back.profile[0].outputs, file.profile[0].outputs);
+    }
+
+    #[test]
+    fn doctor_fix_flags_a_connector_profile_that_would_set_up_another_monitor() {
+        // othala after the move: a Dell P3425WE on DisplayPort-5, which
+        // offers 2560x1440 but runs 3440x1440, and nothing on DisplayPort-4.
+        let dell_only = "Screen 0: minimum 320 x 200, current 3440 x 1440, maximum 16384 x 16384
+DisplayPort-4 disconnected (normal left inverted right x axis y axis)
+DisplayPort-5 connected primary 3440x1440+0+0 (normal left inverted right x axis y axis) 800mm x 335mm
+   3440x1440     59.97*+  99.98
+   2560x1440     59.95
+   1920x1080     60.00
+";
+        let dell = display_auto::Identity {
+            manufacturer: "DEL".into(),
+            product_code: Some(0x42c3),
+            model: Some("DELL P3425WE".into()),
+            serial: Some("D1".into()),
+        };
+        let snapshot = snapshot_of(dell_only, &[("DisplayPort-5", dell)]);
+        let mut file = two_screens();
+        // The login and the automation refuse it even before --fix.
+        let why = display_profile_blocked(&file.profile[0], &snapshot).unwrap();
+        assert!(
+            why.contains("DELL P3425WE") && why.contains("3440x1440 natively"),
+            "{why}"
+        );
+        let fixes = display_fixes(&file, &snapshot);
+        assert_eq!(fixes[0].1.action(), "flag");
+        display_apply_fixes(&mut file, &fixes);
+        let profile = &file.profile[0];
+        assert!(profile.stale.as_deref().unwrap().contains("DELL P3425WE"));
+        assert!(profile
+            .outputs
+            .iter()
+            .all(|output| output.identity.is_none()));
+        assert!(profile.auto, "auto is left as the user set it");
+        assert_eq!(file.startup_profile.as_deref(), Some("Two screens"));
+        assert_eq!(display_fixes(&file, &snapshot)[0].1.action(), "flagged");
+        // The flag is written and read back.
+        let back: DisplayFile = toml::from_str(&toml::to_string_pretty(&file).unwrap()).unwrap();
+        assert_eq!(back.profile[0].stale, file.profile[0].stale);
+        // Nothing connected to check: the flag still holds it.
+        let nothing = snapshot_of(
+            "Screen 0: minimum 320 x 200, current 0 x 0, maximum 16384 x 16384\n",
+            &[],
+        );
+        assert!(display_profile_blocked(&back.profile[0], &nothing).is_some());
+        assert_eq!(display_fixes(&back, &nothing)[0].1.action(), "flagged");
+        // The HP screens back: the flag goes and the profile is upgraded.
+        let hps = snapshot_of(
+            SAMPLE,
+            &[
+                ("DisplayPort-4", hp("LOWER")),
+                ("DisplayPort-5", hp("UPPER")),
+            ],
+        );
+        assert!(display_profile_blocked(&back.profile[0], &hps).is_none());
+        let mut again = back.clone();
+        let fixes = display_fixes(&again, &hps);
+        assert_eq!(fixes[0].1.action(), "upgrade");
+        display_apply_fixes(&mut again, &fixes);
+        assert!(again.profile[0].stale.is_none());
+        // Without either monitor nothing is decided.
+        let fresh = two_screens();
+        assert_eq!(display_fixes(&fresh, &nothing)[0].1.action(), "wait");
+        assert!(display_profile_blocked(&fresh.profile[0], &nothing).is_none());
     }
 
     fn wanted_output(name: &str) -> DisplayOutput {

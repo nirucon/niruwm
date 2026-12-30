@@ -44,10 +44,12 @@ The details:
   deterministic, so the same cabling always gives the same result.
 - **Screens without an EDID** (some adapters, projectors and forced outputs)
   are matched by connector, as before.
-- **Older profiles.** Profiles saved before 0.17 have no identities and keep
-  matching by connector, unchanged. Saving such a profile again (`niructl
-  display save NAME`, or *Save as…* in NIRU Display) upgrades it in place. Its
-  name, its place in the list and *Use at login* are kept.
+- **Older profiles.** Profiles saved before 0.17 have no identities and
+  match by connector. Saving such a profile again (`niructl display save
+  NAME`, or *Save as…* in NIRU Display) upgrades it in place. Its name, its
+  place in the list and *Use at login* are kept. `niructl display doctor
+  --fix` upgrades them without a save, and keeps an entry that belongs to
+  another monitor from being applied (see [Doctor](#doctor)).
 
 ### Screens a profile leaves off
 
@@ -147,7 +149,8 @@ with that identity, never just the screen on its connector, so a profile
 saved for two other monitors (one of them inverted) is not applied to a new
 monitor on the same connector; the new monitor gets the automatic layout,
 upright. Profiles saved before 0.17 have no identities and still match by
-connector name (the doctor lists them; saving them again adds identities).
+connector name, unless the monitor on that connector is plainly another one
+(see [Doctor](#doctor)); `niructl display doctor --fix` upgrades them.
 
 ### Waking from sleep
 
@@ -214,7 +217,7 @@ seconds.
 ## Doctor
 
 ```sh
-niructl display doctor [--json]
+niructl display doctor [--fix] [--json]
 ```
 
 The doctor shows:
@@ -233,6 +236,50 @@ The doctor shows:
 
 `niructl display status --json` carries the same information for NIRU
 Display (`schema` 1; the new fields are additions).
+
+### Profiles saved before identities: `--fix`
+
+An entry saved before 0.17 names only its connector, so it takes whatever
+monitor is on that connector. On othala a login profile for two HP screens,
+the upper one inverted, was applied to a Dell P3425WE that later came on the
+same DisplayPort.
+
+For each such entry the doctor looks at the monitor on its connector now. The
+saved mode is the evidence, because a profile is saved with the mode the
+monitor runs natively:
+
+- **It fits** when the monitor has the saved mode, offers the saved rate at
+  that mode, and its own (preferred) mode has the same size.
+- **It belongs to another monitor** when the monitor lacks the mode or the
+  rate, or runs another size natively (the Dell offers 2560x1440, but runs
+  3440x1440).
+- **Nothing to tell** when the connector is empty, the screen has no EDID,
+  or the entry is saved with the `preferred` mode.
+
+What follows for the profile:
+
+| The entries | `display doctor` says | `display doctor --fix` does |
+|---|---|---|
+| All fit | `fix: ... upgrade to screen identities (...)` | saves each monitor's identity with its entry (and with the screens the profile leaves off); from then on the profile follows these monitors to any connector and never fits another monitor |
+| One belongs to another monitor | `fix: ... flag as made for other screens (why)` | writes `stale = "why"` in the profile. It is kept, but never applied automatically or at login. It can still be applied by hand. |
+| Some cannot be checked, none is wrong | a `note:` | nothing; run it again with the profile's screens connected |
+
+A flagged profile is reported as a `problem:` until it is deleted (`niructl
+display delete NAME`) or saved again (apply it by hand, then `niructl display
+save NAME`). When its own monitors are connected again, the flag no longer
+holds it back and the next `--fix` upgrades it and removes the flag.
+
+An entry that belongs to another monitor is held back even before `--fix`:
+automatic switching skips the profile, and `niructl display startup apply` at
+login refuses it with the reason in the session log.
+
+Before it writes anything, `--fix` copies `displays.toml` byte for byte to
+`~/.local/state/niruwm/display-backups/displays-YYYYMMDD-HHMMSS.toml` and
+prints the path (`backup: ...`). It changes nothing on the screens. Without
+`--fix` the doctor only reports what `--fix` would do (`fix:` lines). In
+`--json`: `fix` and `fixed` (lines), `backup` (path or null), and per profile
+`stale` and `migration` (`action`: upgrade, flag, flagged or wait;
+`detail`).
 
 ## Workspaces when a screen comes back
 
@@ -254,6 +301,7 @@ screen that returns on another connector starts fresh.
 | `~/.local/state/niruwm/display-memory.toml` | Last layout per screen set, last mode per screen |
 | `~/.local/state/niruwm/display-auto.toml` | Last automatic action, pending retry |
 | `~/.local/state/niruwm/display-preview.toml` | A pending preview transaction |
+| `~/.local/state/niruwm/display-backups/` | Copies of `displays.toml` made by `display doctor --fix` |
 
 The state files can be deleted at any time; they only hold memory.
 

@@ -970,6 +970,7 @@ polling.
 ```sh
 niructl display automatic on|off|status [--json]|run
 niructl display doctor [--json]   # what fits, what is missing and why
+niructl display doctor --fix      # upgrade profiles saved before 0.17 (backup first)
 ```
 
 See [docs/display-profiles.md](docs/display-profiles.md) for the matching

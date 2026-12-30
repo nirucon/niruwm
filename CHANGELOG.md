@@ -2,6 +2,39 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## Unreleased
+
+### Added
+
+- **`niructl display doctor --fix` upgrades profiles saved before screen
+  identities.** A profile saved before 0.17 names connectors only and took
+  whatever monitor was on them: othala's login profile for two HP screens
+  (the upper one inverted) was applied to a Dell P3425WE on the same
+  DisplayPort. For each such entry the doctor now checks the monitor on its
+  connector: it fits when it has the saved mode as its own size and offers
+  the saved rate. `--fix` saves the monitors' identities with a profile whose
+  entries all fit, and flags one with an entry for another monitor
+  (`stale = "why"` in `displays.toml`): it is kept, but never applied
+  automatically or at login, and reported until it is deleted or saved
+  again. It backs up `displays.toml` to
+  `~/.local/state/niruwm/display-backups/` first and never changes the
+  screens. Plain `display doctor` says what `--fix` would do (`fix:` lines;
+  `fix`, `fixed`, `backup`, `stale` and `migration` in `--json`).
+
+### Fixed
+
+- **A profile saved before 0.17 is no longer applied to another monitor on
+  its connector.** Automatic switching skips it and `niructl display startup
+  apply` at login refuses it (with the reason in the session log) when the
+  monitor on a connector plainly is not the one it was saved for, also
+  before `doctor --fix` has run.
+
+### Tests
+
+- `tests/display-migrate.sh`: `display doctor` and `--fix` with a fake
+  `xrandr` (EDIDs for two HP screens and a Dell P3425WE): report, backup,
+  flag, login refusal, upgrade, no screen changes. Unit tests for the entry
+  check and the profile verdicts.
 ## 0.56.0
 
 ### Changed

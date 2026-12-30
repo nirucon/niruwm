@@ -875,6 +875,126 @@ pub fn describe_set(screens: &[Screen], lid_closed: bool) -> String {
         .join(" + ")
 }
 
+// ── Profiles saved before identities ───────────────────────────────────────
+//
+// Profiles saved before 0.17 name connectors only. Such an entry takes
+// whatever monitor is on its connector, so a profile made for one monitor can
+// put its mode, position and rotation on another one (othala: a login profile
+// for two HP screens, the upper one inverted, applied to a Dell P3425WE on
+// the same DisplayPort). `niructl display doctor --fix` upgrades an entry to
+// the identity of the monitor on its connector when that monitor is plainly
+// the one it was saved for, and flags the profile when it is plainly not.
+
+/// What one connector-only profile entry says about the monitor on its
+/// connector now.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EntryCheck {
+    /// The monitor there fits the saved settings: this identity can be
+    /// saved with the entry.
+    Fits(Identity),
+    /// The saved settings belong to another monitor.
+    Wrong(String),
+    /// Nothing to tell from now (not connected, no EDID, no saved mode).
+    Unknown(String),
+}
+
+/// Check one connector-only entry (its connector, saved mode and rate)
+/// against the connected screens.
+///
+/// The saved mode is the evidence: people save the mode their monitor runs
+/// natively, so a monitor that fits has that mode as its preferred one (or
+/// one of the same size) and offers the saved rate. A monitor without the
+/// mode or the rate, or whose own mode is another size, is not the one the
+/// entry was saved for. An entry with `preferred` as its mode says nothing
+/// about the monitor and is never upgraded on a guess.
+pub fn check_entry(
+    connector: &str,
+    mode: &str,
+    rate: Option<f64>,
+    screens: &[Screen],
+) -> EntryCheck {
+    let Some(screen) = screens
+        .iter()
+        .find(|screen| screen.connector == connector && screen.usable())
+    else {
+        return EntryCheck::Unknown(format!("{connector} is not connected"));
+    };
+    let Some(identity) = &screen.identity else {
+        return EntryCheck::Unknown(format!("the screen on {connector} has no EDID"));
+    };
+    let name = format!("{} on {connector}", identity.describe());
+    if mode.is_empty() || mode == "preferred" {
+        return EntryCheck::Unknown(format!(
+            "{connector} is saved with the preferred mode, which fits any monitor"
+        ));
+    }
+    let Some(saved) = screen.mode(mode) else {
+        return EntryCheck::Wrong(format!("{name} has no {mode} mode"));
+    };
+    if let Some(rate) = rate {
+        if !saved.rates.iter().any(|known| (known - rate).abs() < 0.05) {
+            return EntryCheck::Wrong(format!("{name} has no {rate:.2} Hz at {mode}"));
+        }
+    }
+    if let Some(native) = screen.preferred_mode() {
+        if (native.width, native.height) != (saved.width, saved.height) {
+            return EntryCheck::Wrong(format!(
+                "{name} runs {} natively, the profile sets {mode}",
+                native.name
+            ));
+        }
+    }
+    EntryCheck::Fits(identity.clone())
+}
+
+/// What `display doctor --fix` does with a profile, from the checks of its
+/// connector-only entries (entry index, check).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Migration {
+    /// Every connector-only entry fits its monitor: save these identities.
+    Upgrade(Vec<(usize, Identity)>),
+    /// At least one entry would set up another monitor: keep the profile
+    /// out of automatic switching and the login until it is saved again.
+    Stale(String),
+    /// Some entries cannot be checked now and none is wrong: leave it.
+    Wait(String),
+}
+
+pub fn migration(checks: &[(usize, EntryCheck)]) -> Option<Migration> {
+    if checks.is_empty() {
+        return None;
+    }
+    let wrong: Vec<&str> = checks
+        .iter()
+        .filter_map(|(_, check)| match check {
+            EntryCheck::Wrong(why) => Some(why.as_str()),
+            _ => None,
+        })
+        .collect();
+    if !wrong.is_empty() {
+        return Some(Migration::Stale(wrong.join("; ")));
+    }
+    let unknown: Vec<&str> = checks
+        .iter()
+        .filter_map(|(_, check)| match check {
+            EntryCheck::Unknown(why) => Some(why.as_str()),
+            _ => None,
+        })
+        .collect();
+    if !unknown.is_empty() {
+        return Some(Migration::Wait(unknown.join("; ")));
+    }
+    Some(Migration::Upgrade(
+        checks
+            .iter()
+            .filter_map(|(index, check)| match check {
+                EntryCheck::Fits(identity) => Some((*index, identity.clone())),
+                _ => None,
+            })
+            .collect(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1506,5 +1626,101 @@ mod tests {
             &memory,
         );
         assert_eq!(layout[0].rotation, "inverted");
+    }
+
+    #[test]
+    fn a_connector_only_entry_upgrades_only_for_the_monitor_it_was_saved_for() {
+        let hp = Identity {
+            manufacturer: "HPN".into(),
+            product_code: Some(0x3a4b),
+            model: Some("HP E27q G5".into()),
+            serial: Some("CN42U".into()),
+        };
+        let dell = Identity {
+            manufacturer: "DEL".into(),
+            product_code: Some(0x42c3),
+            model: Some("DELL P3425WE".into()),
+            serial: Some("D1".into()),
+        };
+        // The HP runs 2560x1440 natively at 59.95 and 74.97 Hz (the fixture).
+        let screens = vec![screen("DisplayPort-5", Some(hp.clone()), Some((0, 0)))];
+        assert_eq!(
+            check_entry("DisplayPort-5", "2560x1440", Some(74.97), &screens),
+            EntryCheck::Fits(hp.clone())
+        );
+        assert_eq!(
+            check_entry("DisplayPort-5", "2560x1440", None, &screens),
+            EntryCheck::Fits(hp.clone())
+        );
+        // othala: the Dell on the same connector offers 2560x1440 too, but
+        // at 60 Hz only and with 3440x1440 as its own mode.
+        let mut ultrawide = screen("DisplayPort-5", Some(dell.clone()), Some((0, 0)));
+        ultrawide.modes = vec![
+            mode("3440x1440", &[59.97, 99.98]),
+            mode("2560x1440", &[59.95]),
+            mode("1920x1080", &[60.0]),
+        ];
+        ultrawide.preferred = Some("3440x1440".into());
+        let screens = vec![ultrawide];
+        let EntryCheck::Wrong(why) =
+            check_entry("DisplayPort-5", "2560x1440", Some(74.97), &screens)
+        else {
+            panic!("the HP rate is not the Dell's")
+        };
+        assert!(
+            why.contains("DELL P3425WE") && why.contains("74.97"),
+            "{why}"
+        );
+        let EntryCheck::Wrong(why) = check_entry("DisplayPort-5", "2560x1440", None, &screens)
+        else {
+            panic!("the HP mode is not the Dell's own")
+        };
+        assert!(why.contains("3440x1440 natively"), "{why}");
+        assert!(matches!(
+            check_entry("DisplayPort-5", "5120x1440", None, &screens),
+            EntryCheck::Wrong(_)
+        ));
+        // Nothing to tell: not connected, no EDID, the preferred mode.
+        assert!(matches!(
+            check_entry("DisplayPort-4", "2560x1440", None, &screens),
+            EntryCheck::Unknown(_)
+        ));
+        let blind = vec![screen("HDMI-1", None, None)];
+        assert!(matches!(
+            check_entry("HDMI-1", "2560x1440", None, &blind),
+            EntryCheck::Unknown(_)
+        ));
+        assert!(matches!(
+            check_entry("DisplayPort-5", "preferred", None, &screens),
+            EntryCheck::Unknown(_)
+        ));
+    }
+
+    #[test]
+    fn one_wrong_entry_makes_a_profile_stale_and_one_unknown_waits() {
+        let hp = ident("S27", Some("U"));
+        assert_eq!(migration(&[]), None, "nothing saved without identities");
+        assert_eq!(
+            migration(&[
+                (0, EntryCheck::Fits(hp.clone())),
+                (2, EntryCheck::Fits(hp.clone()))
+            ]),
+            Some(Migration::Upgrade(vec![(0, hp.clone()), (2, hp.clone())]))
+        );
+        assert_eq!(
+            migration(&[
+                (0, EntryCheck::Fits(hp.clone())),
+                (1, EntryCheck::Unknown("DP-4 is not connected".into())),
+            ]),
+            Some(Migration::Wait("DP-4 is not connected".into()))
+        );
+        assert_eq!(
+            migration(&[
+                (0, EntryCheck::Wrong("a".into())),
+                (1, EntryCheck::Unknown("b".into())),
+                (2, EntryCheck::Wrong("c".into())),
+            ]),
+            Some(Migration::Stale("a; c".into()))
+        );
     }
 }
