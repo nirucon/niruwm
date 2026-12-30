@@ -2,7 +2,14 @@
 
 Earlier versions are described in their release notes and commit messages.
 
-## Unreleased
+## 0.56.0
+
+### Changed
+
+- Bundles NIRUBAR 0.48.1: a bar whose monitor was replaced in one step by a
+  wider one (a laptop panel switched off for an external screen) is drawn
+  across its new width again, and the monitor that left gets a bar again
+  when it comes back.
 
 ### Added
 
