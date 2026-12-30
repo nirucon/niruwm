@@ -45,6 +45,7 @@ niructl tip [next]             # a NIRUX tip now (tips come by themselves once a
 niructl tip --list|on|off|status   # every tip with your own keys; tips on or off
 niructl swallow on|off|toggle|status
 niructl studio on|off|toggle|status   # studio (DAW) mode for this session
+niructl studio xruns [dismiss]   # the bar's xrun warning while studio mode is on; dismiss it
 niructl idle status            # keep awake, and who else holds the idle ladder (with cookies)
 niructl idle ignore COOKIE|APP # stop counting one program's request until it ends it
 niructl present on [--pid PID]|off|status   # presenting: DND on, private bar modules hidden
@@ -159,14 +160,21 @@ it prints, once a second. Only driver rows count (a follower's row, with `+`
 before its name, repeats its driver's trouble); each driver's ERR is
 compared with its previous row, so what it counted before studio mode does
 not count. More than `xrun_limit` (3) new xruns within
-`xrun_window_seconds` (30) give one notification (`x-nirux.studio`, opening
-Settings at Studio): `Audio dropouts: N xruns in 30 s`, the driver's buffer
-(`256 frames at 48000 Hz (5.3 ms)`) and advice: twice the frames through
-`[studio] pipewire_quantum` or the DAW's buffer setting; at 2048 frames or
-more a busy CPU or a USB hub instead; and the power profile when it is not
-`performance`. At most one per `xrun_notice_minutes` (10). It is advice,
-not an automatic change, so `[notices] auto_changes` does not hold it back;
-studio mode's own DND does, and it waits in the notification centre. pw-top
+`xrun_window_seconds` (30) put one warning on the root window,
+`_NIRUWM_XRUNS` (text, written only when it changes): the first line
+`Audio dropouts: N xruns in 30 s`, then the driver's buffer
+(`DRIVER runs a buffer of 256 frames at 48000 Hz (5.3 ms).`) and advice:
+twice the frames through `[studio] pipewire_quantum` or the DAW's buffer
+setting; at 2048 frames or more a busy CPU or a USB hub instead; and the
+power profile when it is not `performance`. NIRUBAR's `xruns` module shows
+it as a warning sign with the text in its panel; it is not a notification,
+so studio mode's DND does not hide it. Each later refresh with new xruns,
+while still over the limit, rewrites it with the new count (one warning,
+never a stack). `niructl studio xruns` prints it; `niructl studio xruns
+dismiss` (or the panel's *Dismiss*) removes it, and only xruns from then
+on count towards the next one. Studio mode ending removes it too, and a
+session daemon that starts with studio mode off removes one left over.
+pw-top
 ends when studio mode ends, with the daemon (PR_SET_PDEATHSIG) and is
 started again 30 s after it stops by itself. Without pw-top (no PipeWire)
 nothing is watched; `niructl session status` says what the part does

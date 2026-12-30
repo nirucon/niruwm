@@ -527,11 +527,10 @@ pub struct StudioConfig {
     /// While it is on, watch PipeWire for xruns (`pw-top -b`) and say when
     /// they repeat, with buffer advice.
     pub xrun_watch: bool,
-    /// More than this many xruns within `xrun_window_seconds` make a notice.
+    /// More than this many xruns within `xrun_window_seconds` show the
+    /// bar's xrun warning (`_NIRUWM_XRUNS`).
     pub xrun_limit: u32,
     pub xrun_window_seconds: u32,
-    /// At most one xrun notice per this many minutes.
-    pub xrun_notice_minutes: u32,
 }
 
 /// The built-in desktop modes, in menu order (`desktop_mode.rs` has their
@@ -930,7 +929,6 @@ impl Default for StudioConfig {
             xrun_watch: true,
             xrun_limit: 3,
             xrun_window_seconds: 30,
-            xrun_notice_minutes: 10,
         }
     }
 }
@@ -972,12 +970,6 @@ impl StudioConfig {
             return Err(format!(
                 "studio.xrun_window_seconds must be 5 to 600, not {}",
                 self.xrun_window_seconds
-            ));
-        }
-        if !(1..=1440).contains(&self.xrun_notice_minutes) {
-            return Err(format!(
-                "studio.xrun_notice_minutes must be 1 to 1440, not {}",
-                self.xrun_notice_minutes
             ));
         }
         if self.pipewire_rate != 0 && !STUDIO_RATES.contains(&self.pipewire_rate) {
@@ -1994,6 +1986,7 @@ impl Default for Bar {
                 "mode".into(),
                 "dnd".into(),
                 "awake".into(),
+                "xruns".into(),
                 "powerhog".into(),
                 "battery".into(),
                 "updates".into(),

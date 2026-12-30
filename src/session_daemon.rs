@@ -1111,15 +1111,24 @@ impl StudioWatch {
             nudge_wd: ino.and_then(|i| i.watch(&dir, CONFIG_MASK)),
             _lock: lock,
         };
-        // Studio mode may be on already (the daemon started again).
+        // Studio mode may be on already (the daemon started again); a
+        // warning left from a session daemon that ended goes when it is off.
         w.look(x);
+        if !w.on {
+            set_root_text(&x.c, x.root, studio::XRUNS_PROP, None);
+        }
         Ok(Some(w))
     }
 
-    /// Studio mode may have changed: start or stop the xrun watch.
+    /// Studio mode may have changed: start or stop the xrun watch. Also
+    /// after `niructl studio xruns dismiss`, which removes the warning.
     fn look(&mut self, x: &X) {
         let on = x.studio_on();
         if on == self.on {
+            if on && root_text(&x.c, x.root, studio::XRUNS_PROP).is_none() {
+                // Dismissed (or never shown): only new xruns count.
+                self.counter.forget();
+            }
             return;
         }
         self.on = on;
@@ -1130,6 +1139,8 @@ impl StudioWatch {
         } else {
             self.stop_xruns();
             self.restart_at = None;
+            // The warning is about this studio session only.
+            set_root_text(&x.c, x.root, studio::XRUNS_PROP, None);
         }
     }
 
@@ -1239,8 +1250,8 @@ impl StudioWatch {
         self.reader.as_ref().map(|r| r.out.as_raw_fd())
     }
 
-    /// Read what pw-top printed; a notice when xruns repeat.
-    fn read(&mut self) {
+    /// Read what pw-top printed; the bar's warning when xruns repeat.
+    fn read(&mut self, x: Option<&X>) {
         use std::io::Read;
         let Some(r) = self.reader.as_mut() else {
             return;
@@ -1279,11 +1290,16 @@ impl StudioWatch {
                 due = Some(found);
             }
         }
-        if let Some((count, row)) = due {
+        if let (Some((count, row)), Some(x)) = (due, x) {
             let profile = power_profile_state().ok().map(|state| state.active);
             let n = studio::xrun_notice(count, &self.cfg, &row, profile.as_deref());
-            log(format!("studio: {}", n.summary));
-            xrun_notify(&n);
+            // One warning on the root for NIRUBAR's `xruns` module, written
+            // only when its text changes; a later burst updates it.
+            let text = n.text();
+            if root_text(&x.c, x.root, studio::XRUNS_PROP).as_deref() != Some(text.as_bytes()) {
+                log(format!("studio: {}", n.summary));
+                set_root_text(&x.c, x.root, studio::XRUNS_PROP, Some(text.as_bytes()));
+            }
         }
         if ended {
             self.stop_xruns();
@@ -1324,36 +1340,6 @@ impl StudioWatch {
             "studio mode on; no pw-top, no xrun watch".into()
         }
     }
-}
-
-/// The xrun advice as a notification of its own: it is advice, not a change
-/// NIRUX made, so `[notices] auto_changes` does not hold it back (studio
-/// mode's DND does: then it waits in the notification centre).
-fn xrun_notify(n: &studio::XrunNotice) {
-    if std::env::var_os("NIRUCTL_NO_NOTICES").is_some() {
-        return;
-    }
-    let Some(send) = program("notify-send") else {
-        return;
-    };
-    let args = vec![
-        "-a".to_string(),
-        "NIRUX".into(),
-        "-c".into(),
-        "x-nirux.studio".into(),
-        "-u".into(),
-        "normal".into(),
-        "-t".into(),
-        "15000".into(),
-        "-h".into(),
-        format!("string:x-nirux-open:nirusettings --show {STUDIO_SETTING}"),
-        n.summary.clone(),
-        n.body.clone(),
-    ];
-    std::thread::spawn(move || {
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        run_bounded(&send, &refs, Duration::from_secs(5));
-    });
 }
 
 // ── Sleep lock (logind delay inhibitor) ────────────────────────────────────
@@ -2380,7 +2366,7 @@ impl Daemon {
             }
             if ready(7) {
                 if let Some(st) = self.studio.as_mut() {
-                    st.read();
+                    st.read(self.x.as_ref());
                 }
             }
             self.dispatch(w);

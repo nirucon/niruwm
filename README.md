@@ -325,7 +325,7 @@ previous settings in effect.
 | `[bar]` | NIRUBAR modules and appearance (see the [NIRUBAR docs](https://github.com/nirucon/nirubar)) |
 | `[scratchpad]`, `[[scratchpad.slot]]` | Default scratchpad command and size, `hide_on_focus_loss`, numbered slots |
 | `[swallow]` | Window swallowing: `enabled` (default `true`), `terminals`, `exclude` |
-| `[studio]` | Studio mode: `idle`, `dnd`, `compositor` (default `true`), `power_profile` (`performance`, on AC power), `power_profile_battery` (`keep`), `pipewire_quantum` (`256`, 0 keeps), `pipewire_rate` (`0`, keeps), `auto_enable` (`true`), `daw_classes` (REAPER, Bitwig Studio, Ardour, Carla, Qtractor, Renoise, LMMS, Zrythm), `daw_opaque` (`true`: DAW and plugin windows opaque and without shadow), `battery_notice` (`true`), `xrun_watch` (`true`), `xrun_limit` (`3`), `xrun_window_seconds` (`30`), `xrun_notice_minutes` (`10`) |
+| `[studio]` | Studio mode: `idle`, `dnd`, `compositor` (default `true`), `power_profile` (`performance`, on AC power), `power_profile_battery` (`keep`), `pipewire_quantum` (`256`, 0 keeps), `pipewire_rate` (`0`, keeps), `auto_enable` (`true`), `daw_classes` (REAPER, Bitwig Studio, Ardour, Carla, Qtractor, Renoise, LMMS, Zrythm), `daw_opaque` (`true`: DAW and plugin windows opaque and without shadow), `battery_notice` (`true`), `xrun_watch` (`true`), `xrun_limit` (`3`), `xrun_window_seconds` (`30`) |
 | `[[rules]]` | Window rules: `class`, `workspace` (counted from 0), `floating`, `center`, `sticky`, opacity |
 | `[[keys]]` | Key bindings; an entry with the same keys replaces a default, `action = "unbind"` removes one; an optional `description` is shown in the cheat sheet |
 
@@ -435,12 +435,16 @@ mode you turned on by hand stays on when the DAW closes.
 
 While studio mode is on, the session daemon reads one `pw-top -b` (PipeWire)
 and counts the xruns of each audio driver. More than 3 within 30 seconds
-give one notification with the buffer in use and advice (twice the frames,
-`[studio] pipewire_quantum` or the DAW's buffer setting; with a buffer of
-2048 or more, look for a busy CPU or a USB hub; and the power profile when
-it is not `performance`), at most one every 10 minutes. Studio mode's DND
-holds it in the notification centre while DND is on. pw-top runs only while
-studio mode is on and ends with it; without pw-top nothing is watched.
+show a warning sign in the bar (NIRUBAR's `xruns` module, not a
+notification, so DND does not hide it). Its panel says how many, the buffer
+in use and advice (twice the frames, `[studio] pipewire_quantum` or the
+DAW's buffer setting; with a buffer of 2048 or more, look for a busy CPU or
+a USB hub; and the power profile when it is not `performance`). Later
+bursts update the same warning. It stays until you dismiss it (the panel's
+*Dismiss*, or `niructl studio xruns dismiss`) or studio mode ends; after a
+dismiss only new xruns count. `niructl studio xruns` prints it. pw-top runs
+only while studio mode is on and ends with it; without pw-top nothing is
+watched.
 
 NIRUWM never touches the CPU governor, realtime limits or USB power: that is
 system tuning, and reaper-suite (`reaper-suite --tune`) owns it. `studio on`
@@ -455,10 +459,9 @@ pipewire_quantum = 256          # frames: a power of two, 16 to 8192; 0 keeps
 pipewire_rate = 0               # 44100, 48000, 88200, 96000, 176400, 192000; 0 keeps
 auto_enable = true              # false: only niructl studio on turns it on
 battery_notice = true           # on battery: one notice asking for the charger
-xrun_watch = true               # notice when xruns repeat (pw-top -b)
+xrun_watch = true               # warn in the bar when xruns repeat (pw-top -b)
 xrun_limit = 3                  # more than this many xruns ...
 xrun_window_seconds = 30        # ... within this many seconds (5 to 600)
-xrun_notice_minutes = 10        # at most one xrun notice per this long (1 to 1440)
 ```
 
 #### REAPER and other DAWs

@@ -3,8 +3,10 @@
 # on battery the profile is left alone and one notice asks for the charger;
 # plugged in while studio mode is on, the AC profile (performance) comes and
 # studio off puts the old one back. While it is on, one `pw-top -b` is read:
-# more than 3 xruns in 30 s make one notice with buffer advice, at most one
-# per 10 minutes; studio off ends pw-top.
+# more than 3 xruns in 30 s put one warning with buffer advice on the root
+# window (_NIRUWM_XRUNS, for NIRUBAR's xruns module), which later bursts
+# update and `niructl studio xruns dismiss` removes; studio off ends pw-top
+# and the warning.
 #
 # Usage: sh tests/studio-power.sh /absolute/path/to/niructl
 # Runs a private Xvfb (STUDIO_TEST_DISPLAY, default :94), a fixture power
@@ -124,22 +126,40 @@ until_true '[ "$(notices "Studio mode: power profile performance (was balanced)"
 "$BIN" studio status | grep -q 'once the charger is plugged in' && fail 'the battery note stayed'
 echo 'PASS: plugged in while on, performance comes, and is recorded for off'
 
-# Xruns: the baseline of 40 does not count; 4 within 30 s do, once.
+# Xruns: the baseline of 40 does not count; 4 within 30 s do. The warning
+# is the root property _NIRUWM_XRUNS (NIRUBAR's xruns module), never a
+# notification.
+warning() { "$BIN" studio xruns | sed -n 1p; }
 sleep 0.5
 for n in 41 42 43; do printf '%s\n' "$n" > "$T/err"; sleep 0.5; done
-[ "$(notices 'Audio dropouts')" = 0 ] || fail 'three xruns made a notice'
+[ "$(warning)" = 'no xrun warning' ] || fail "three xruns made a warning: $(warning)"
 printf '44\n' > "$T/err"
-until_true '[ "$(notices "Audio dropouts: 4 xruns in 30 s")" = 1 ]' 'the xrun notice'
-flat | grep -q 'Audio dropouts: 4 xruns in 30 s|alsa_output.usb-Focusrite_Scarlett_4i4 runs a buffer of 256 frames at 48000 Hz (5.3 ms)' || fail 'no buffer in the advice'
-flat | grep -q 'Try a larger buffer, 512 frames: \[studio\] pipewire_quantum = 512' || fail 'no advice'
-flat | grep -q 'x-nirux.studio|-u|normal|-t|15000|-h|string:x-nirux-open:nirusettings --show niruwm:studio.auto_enable|Audio dropouts' || fail 'the notice lacks its category'
-for n in 50 60 70 80; do printf '%s\n' "$n" > "$T/err"; sleep 0.5; done
-[ "$(notices 'Audio dropouts')" = 1 ] || fail 'a second xrun notice within 10 minutes'
-echo 'PASS: repeated xruns make one notice with buffer advice'
+until_true '[ "$(warning)" = "Audio dropouts: 4 xruns in 30 s" ]' 'the xrun warning'
+"$BIN" studio xruns > "$T/xruns"
+grep -q '^alsa_output.usb-Focusrite_Scarlett_4i4 runs a buffer of 256 frames at 48000 Hz (5.3 ms)' "$T/xruns" || fail "no buffer in the advice: $(cat "$T/xruns")"
+grep -q 'Try a larger buffer, 512 frames: \[studio\] pipewire_quantum = 512' "$T/xruns" || fail 'no advice'
+xprop -root _NIRUWM_XRUNS | grep -q 'Audio dropouts: 4 xruns' || fail 'not on the root window'
+[ "$(notices 'Audio dropouts')" = 0 ] || fail 'the xruns made a notification'
+# A later burst updates the one warning.
+printf '50\n' > "$T/err"
+until_true '[ "$(warning)" = "Audio dropouts: 10 xruns in 30 s" ]' 'the updated count'
+echo 'PASS: repeated xruns make one warning on the root with buffer advice, updated by later bursts'
+
+# Dismissed: gone, and only xruns from now on count.
+[ "$("$BIN" studio xruns dismiss)" = 'xrun warning dismissed' ] || fail 'dismiss'
+[ "$(warning)" = 'no xrun warning' ] || fail "dismiss left $(warning)"
+sleep 0.6
+printf '51\n' > "$T/err"; sleep 1
+[ "$(warning)" = 'no xrun warning' ] || fail "one xrun after dismiss brought back $(warning)"
+printf '55\n' > "$T/err"
+until_true '[ "$(warning)" = "Audio dropouts: 5 xruns in 30 s" ]' 'a new warning after dismiss'
+[ "$(notices 'Audio dropouts')" = 0 ] || fail 'a notification after all'
+echo 'PASS: dismiss removes it; a new burst shows it again'
 
 "$BIN" studio off > "$T/off.out"
 [ "$(active)" = balanced ] || fail "studio off left $(active): $(cat "$T/off.out")"
 until_true '! pw_top_running' 'pw-top to end with studio mode'
+until_true '[ "$(warning)" = "no xrun warning" ]' 'the warning to end with studio mode'
 until_true '"$BIN" session status | grep -q "studio: studio mode off"' 'the status to say off'
 echo 'PASS: studio off puts the profile back and ends pw-top'
 

@@ -101,7 +101,7 @@ display list [--json]|save NAME|save-json NAME|preview NAME [SECONDS]|preview-js
 action list [--json]|save NAME -- CMD [ARG...]|run NAME|delete NAME|rename OLD NEW|pin NAME|unpin NAME | \
 layout show|save | \
 scratchpad [N] [toggle|show|hide]|send N|unscratch|list [--json] | \
-urgent [list|--json|focus] | swallow on|off|toggle|status | studio on|off|toggle|status | \
+urgent [list|--json|focus] | swallow on|off|toggle|status | studio on|off|toggle|status|xruns [dismiss] | \
 present on [--pid PID]|off|status | \
 powerprofile status|list|set NAME|next|auto|watch | \
 do ACTION [ARG...]|do goto MONITOR TAG [WINDOW]|do --list [--json] | \
@@ -1418,6 +1418,47 @@ fn idle_holders() -> Vec<String> {
         lines.extend(apps_from_property(&apps));
     }
     lines
+}
+
+/// `niructl studio xruns`: the xrun warning the session daemon shows in the
+/// bar while studio mode is on (`_NIRUWM_XRUNS`); `dismiss` removes it, and
+/// only xruns from then on count towards the next one.
+fn studio_xruns(
+    c: &x11rb::rust_connection::RustConnection,
+    root: u32,
+    action: Option<&str>,
+) -> Result<()> {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+    let atom = c
+        .intern_atom(false, studio::XRUNS_PROP.as_bytes())?
+        .reply()?
+        .atom;
+    match action {
+        None | Some("status") => {
+            let value = c
+                .get_property(false, root, atom, AtomEnum::ANY, 0, 4096)?
+                .reply()?
+                .value;
+            if value.is_empty() {
+                println!("no xrun warning");
+            } else {
+                println!("{}", String::from_utf8_lossy(&value));
+            }
+        }
+        Some("dismiss") => {
+            c.delete_property(root, atom)?;
+            c.flush()?;
+            // The session daemon starts counting again from now.
+            session_daemon::studio_nudge();
+            println!("xrun warning dismissed");
+        }
+        Some(other) => {
+            return Err(
+                format!("studio xruns: unknown action {other:?} (status or dismiss)").into(),
+            )
+        }
+    }
+    Ok(())
 }
 
 /// NIRUIDLE's list of who holds the idle ladder (see niruidle.rs).
@@ -10669,6 +10710,9 @@ fn run() -> Result<()> {
         return swallow_command(&c, root, &atom, args.get(1..).unwrap_or_default());
     }
 
+    if cmd == "studio" && args.get(1).map(String::as_str) == Some("xruns") {
+        return studio_xruns(&c, root, args.get(2).map(String::as_str));
+    }
     if cmd == "studio" {
         let result = studio::command(
             &c,

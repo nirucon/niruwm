@@ -767,9 +767,22 @@ pub struct XrunNotice {
     pub body: String,
 }
 
+/// The root property with the xrun warning for NIRUBAR's `xruns` module:
+/// the summary on the first line, the advice after it. Absent while there
+/// is nothing to show. Not in the nirux-ipc registry (yet).
+pub const XRUNS_PROP: &str = "_NIRUWM_XRUNS";
+
+impl XrunNotice {
+    /// The text of [`XRUNS_PROP`].
+    pub fn text(&self) -> String {
+        format!("{}\n{}", self.summary, self.body)
+    }
+}
+
 /// Counts xruns from `pw-top -b` lines and decides when to say so: more
-/// than `[studio] xrun_limit` within `xrun_window_seconds`, at most once
-/// per `xrun_notice_minutes`.
+/// than `[studio] xrun_limit` within `xrun_window_seconds`. While that
+/// holds, every refresh with new xruns says it again with the new count
+/// (the bar's indicator is updated, never stacked).
 #[derive(Debug, Default)]
 pub struct XrunCounter {
     /// The rows of the refresh being read.
@@ -778,7 +791,6 @@ pub struct XrunCounter {
     last: std::collections::HashMap<u32, u64>,
     /// New xruns per refresh: when, how many, on which driver.
     events: std::collections::VecDeque<(Instant, u64, DriverRow)>,
-    last_notice: Option<Instant>,
     /// All xruns seen since studio mode turned on, for `session status`.
     pub total: u64,
 }
@@ -805,6 +817,7 @@ impl XrunCounter {
     fn refresh(&mut self, now: Instant, cfg: &StudioConfig) -> Option<(u64, DriverRow)> {
         let rows = std::mem::take(&mut self.rows);
         let mut seen = std::collections::HashMap::new();
+        let mut fresh = false;
         for row in rows {
             // The first sight of a driver is its baseline.
             let new = self
@@ -814,6 +827,7 @@ impl XrunCounter {
                 .unwrap_or(0);
             seen.insert(row.id, row.errors);
             if new > 0 {
+                fresh = true;
                 self.total += new;
                 self.events.push_back((now, new, row));
             }
@@ -829,17 +843,9 @@ impl XrunCounter {
             self.events.pop_front();
         }
         let count: u64 = self.events.iter().map(|(_, n, _)| n).sum();
-        if count <= u64::from(cfg.xrun_limit) {
+        if !fresh || count <= u64::from(cfg.xrun_limit) {
             return None;
         }
-        let quiet = Duration::from_secs(u64::from(cfg.xrun_notice_minutes) * 60);
-        if self
-            .last_notice
-            .is_some_and(|at| now.duration_since(at) < quiet)
-        {
-            return None;
-        }
-        self.last_notice = Some(now);
         // The driver with the most of them is the one to advise about.
         let mut by_driver: Vec<(u64, &DriverRow)> = Vec::new();
         for (_, n, row) in &self.events {
@@ -850,8 +856,13 @@ impl XrunCounter {
         }
         by_driver.sort_by_key(|a| std::cmp::Reverse(a.0));
         let row = by_driver.first().map(|(_, row)| (*row).clone())?;
-        self.events.clear();
         Some((count, row))
+    }
+
+    /// The warning was dismissed: only xruns from now on count towards the
+    /// next one.
+    pub fn forget(&mut self) {
+        self.events.clear();
     }
 }
 
@@ -1594,7 +1605,7 @@ mod tests {
     }
 
     #[test]
-    fn repeated_xruns_make_one_notice_per_ten_minutes() {
+    fn repeated_xruns_update_one_warning_until_it_is_dismissed() {
         let mut counter = XrunCounter::default();
         let start = Instant::now();
         let mut notices = Vec::new();
@@ -1633,17 +1644,32 @@ mod tests {
             "{}",
             notice.body
         );
-        // Many more within ten minutes: quiet.
-        for (i, at) in (30..600).step_by(5).enumerate() {
-            notices.extend(run(&mut counter, at, 45 + i as u64 * 2));
-        }
-        assert_eq!(notices.len(), 1, "rate limited");
-        // After ten minutes the next burst is said again.
-        let base = 45 + 200;
-        notices.extend(run(&mut counter, 700, base));
-        notices.extend(run(&mut counter, 701, base + 5));
-        notices.extend(run(&mut counter, 702, base + 5));
+        assert_eq!(
+            notice.text(),
+            format!("Audio dropouts: 4 xruns in 30 s\n{}", notice.body)
+        );
+        // A refresh without new xruns says nothing; the next ones update
+        // the count (one warning, new text).
+        notices.extend(run(&mut counter, 22, 44));
+        assert_eq!(notices.len(), 1);
+        notices.extend(run(&mut counter, 23, 46));
+        notices.extend(run(&mut counter, 24, 46));
         assert_eq!(notices.len(), 2);
+        assert_eq!(notices[1].summary, "Audio dropouts: 6 xruns in 30 s");
+        // Dismissed: the xruns so far no longer count, a single new one is
+        // under the limit.
+        counter.forget();
+        notices.extend(run(&mut counter, 25, 47));
+        notices.extend(run(&mut counter, 26, 47));
+        assert_eq!(notices.len(), 2, "after dismiss");
+        notices.extend(run(&mut counter, 27, 51));
+        notices.extend(run(&mut counter, 28, 51));
+        assert_eq!(notices.len(), 3, "a new burst after dismiss");
+        assert_eq!(notices[2].summary, "Audio dropouts: 5 xruns in 30 s");
+        // The window moves on: old xruns stop counting.
+        notices.extend(run(&mut counter, 100, 52));
+        notices.extend(run(&mut counter, 101, 52));
+        assert_eq!(notices.len(), 3);
     }
 
     #[test]
@@ -1765,16 +1791,12 @@ mod tests {
     fn xrun_settings_are_checked() {
         let d = StudioConfig::default();
         assert!(d.battery_notice && d.xrun_watch);
-        assert_eq!(
-            (d.xrun_limit, d.xrun_window_seconds, d.xrun_notice_minutes),
-            (3, 30, 10)
-        );
+        assert_eq!((d.xrun_limit, d.xrun_window_seconds), (3, 30));
         for (text, ok) in [
             ("xrun_limit = 0\n", true),
             ("xrun_limit = 1001\n", false),
             ("xrun_window_seconds = 4\n", false),
             ("xrun_window_seconds = 600\n", true),
-            ("xrun_notice_minutes = 0\n", false),
             ("xrun_watch = false\nbattery_notice = false\n", true),
         ] {
             let cfg = crate::config::Config::from_text(&format!("[studio]\n{text}"));

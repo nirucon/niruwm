@@ -44,11 +44,16 @@ Earlier versions are described in their release notes and commit messages.
 - **Studio mode watches for xruns.** While it is on, the session daemon's
   new `studio` part reads one `pw-top -b` and counts each audio driver's new
   xruns. More than `[studio] xrun_limit` (3) within `xrun_window_seconds`
-  (30) give one notification with the buffer in use and advice (twice the
-  frames through `pipewire_quantum` or the DAW, a busy CPU or a USB hub at
-  2048 frames or more, and the power profile when it is not performance),
-  at most one per `xrun_notice_minutes` (10). `xrun_watch = false` turns it
-  off. pw-top runs only while studio mode is on.
+  (30) put one warning on the root window (`_NIRUWM_XRUNS`) that NIRUBAR's
+  new `xruns` module shows as a warning sign (now in the default `[bar]
+  modules`, after `awake`): the count, the buffer in use and advice (twice
+  the frames through `pipewire_quantum` or the DAW, a busy CPU or a USB hub
+  at 2048 frames or more, and the power profile when it is not
+  performance). It is not a notification, so studio mode's DND does not
+  hide it. Later bursts update the same warning; it stays until dismissed
+  (`niructl studio xruns dismiss` or the panel's Dismiss) or until studio
+  mode ends. `niructl studio xruns` prints it. `xrun_watch = false` turns
+  the watch off. pw-top runs only while studio mode is on.
 
 ### Fixed
 
@@ -65,9 +70,10 @@ Earlier versions are described in their release notes and commit messages.
   refused) and the program's next request counting again.
 - `tests/studio-power.sh` (private Xvfb, fixture power supply, stand-ins for
   powerprofilesctl, pw-top and notify-send): the charger notice on battery,
-  performance once plugged in, the old profile back at `off`, one xrun
-  notice with advice for 4 xruns in 30 s and none more within 10 minutes,
-  pw-top only while studio mode is on. Unit tests for the pw-top parser, the
+  performance once plugged in, the old profile back at `off`, the xrun
+  warning on the root for 4 xruns in 30 s with advice and no notification,
+  its count updated by a later burst, dismiss and a new burst, and the
+  warning and pw-top gone when studio mode ends. Unit tests for the pw-top parser, the
   counter and the advice.
 - `tests/display-migrate.sh`: `display doctor` and `--fix` with a fake
   `xrandr` (EDIDs for two HP screens and a Dell P3425WE): report, backup,
