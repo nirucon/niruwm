@@ -124,7 +124,11 @@ honours; the screen saver, the idle lock and display-off wait), DND through
 `niructl dnd`'s provider, stopping this display's picom (its command line is
 kept), `powerprofile set performance` (`power_profile` on AC power or
 without a system battery, `power_profile_battery` on battery, `keep` by
-default), and PipeWire's `clock.force-quantum` (`pipewire_quantum`, 256
+default; then, with `battery_notice = true`, one notification asks for the
+charger before DND turns on, and the session daemon selects
+`power_profile` when the charger is plugged in while studio mode is on,
+which `off` puts back like any other change; `_NIRUWM_STUDIO_SAVED` holds
+`power_wait=1` until then), and PipeWire's `clock.force-quantum` (`pipewire_quantum`, 256
 by default) and `clock.force-rate` (`pipewire_rate`, 0 keeps) through
 `pw-metadata -n settings 0`. It never touches the CPU governor or USB power
 (reaper-suite's system tuning); `on` and `status` add a note when
@@ -146,6 +150,28 @@ outlive the X session. The keep-awake switch
 true` (the default) the first window of a `daw_classes` class (REAPER by default) turns the
 mode on and closing the last one turns it off, unless you turned it on by
 hand. `~/.config/picom.conf` is never edited.
+
+While studio mode is on, the session daemon's `studio` part runs one
+`pw-top -b` (with `[studio] xrun_watch = true`, the default) and reads it as
+it prints, once a second. Only driver rows count (a follower's row, with `+`
+before its name, repeats its driver's trouble); each driver's ERR is
+compared with its previous row, so what it counted before studio mode does
+not count. More than `xrun_limit` (3) new xruns within
+`xrun_window_seconds` (30) give one notification (`x-nirux.studio`, opening
+Settings at Studio): `Audio dropouts: N xruns in 30 s`, the driver's buffer
+(`256 frames at 48000 Hz (5.3 ms)`) and advice: twice the frames through
+`[studio] pipewire_quantum` or the DAW's buffer setting; at 2048 frames or
+more a busy CPU or a USB hub instead; and the power profile when it is not
+`performance`. At most one per `xrun_notice_minutes` (10). It is advice,
+not an automatic change, so `[notices] auto_changes` does not hold it back;
+studio mode's own DND does, and it waits in the notification centre. pw-top
+ends when studio mode ends, with the daemon (PR_SET_PDEATHSIG) and is
+started again 30 s after it stops by itself. Without pw-top (no PipeWire)
+nothing is watched; `niructl session status` says what the part does
+(`studio: studio mode on; watching xruns (N since it turned on)`).
+`niructl studio` tells the daemon through a file in
+`$XDG_RUNTIME_DIR/niruwm/studio-<display>/`, so the daemon needs no root
+property events.
 
 `niructl present on` starts presenting: it remembers whether Do Not Disturb
 was on, turns DND on (through the same provider as `niructl dnd`) and sets the
@@ -318,8 +344,9 @@ wakeup a second and 26 MB in 9 processes.
   the session log and shown as a critical notification, and the sleep is not
   held up. It works the same with systemd-logind and with elogind (Void).
   `START_SLEEP_LOCK=0` in `session.conf` turns this part off.
-- **Night light, power profile, display profiles, places, frugal mode**: as
-  described in their sections.
+- **Night light, power profile, display profiles, places, frugal mode,
+  studio mode** (the charger and the xrun watch): as described in their
+  sections.
 
 `niructl session status` shows each part (`running`, `off` with why, or
 `busy` when another process already does it), also written to

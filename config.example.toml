@@ -752,6 +752,13 @@ hide_on_focus_loss = false
 # daw_classes = ["REAPER", "Bitwig Studio", "Ardour", "Carla", "Qtractor",
 #                "Renoise", "LMMS", "Zrythm"]  # DAW windows (WM_CLASS)
 # daw_opaque = true              # DAW windows opaque, without shadow
+# battery_notice = true          # on battery: one notice asking for the
+#                                # charger; plugged in, power_profile comes
+# xrun_watch = true              # while on, read `pw-top -b` and say when
+#                                # xruns repeat, with buffer advice
+# xrun_limit = 3                 # more than this many xruns (0 to 1000) ...
+# xrun_window_seconds = 30       # ... within this many seconds (5 to 600)
+# xrun_notice_minutes = 10       # at most one xrun notice per this long
 #
 # DAW windows, studio mode on or off: a window of a `daw_classes` class and
 # every window that belongs to it (REAPER's FX and plugin windows, mixer,

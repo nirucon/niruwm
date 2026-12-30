@@ -23,6 +23,10 @@
 //! sees it as running. The old commands still work and run this same code
 //! with one part.
 //!
+//! While studio mode is on (`niructl studio`), the `studio` part switches to
+//! the AC power profile when the charger is plugged in, and watches PipeWire
+//! for xruns through one `pw-top -b` (see `StudioWatch`).
+//!
 //! The daemon also owns frugal mode: on battery (`[battery] frugal`, on by
 //! default) it sets the root property `_NIRUX_FRUGAL` (NIRUBAR stops the
 //! title scroll; NIRUSCREENSAVER and NIRULOCK pick a still scene only with
@@ -42,16 +46,18 @@ pub(crate) enum Part {
     Place,
     SleepLock,
     Frugal,
+    Studio,
 }
 
 impl Part {
-    const ALL: [Part; 6] = [
+    const ALL: [Part; 7] = [
         Part::Nightlight,
         Part::Power,
         Part::Display,
         Part::Place,
         Part::SleepLock,
         Part::Frugal,
+        Part::Studio,
     ];
 
     fn name(self) -> &'static str {
@@ -62,6 +68,7 @@ impl Part {
             Part::Place => "place",
             Part::SleepLock => "sleep-lock",
             Part::Frugal => "frugal",
+            Part::Studio => "studio",
         }
     }
 
@@ -423,6 +430,8 @@ struct Wake {
     route: bool,
     config: bool,
     studio: bool,
+    /// `niructl studio` changed studio mode (see [`studio_nudge`]).
+    studio_nudge: bool,
     nightlight_timer: bool,
     resumed: bool,
 }
@@ -1036,6 +1045,315 @@ pub(crate) fn frugal_line(enabled: bool, compositor: bool, active: bool, source:
     } else {
         format!("off (on {source}; on battery it turns on)")
     }
+}
+
+// ── Studio mode: the charger and xruns ─────────────────────────────────────
+
+/// What a notice from studio mode opens (`nirusettings --show ID`).
+const STUDIO_SETTING: &str = "niruwm:studio.auto_enable";
+const STUDIO_HOW: &str = "Change it in Settings: Window manager, Studio.";
+/// pw-top ended while studio mode is on: start it again after this long.
+const XRUN_RESTART: Duration = Duration::from_secs(30);
+
+/// A folder `niructl studio` touches after every change, so the daemon
+/// hears of studio mode without root property events (a wake-up on every
+/// focus change).
+fn studio_nudge_dir() -> PathBuf {
+    runtime_dir().join(format!("studio-{}", display_key()))
+}
+
+/// Tell the session daemon of this display that studio mode changed. Only
+/// where a daemon made the folder; nothing otherwise.
+pub(crate) fn studio_nudge() {
+    let dir = studio_nudge_dir();
+    if dir.is_dir() {
+        let _ = fs::write(dir.join("changed"), b"1\n");
+    }
+}
+
+/// One `pw-top -b` and what it printed but was not a whole line yet.
+struct XrunReader {
+    child: std::process::Child,
+    out: std::process::ChildStdout,
+    partial: Vec<u8>,
+}
+
+struct StudioWatch {
+    cfg: crate::config::StudioConfig,
+    on: bool,
+    reader: Option<XrunReader>,
+    counter: studio::XrunCounter,
+    restart_at: Option<Instant>,
+    said_missing: bool,
+    nudge_wd: Option<i32>,
+    _lock: fs::File,
+}
+
+impl StudioWatch {
+    fn start(x: Option<&X>, ino: Option<&Inotify>) -> Started<Self> {
+        let Some(x) = x else {
+            return Ok(None);
+        };
+        let Some(lock) = part_lock("studio-watch").map_err(|e| e.to_string())? else {
+            return Err(StartError::Busy(
+                "a studio watcher already runs for this display".into(),
+            ));
+        };
+        let dir = studio_nudge_dir();
+        fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut w = StudioWatch {
+            cfg: Config::load().map(|c| c.studio).unwrap_or_default(),
+            on: false,
+            reader: None,
+            counter: studio::XrunCounter::default(),
+            restart_at: None,
+            said_missing: false,
+            nudge_wd: ino.and_then(|i| i.watch(&dir, CONFIG_MASK)),
+            _lock: lock,
+        };
+        // Studio mode may be on already (the daemon started again).
+        w.look(x);
+        Ok(Some(w))
+    }
+
+    /// Studio mode may have changed: start or stop the xrun watch.
+    fn look(&mut self, x: &X) {
+        let on = x.studio_on();
+        if on == self.on {
+            return;
+        }
+        self.on = on;
+        if on {
+            self.cfg = Config::load().map(|c| c.studio).unwrap_or_default();
+            self.counter = studio::XrunCounter::default();
+            self.start_xruns();
+        } else {
+            self.stop_xruns();
+            self.restart_at = None;
+        }
+    }
+
+    fn config_changed(&mut self) {
+        if let Ok(c) = Config::load() {
+            let watch = c.studio.xrun_watch;
+            self.cfg = c.studio;
+            if self.on && !watch {
+                self.stop_xruns();
+                self.restart_at = None;
+            } else if self.on && watch && self.reader.is_none() && self.restart_at.is_none() {
+                self.start_xruns();
+            }
+        }
+    }
+
+    /// The power source changed: studio mode waiting for the charger takes
+    /// the AC profile now.
+    fn plugged(&mut self, x: &X) {
+        if !self.on {
+            return;
+        }
+        let s = studio::Session {
+            c: &x.c,
+            root: x.root,
+            display: std::env::var("DISPLAY").unwrap_or_default(),
+        };
+        match studio::plugged_in(&s, &self.cfg, &mut StudioEffects) {
+            Ok(Some(line)) => {
+                log(format!("studio: charger plugged in: {line}"));
+                notice(Notice {
+                    summary: format!("Studio mode: {line}"),
+                    detail: "The charger is plugged in.".into(),
+                    how: STUDIO_HOW,
+                    setting: STUDIO_SETTING,
+                });
+            }
+            Ok(None) => {}
+            Err(e) => log(format!("studio: {e}")),
+        }
+    }
+
+    fn start_xruns(&mut self) {
+        use std::os::unix::process::CommandExt;
+        if !self.cfg.xrun_watch || self.reader.is_some() {
+            return;
+        }
+        let Some(pw_top) = program("pw-top") else {
+            if !self.said_missing {
+                log("studio: pw-top (PipeWire) is not installed; no xrun watch");
+                self.said_missing = true;
+            }
+            return;
+        };
+        let mut command = std::process::Command::new(pw_top);
+        command
+            .arg("-b")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        // SAFETY: prctl in the child before exec; it ends with the daemon.
+        unsafe {
+            command.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
+        match command.spawn() {
+            Ok(mut child) => {
+                let Some(out) = child.stdout.take() else {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                };
+                // SAFETY: fcntl on a descriptor this process owns.
+                unsafe {
+                    let fd = out.as_raw_fd();
+                    let flags = libc::fcntl(fd, libc::F_GETFL);
+                    libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+                }
+                log("studio: watching PipeWire for xruns (pw-top -b)");
+                self.reader = Some(XrunReader {
+                    child,
+                    out,
+                    partial: Vec::new(),
+                });
+            }
+            Err(e) => {
+                log(format!("studio: cannot start pw-top: {e}"));
+                self.restart_at = Some(Instant::now() + XRUN_RESTART);
+            }
+        }
+    }
+
+    fn stop_xruns(&mut self) {
+        if let Some(mut r) = self.reader.take() {
+            let _ = r.child.kill();
+            let _ = r.child.wait();
+            log(format!(
+                "studio: xrun watch ended ({} xruns while it ran)",
+                self.counter.total
+            ));
+        }
+    }
+
+    fn fd(&self) -> Option<RawFd> {
+        self.reader.as_ref().map(|r| r.out.as_raw_fd())
+    }
+
+    /// Read what pw-top printed; a notice when xruns repeat.
+    fn read(&mut self) {
+        use std::io::Read;
+        let Some(r) = self.reader.as_mut() else {
+            return;
+        };
+        let mut ended = false;
+        let mut buf = [0u8; 8192];
+        loop {
+            match r.out.read(&mut buf) {
+                Ok(0) => {
+                    ended = true;
+                    break;
+                }
+                Ok(n) => {
+                    r.partial.extend_from_slice(&buf[..n]);
+                    // A line longer than this is not pw-top's.
+                    if r.partial.len() > 1 << 20 {
+                        r.partial.clear();
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    ended = true;
+                    break;
+                }
+            }
+        }
+        let mut due = None;
+        while let Some(at) = r.partial.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = r.partial.drain(..=at).collect();
+            let line = String::from_utf8_lossy(&line);
+            if let Some(found) = self
+                .counter
+                .line(line.trim_end(), Instant::now(), &self.cfg)
+            {
+                due = Some(found);
+            }
+        }
+        if let Some((count, row)) = due {
+            let profile = power_profile_state().ok().map(|state| state.active);
+            let n = studio::xrun_notice(count, &self.cfg, &row, profile.as_deref());
+            log(format!("studio: {}", n.summary));
+            xrun_notify(&n);
+        }
+        if ended {
+            self.stop_xruns();
+            if self.on {
+                log("studio: pw-top ended; trying again in 30 s");
+                self.restart_at = Some(Instant::now() + XRUN_RESTART);
+            }
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.restart_at
+    }
+
+    fn tick(&mut self, now: Instant) {
+        if self.restart_at.is_some_and(|at| now >= at) {
+            self.restart_at = None;
+            if self.on {
+                self.start_xruns();
+            }
+        }
+    }
+
+    fn status(&self) -> String {
+        if !self.on {
+            return "studio mode off".into();
+        }
+        if self.reader.is_some() {
+            format!(
+                "studio mode on; watching xruns ({} since it turned on)",
+                self.counter.total
+            )
+        } else if !self.cfg.xrun_watch {
+            "studio mode on; xrun watch off ([studio] xrun_watch)".into()
+        } else if self.restart_at.is_some() {
+            "studio mode on; pw-top ended, starting it again soon".into()
+        } else {
+            "studio mode on; no pw-top, no xrun watch".into()
+        }
+    }
+}
+
+/// The xrun advice as a notification of its own: it is advice, not a change
+/// NIRUX made, so `[notices] auto_changes` does not hold it back (studio
+/// mode's DND does: then it waits in the notification centre).
+fn xrun_notify(n: &studio::XrunNotice) {
+    if std::env::var_os("NIRUCTL_NO_NOTICES").is_some() {
+        return;
+    }
+    let Some(send) = program("notify-send") else {
+        return;
+    };
+    let args = vec![
+        "-a".to_string(),
+        "NIRUX".into(),
+        "-c".into(),
+        "x-nirux.studio".into(),
+        "-u".into(),
+        "normal".into(),
+        "-t".into(),
+        "15000".into(),
+        "-h".into(),
+        format!("string:x-nirux-open:nirusettings --show {STUDIO_SETTING}"),
+        n.summary.clone(),
+        n.body.clone(),
+    ];
+    std::thread::spawn(move || {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_bounded(&send, &refs, Duration::from_secs(5));
+    });
 }
 
 // ── Sleep lock (logind delay inhibitor) ────────────────────────────────────
@@ -1790,6 +2108,7 @@ struct Daemon {
     place: Option<PlaceWatch>,
     sleep_lock: Option<SleepLock>,
     frugal: Option<Frugal>,
+    studio: Option<StudioWatch>,
     /// Parts another process holds; tried again later.
     waiting: Vec<Part>,
     retry_parts_at: Option<Instant>,
@@ -1826,6 +2145,9 @@ impl Daemon {
                     }
                 }
             }
+            Part::Studio => {
+                self.studio = StudioWatch::start(self.x.as_ref(), self.inotify.as_ref())?;
+            }
         }
         Ok(())
     }
@@ -1838,6 +2160,7 @@ impl Daemon {
             Part::Place => self.place.is_some(),
             Part::SleepLock => self.sleep_lock.is_some(),
             Part::Frugal => self.frugal.is_some(),
+            Part::Studio => self.studio.is_some(),
         }
     }
 
@@ -1894,6 +2217,7 @@ impl Daemon {
                     .map(|_| "watching route changes".to_string()),
                 Part::SleepLock => self.sleep_lock.as_ref().map(SleepLock::status),
                 Part::Frugal => self.frugal.as_ref().map(|f| f.status(&self.source)),
+                Part::Studio => self.studio.as_ref().map(StudioWatch::status),
             };
             let text = text.unwrap_or_else(|| {
                 if self.waiting.contains(&p) {
@@ -1922,6 +2246,7 @@ impl Daemon {
             self.sleep_lock.as_ref().and_then(SleepLock::deadline),
             self.next_power_look,
             self.retry_parts_at,
+            self.studio.as_ref().and_then(StudioWatch::deadline),
         ]
         .into_iter()
         .flatten()
@@ -1929,7 +2254,8 @@ impl Daemon {
     }
 
     fn uses_power_source(&self) -> bool {
-        self.source != "unknown" && (self.power.is_some() || self.frugal.is_some())
+        self.source != "unknown"
+            && (self.power.is_some() || self.frugal.is_some() || self.studio.is_some())
     }
 
     fn run(&mut self) -> Result<()> {
@@ -1962,6 +2288,7 @@ impl Daemon {
                 self.mono.as_ref().map(|t| t.as_raw_fd()),
                 self.real.as_ref().map(|t| t.as_raw_fd()),
                 self.sleep_lock.as_ref().and_then(SleepLock::fd),
+                self.studio.as_ref().and_then(StudioWatch::fd),
             ];
             let mut pfds: Vec<libc::pollfd> = fds
                 .iter()
@@ -2031,6 +2358,8 @@ impl Daemon {
                         w.config = true;
                     } else if self.supply_wds.contains(&wd) {
                         w.power_source = true;
+                    } else if self.studio.as_ref().and_then(|st| st.nudge_wd) == Some(wd) {
+                        w.studio_nudge = true;
                     }
                 }
             }
@@ -2047,6 +2376,11 @@ impl Daemon {
             if ready(6) || buffered {
                 if let Some(s) = self.sleep_lock.as_mut() {
                     w.resumed |= s.read();
+                }
+            }
+            if ready(7) {
+                if let Some(st) = self.studio.as_mut() {
+                    st.read();
                 }
             }
             self.dispatch(w);
@@ -2097,12 +2431,27 @@ impl Daemon {
                 if let (Some(f), Some(x)) = (self.frugal.as_mut(), self.x.as_ref()) {
                     f.look(x, &self.source, studio, false);
                 }
+                if w.power_source {
+                    if let (Some(st), Some(x)) = (self.studio.as_mut(), self.x.as_ref()) {
+                        st.look(x);
+                        st.plugged(x);
+                    }
+                }
             }
             if safety || self.next_power_look.is_none() {
                 self.next_power_look = Some(now + POWER_SAFETY);
             }
         }
+        if let (Some(st), Some(x)) = (self.studio.as_mut(), self.x.as_ref()) {
+            if w.studio_nudge || w.studio {
+                st.look(x);
+            }
+            st.tick(now);
+        }
         if w.config {
+            if let Some(st) = self.studio.as_mut() {
+                st.config_changed();
+            }
             if let (Some(f), Some(x)) = (self.frugal.as_mut(), self.x.as_ref()) {
                 let studio = x.studio_on();
                 f.look(x, &self.source, studio, true);
@@ -2145,7 +2494,7 @@ pub(crate) fn run(opts: Options) -> Result<()> {
     let needs_x = opts
         .parts
         .iter()
-        .any(|p| matches!(p, Part::Display | Part::Frugal | Part::Power));
+        .any(|p| matches!(p, Part::Display | Part::Frugal | Part::Power | Part::Studio));
     let x = if needs_x {
         X::open(opts.parts.contains(&Part::Display))
     } else {
@@ -2168,6 +2517,7 @@ pub(crate) fn run(opts: Options) -> Result<()> {
         place: None,
         sleep_lock: None,
         frugal: None,
+        studio: None,
         waiting: Vec::new(),
         retry_parts_at: None,
         status_written: String::new(),
@@ -2179,7 +2529,7 @@ pub(crate) fn run(opts: Options) -> Result<()> {
     if d.opts
         .parts
         .iter()
-        .any(|p| matches!(p, Part::Power | Part::Display | Part::Frugal))
+        .any(|p| matches!(p, Part::Power | Part::Display | Part::Frugal | Part::Studio))
     {
         d.uevents = DrmUevents::open();
     }
@@ -2257,7 +2607,7 @@ pub(crate) fn command(args: &[String]) -> Result<()> {
                 for name in list.split(',').filter(|n| !n.is_empty()) {
                     parts.push(Part::parse(name).ok_or_else(|| {
                         format!(
-                            "unknown part {name:?}: nightlight, power, display, place, sleep-lock or frugal"
+                            "unknown part {name:?}: nightlight, power, display, place, sleep-lock, frugal or studio"
                         )
                     })?);
                 }

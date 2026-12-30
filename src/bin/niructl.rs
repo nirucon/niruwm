@@ -8342,6 +8342,45 @@ impl studio::Effects for StudioEffects {
     fn power_source(&mut self) -> String {
         power_source()
     }
+    fn notify(&mut self, summary: &str, body: &str) {
+        // Sent and waited for (two seconds at most) before studio mode
+        // turns DND on, so it shows.
+        if std::env::var_os("NIRUCTL_NO_NOTICES").is_some() {
+            return;
+        }
+        let Some(send) = program("notify-send") else {
+            return;
+        };
+        let mut child = match std::process::Command::new(send)
+            .args([
+                "-a",
+                "NIRUX",
+                "-c",
+                "x-nirux.studio",
+                "-u",
+                "normal",
+                "-t",
+                "10000",
+                summary,
+                body,
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(_) => return,
+        };
+        for _ in 0..40 {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     fn pw_settings(&mut self) -> std::result::Result<Vec<(String, String)>, String> {
         let pw = program("pw-metadata").ok_or("pw-metadata (PipeWire) is not installed")?;
         let out = command(&pw, &["-n".into(), "settings".into()]).map_err(|e| e.to_string())?;
@@ -10442,12 +10481,15 @@ fn run() -> Result<()> {
     }
 
     if cmd == "studio" {
-        return studio::command(
+        let result = studio::command(
             &c,
             root,
             args.get(1..).unwrap_or_default(),
             &mut StudioEffects,
         );
+        // The session daemon starts or stops its xrun watch now.
+        session_daemon::studio_nudge();
+        return result;
     }
 
     if cmd == "present" {

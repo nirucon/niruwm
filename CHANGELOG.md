@@ -21,6 +21,23 @@ Earlier versions are described in their release notes and commit messages.
   screens. Plain `display doctor` says what `--fix` would do (`fix:` lines;
   `fix`, `fixed`, `backup`, `stale` and `migration` in `--json`).
 
+- **Studio mode on a laptop asks for the charger and takes performance
+  when it comes.** On battery studio mode still leaves the power profile
+  alone (`power_profile_battery = "keep"`), now with one notification,
+  before DND turns on, asking to plug in the charger (`[studio]
+  battery_notice`, default `true`). Plugged in while studio mode is on, the
+  session daemon selects `power_profile` (`performance`) and says so; `studio
+  off` puts the profile from before back. Machines without
+  power-profiles-daemon are left alone, as before.
+- **Studio mode watches for xruns.** While it is on, the session daemon's
+  new `studio` part reads one `pw-top -b` and counts each audio driver's new
+  xruns. More than `[studio] xrun_limit` (3) within `xrun_window_seconds`
+  (30) give one notification with the buffer in use and advice (twice the
+  frames through `pipewire_quantum` or the DAW, a busy CPU or a USB hub at
+  2048 frames or more, and the power profile when it is not performance),
+  at most one per `xrun_notice_minutes` (10). `xrun_watch = false` turns it
+  off. pw-top runs only while studio mode is on.
+
 ### Fixed
 
 - **A profile saved before 0.17 is no longer applied to another monitor on
@@ -31,6 +48,12 @@ Earlier versions are described in their release notes and commit messages.
 
 ### Tests
 
+- `tests/studio-power.sh` (private Xvfb, fixture power supply, stand-ins for
+  powerprofilesctl, pw-top and notify-send): the charger notice on battery,
+  performance once plugged in, the old profile back at `off`, one xrun
+  notice with advice for 4 xruns in 30 s and none more within 10 minutes,
+  pw-top only while studio mode is on. Unit tests for the pw-top parser, the
+  counter and the advice.
 - `tests/display-migrate.sh`: `display doctor` and `--fix` with a fake
   `xrandr` (EDIDs for two HP screens and a Dell P3425WE): report, backup,
   flag, login refusal, upgrade, no screen changes. Unit tests for the entry

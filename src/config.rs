@@ -520,6 +520,18 @@ pub struct StudioConfig {
     /// the time flickered under picom. Applies whether studio mode is on or
     /// off; `false` leaves them to the compositor's settings.
     pub daw_opaque: bool,
+    /// On battery with `power_profile_battery = "keep"`: one notification
+    /// when studio mode turns on, asking for the charger (the AC profile is
+    /// selected once it is plugged in, whatever this says).
+    pub battery_notice: bool,
+    /// While it is on, watch PipeWire for xruns (`pw-top -b`) and say when
+    /// they repeat, with buffer advice.
+    pub xrun_watch: bool,
+    /// More than this many xruns within `xrun_window_seconds` make a notice.
+    pub xrun_limit: u32,
+    pub xrun_window_seconds: u32,
+    /// At most one xrun notice per this many minutes.
+    pub xrun_notice_minutes: u32,
 }
 
 /// The built-in desktop modes, in menu order (`desktop_mode.rs` has their
@@ -914,6 +926,11 @@ impl Default for StudioConfig {
             auto_enable: true,
             daw_classes: DAW_CLASSES.iter().map(|c| (*c).into()).collect(),
             daw_opaque: true,
+            battery_notice: true,
+            xrun_watch: true,
+            xrun_limit: 3,
+            xrun_window_seconds: 30,
+            xrun_notice_minutes: 10,
         }
     }
 }
@@ -943,6 +960,24 @@ impl StudioConfig {
         if q != 0 && (!q.is_power_of_two() || !(16..=8192).contains(&q)) {
             return Err(format!(
                 "studio.pipewire_quantum must be 0 (keep) or a power of two from 16 to 8192, not {q}"
+            ));
+        }
+        if self.xrun_limit > 1000 {
+            return Err(format!(
+                "studio.xrun_limit must be 0 to 1000, not {}",
+                self.xrun_limit
+            ));
+        }
+        if !(5..=600).contains(&self.xrun_window_seconds) {
+            return Err(format!(
+                "studio.xrun_window_seconds must be 5 to 600, not {}",
+                self.xrun_window_seconds
+            ));
+        }
+        if !(1..=1440).contains(&self.xrun_notice_minutes) {
+            return Err(format!(
+                "studio.xrun_notice_minutes must be 1 to 1440, not {}",
+                self.xrun_notice_minutes
             ));
         }
         if self.pipewire_rate != 0 && !STUDIO_RATES.contains(&self.pipewire_rate) {

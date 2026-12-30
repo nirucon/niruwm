@@ -325,7 +325,7 @@ previous settings in effect.
 | `[bar]` | NIRUBAR modules and appearance (see the [NIRUBAR docs](https://github.com/nirucon/nirubar)) |
 | `[scratchpad]`, `[[scratchpad.slot]]` | Default scratchpad command and size, `hide_on_focus_loss`, numbered slots |
 | `[swallow]` | Window swallowing: `enabled` (default `true`), `terminals`, `exclude` |
-| `[studio]` | Studio mode: `idle`, `dnd`, `compositor` (default `true`), `power_profile` (`performance`, on AC power), `power_profile_battery` (`keep`), `pipewire_quantum` (`256`, 0 keeps), `pipewire_rate` (`0`, keeps), `auto_enable` (`true`), `daw_classes` (REAPER, Bitwig Studio, Ardour, Carla, Qtractor, Renoise, LMMS, Zrythm), `daw_opaque` (`true`: DAW and plugin windows opaque and without shadow) |
+| `[studio]` | Studio mode: `idle`, `dnd`, `compositor` (default `true`), `power_profile` (`performance`, on AC power), `power_profile_battery` (`keep`), `pipewire_quantum` (`256`, 0 keeps), `pipewire_rate` (`0`, keeps), `auto_enable` (`true`), `daw_classes` (REAPER, Bitwig Studio, Ardour, Carla, Qtractor, Renoise, LMMS, Zrythm), `daw_opaque` (`true`: DAW and plugin windows opaque and without shadow), `battery_notice` (`true`), `xrun_watch` (`true`), `xrun_limit` (`3`), `xrun_window_seconds` (`30`), `xrun_notice_minutes` (`10`) |
 | `[[rules]]` | Window rules: `class`, `workspace` (counted from 0), `floating`, `center`, `sticky`, opacity |
 | `[[keys]]` | Key bindings; an entry with the same keys replaces a default, `action = "unbind"` removes one; an optional `description` is shown in the cheat sheet |
 
@@ -419,7 +419,8 @@ One switch for recording sessions: `niructl studio on|off|toggle|status`, the
 the screen saver, idle lock and display-off wait (for this session only),
 Do Not Disturb is on, picom is stopped, the power profile is `performance`
 (on AC power; on battery it is left alone unless `power_profile_battery`
-names one) and PipeWire's buffer is forced to 256 frames
+names one, one notification asks for the charger, and plugging it in while
+studio mode is on switches to `performance` then) and PipeWire's buffer is forced to 256 frames
 (`pw-metadata -n settings 0 clock.force-quantum 256`, about 5 ms at 48 kHz);
 NIRUBAR shows *studio*. By default a DAW window (REAPER, Bitwig Studio,
 Ardour and others) turns it on and closing the last one turns it off, so it
@@ -431,6 +432,15 @@ state lives on the X root window, so it survives a window manager restart
 and ends with the session; a logout can never leave the machine without its
 idle lock, and the session end also puts PipeWire's buffer back. A studio
 mode you turned on by hand stays on when the DAW closes.
+
+While studio mode is on, the session daemon reads one `pw-top -b` (PipeWire)
+and counts the xruns of each audio driver. More than 3 within 30 seconds
+give one notification with the buffer in use and advice (twice the frames,
+`[studio] pipewire_quantum` or the DAW's buffer setting; with a buffer of
+2048 or more, look for a busy CPU or a USB hub; and the power profile when
+it is not `performance`), at most one every 10 minutes. Studio mode's DND
+holds it in the notification centre while DND is on. pw-top runs only while
+studio mode is on and ends with it; without pw-top nothing is watched.
 
 NIRUWM never touches the CPU governor, realtime limits or USB power: that is
 system tuning, and reaper-suite (`reaper-suite --tune`) owns it. `studio on`
@@ -444,6 +454,11 @@ power_profile_battery = "keep"  # on battery; e.g. "balanced"
 pipewire_quantum = 256          # frames: a power of two, 16 to 8192; 0 keeps
 pipewire_rate = 0               # 44100, 48000, 88200, 96000, 176400, 192000; 0 keeps
 auto_enable = true              # false: only niructl studio on turns it on
+battery_notice = true           # on battery: one notice asking for the charger
+xrun_watch = true               # notice when xruns repeat (pw-top -b)
+xrun_limit = 3                  # more than this many xruns ...
+xrun_window_seconds = 30        # ... within this many seconds (5 to 600)
+xrun_notice_minutes = 10        # at most one xrun notice per this long (1 to 1440)
 ```
 
 #### REAPER and other DAWs

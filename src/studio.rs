@@ -6,7 +6,9 @@
 //! - Do Not Disturb is on (no popups, no notification sounds),
 //! - the compositor (picom) of this display is stopped,
 //! - the power profile is the configured one (`performance` on AC power;
-//!   on battery `power_profile_battery`, which keeps it by default),
+//!   on battery `power_profile_battery`, which keeps it by default and asks
+//!   once, in a notification, for the charger; plugged in while studio mode
+//!   is on, the session daemon switches to `performance` then),
 //! - the PipeWire graph quantum (buffer) is forced (`clock.force-quantum`,
 //!   256 by default) and, if configured, the sample rate (`clock.force-rate`).
 //!
@@ -16,6 +18,10 @@
 //!
 //! Turning it off puts back exactly what it changed, item by item, and leaves
 //! alone anything the user changed in the meantime.
+//!
+//! While it is on, the session daemon (`niructl session`) also watches
+//! PipeWire for xruns (`pw-top -b`) and gives buffer advice when they repeat
+//! (see `XrunWatch`).
 //!
 //! All state lives on the X root window, never in a file: `_NIRUWM_STUDIO`
 //! ("on"/"off", published "off" by NIRUWM 0.20 so its presence means the
@@ -56,6 +62,9 @@ pub struct Saved {
     pub picom: Option<Vec<String>>,
     /// `(previous, selected)` power profiles, when studio mode changed it.
     pub power: Option<(String, String)>,
+    /// Studio mode found the laptop on battery and left the profile alone:
+    /// the AC profile is to be selected once the charger is plugged in.
+    pub power_wait: bool,
     /// `(previous, forced)` PipeWire `clock.force-quantum`, when studio mode
     /// changed it ("0" is PipeWire's own choice).
     pub quantum: Option<(String, String)>,
@@ -94,6 +103,9 @@ impl Saved {
         out.push_str(&format!("auto={}\n", u8::from(self.auto)));
         out.push_str(&format!("idle={}\n", u8::from(self.idle)));
         out.push_str(&format!("dnd={}\n", u8::from(self.dnd)));
+        if self.power_wait {
+            out.push_str("power_wait=1\n");
+        }
         if let Some(argv) = &self.picom {
             out.push_str(&format!("picom={}\n", hex(argv.join("\0").as_bytes())));
         }
@@ -139,6 +151,7 @@ impl Saved {
                 "auto" => saved.auto = value == "1",
                 "idle" => saved.idle = value == "1",
                 "dnd" => saved.dnd = value == "1",
+                "power_wait" => saved.power_wait = value == "1",
                 "picom" => {
                     let bytes = unhex(value)?;
                     let text = String::from_utf8(bytes).ok()?;
@@ -516,6 +529,9 @@ pub trait Effects {
     fn power_source(&mut self) -> String {
         "unknown".into()
     }
+    /// Show a notification (studio mode's own: the charger request). The
+    /// default shows nothing.
+    fn notify(&mut self, _summary: &str, _body: &str) {}
     /// PipeWire's `settings` metadata (`pw-metadata -n settings`).
     fn pw_settings(&mut self) -> std::result::Result<Vec<(String, String)>, String> {
         Err("pw-metadata is not available".into())
@@ -614,8 +630,284 @@ pub fn pw_restore(fx: &mut dyn Effects, key: &str, before: &str, set: &str) -> S
 pub fn power_target<'a>(cfg: &'a StudioConfig, source: &str) -> (Option<&'a str>, Option<String>) {
     let target = cfg.power_profile_for(source);
     let note = (target.is_none() && source == "battery" && cfg.power_profile().is_some())
-        .then(|| "power profile: left alone on battery ([studio] power_profile_battery)".into());
+        .then(|| BATTERY_NOTE.into());
     (target, note)
+}
+
+const BATTERY_NOTE: &str =
+    "power profile: left alone on battery ([studio] power_profile_battery); performance once the charger is plugged in";
+
+/// The notification that asks for the charger (`[studio] battery_notice`).
+pub const CHARGER_SUMMARY: &str = "Studio mode: plug in the charger";
+
+pub fn charger_body(target: &str) -> String {
+    format!(
+        "On battery the power profile is left as it is. Plug in the charger and it switches to {target} for recording."
+    )
+}
+
+/// Select `target`, recording what was there in `saved`. A note when it was
+/// already active, is not offered or fails.
+fn select_power(target: &str, fx: &mut dyn Effects, saved: &mut Saved) {
+    match fx.power() {
+        Ok((active, _)) if active == target => {
+            saved
+                .notes
+                .push(format!("power profile was already {target}"));
+        }
+        Ok((active, profiles)) if profiles.iter().any(|p| p == target) => {
+            match fx.set_power(target) {
+                Ok(()) => saved.power = Some((active, target.to_string())),
+                Err(e) => saved.notes.push(format!("power profile: {e}")),
+            }
+        }
+        Ok(_) => saved
+            .notes
+            .push(format!("power profile {target} is not offered here")),
+        Err(e) => saved.notes.push(format!("power profile: {e}")),
+    }
+}
+
+/// The charger was plugged in (or the source is AC again) while studio mode
+/// is on: select the AC profile studio mode left alone on battery. Returns a
+/// line for a notification when it changed the profile. Called by the
+/// session daemon on power-source changes; a no-op unless studio mode is on
+/// and waits for AC.
+pub fn plugged_in(s: &Session, cfg: &StudioConfig, fx: &mut dyn Effects) -> Result<Option<String>> {
+    let _guard = lock(&s.display);
+    if s.switch()? != Some(true) {
+        return Ok(None);
+    }
+    let Some(mut saved) = s.saved()? else {
+        return Ok(None);
+    };
+    if !saved.power_wait || fx.power_source() == "battery" {
+        return Ok(None);
+    }
+    saved.power_wait = false;
+    saved.notes.retain(|n| n != BATTERY_NOTE);
+    let Some(target) = cfg.power_profile_for("ac") else {
+        s.save(&saved)?;
+        return Ok(None);
+    };
+    select_power(target, fx, &mut saved);
+    s.save(&saved)?;
+    Ok(saved
+        .power
+        .as_ref()
+        .map(|(before, now)| format!("power profile {now} (was {before})")))
+}
+
+// ── Xruns ────────────────────────────────────────────────────────────────
+//
+// While studio mode is on, the session daemon runs one `pw-top -b` and feeds
+// its lines here. pw-top prints the graph once a second: a header line, then
+// one row per node with its ERR count (xruns and late wakeups). Only driver
+// rows count (a follower's row repeats its driver's trouble, and starts with
+// `+` before the name); a count is compared with the same driver's previous
+// row, so it does not matter whether pw-top counts from its own start or from
+// the node's.
+
+/// One driver row of `pw-top -b`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriverRow {
+    pub id: u32,
+    pub quantum: u32,
+    pub rate: u32,
+    pub errors: u64,
+    pub name: String,
+}
+
+/// A driver row of `pw-top -b` (`S ID QUANT RATE WAIT BUSY W/Q B/Q ERR
+/// FORMAT NAME`); None for the header, followers and anything else.
+pub fn parse_pw_top_row(line: &str) -> Option<DriverRow> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if words.len() < 9 || words[0].chars().count() != 1 {
+        return None;
+    }
+    let id = words[1].parse().ok()?;
+    let quantum = words[2].parse().ok()?;
+    let rate = words[3].parse().ok()?;
+    let errors = words[8].parse().ok()?;
+    let rest = &words[9..];
+    if rest.contains(&"+") {
+        return None;
+    }
+    // The name follows the format (sample format, channels, rate), which
+    // an idle driver leaves out.
+    let name = match rest {
+        [format, channels, hz, name @ ..]
+            if channels.parse::<u32>().is_ok()
+                && hz.parse::<u32>().is_ok()
+                && !format.is_empty() =>
+        {
+            name.join(" ")
+        }
+        _ => rest.join(" "),
+    };
+    Some(DriverRow {
+        id,
+        quantum,
+        rate,
+        errors,
+        name,
+    })
+}
+
+/// Whether a `pw-top -b` line starts a new refresh (its header).
+pub fn is_pw_top_header(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    words.next() == Some("S") && words.next() == Some("ID") && line.contains("ERR")
+}
+
+/// What to say when xruns repeat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct XrunNotice {
+    pub summary: String,
+    pub body: String,
+}
+
+/// Counts xruns from `pw-top -b` lines and decides when to say so: more
+/// than `[studio] xrun_limit` within `xrun_window_seconds`, at most once
+/// per `xrun_notice_minutes`.
+#[derive(Debug, Default)]
+pub struct XrunCounter {
+    /// The rows of the refresh being read.
+    rows: Vec<DriverRow>,
+    /// Each driver's count at the last refresh.
+    last: std::collections::HashMap<u32, u64>,
+    /// New xruns per refresh: when, how many, on which driver.
+    events: std::collections::VecDeque<(Instant, u64, DriverRow)>,
+    last_notice: Option<Instant>,
+    /// All xruns seen since studio mode turned on, for `session status`.
+    pub total: u64,
+}
+
+impl XrunCounter {
+    /// One line of `pw-top -b`. When a notice is due: how many xruns, and
+    /// the driver that had the most (see [`xrun_notice`]).
+    pub fn line(
+        &mut self,
+        line: &str,
+        now: Instant,
+        cfg: &StudioConfig,
+    ) -> Option<(u64, DriverRow)> {
+        if is_pw_top_header(line) {
+            return self.refresh(now, cfg);
+        }
+        if let Some(row) = parse_pw_top_row(line) {
+            self.rows.push(row);
+        }
+        None
+    }
+
+    /// The end of one refresh (the next header): count what is new.
+    fn refresh(&mut self, now: Instant, cfg: &StudioConfig) -> Option<(u64, DriverRow)> {
+        let rows = std::mem::take(&mut self.rows);
+        let mut seen = std::collections::HashMap::new();
+        for row in rows {
+            // The first sight of a driver is its baseline.
+            let new = self
+                .last
+                .get(&row.id)
+                .map(|before| row.errors.saturating_sub(*before))
+                .unwrap_or(0);
+            seen.insert(row.id, row.errors);
+            if new > 0 {
+                self.total += new;
+                self.events.push_back((now, new, row));
+            }
+        }
+        // A driver that went away starts again from its next count.
+        self.last = seen;
+        let window = Duration::from_secs(u64::from(cfg.xrun_window_seconds));
+        while self
+            .events
+            .front()
+            .is_some_and(|(at, _, _)| now.duration_since(*at) > window)
+        {
+            self.events.pop_front();
+        }
+        let count: u64 = self.events.iter().map(|(_, n, _)| n).sum();
+        if count <= u64::from(cfg.xrun_limit) {
+            return None;
+        }
+        let quiet = Duration::from_secs(u64::from(cfg.xrun_notice_minutes) * 60);
+        if self
+            .last_notice
+            .is_some_and(|at| now.duration_since(at) < quiet)
+        {
+            return None;
+        }
+        self.last_notice = Some(now);
+        // The driver with the most of them is the one to advise about.
+        let mut by_driver: Vec<(u64, &DriverRow)> = Vec::new();
+        for (_, n, row) in &self.events {
+            match by_driver.iter_mut().find(|(_, r)| r.id == row.id) {
+                Some((sum, _)) => *sum += n,
+                None => by_driver.push((*n, row)),
+            }
+        }
+        by_driver.sort_by_key(|a| std::cmp::Reverse(a.0));
+        let row = by_driver.first().map(|(_, row)| (*row).clone())?;
+        self.events.clear();
+        Some((count, row))
+    }
+}
+
+/// The notice for `count` xruns, mostly on `row`'s driver; `profile` is the
+/// power profile now.
+pub fn xrun_notice(
+    count: u64,
+    cfg: &StudioConfig,
+    row: &DriverRow,
+    profile: Option<&str>,
+) -> XrunNotice {
+    XrunNotice {
+        summary: format!(
+            "Audio dropouts: {count} xruns in {} s",
+            cfg.xrun_window_seconds
+        ),
+        body: xrun_advice(row, profile),
+    }
+}
+
+/// Buffer advice for xruns on `row`'s driver.
+pub fn xrun_advice(row: &DriverRow, profile: Option<&str>) -> String {
+    let mut lines = Vec::new();
+    let device = if row.name.is_empty() {
+        "The audio device".to_string()
+    } else {
+        row.name.clone()
+    };
+    if row.quantum > 0 && row.rate > 0 {
+        let ms = f64::from(row.quantum) * 1000.0 / f64::from(row.rate);
+        lines.push(format!(
+            "{device} runs a buffer of {} frames at {} Hz ({ms:.1} ms).",
+            row.quantum, row.rate
+        ));
+    }
+    if row.quantum >= 2048 {
+        lines.push(
+            "The buffer is already large: look for a busy CPU, or a USB hub between the audio interface and the computer."
+                .into(),
+        );
+    } else {
+        let next = if row.quantum == 0 {
+            512
+        } else {
+            (row.quantum * 2).min(8192)
+        };
+        lines.push(format!(
+            "Try a larger buffer, {next} frames: [studio] pipewire_quantum = {next} (Settings, Studio mode), or the DAW's own buffer setting. A larger buffer adds latency."
+        ));
+    }
+    if let Some(profile) = profile.filter(|p| *p != "performance") {
+        lines.push(format!(
+            "The power profile is {profile}; performance helps (on battery, plug in the charger)."
+        ));
+    }
+    lines.join("\n")
 }
 
 /// Serialise studio commands of this display (a key pressed twice, a DAW
@@ -700,6 +992,22 @@ pub fn on(
             );
         }
     }
+    // The power profile before DND, so the charger request still shows.
+    let (target, note) = power_target(cfg, &fx.power_source());
+    if note.is_some() {
+        // On battery with an AC profile set: switch once plugged in.
+        saved.power_wait = true;
+        if cfg.battery_notice {
+            if let Some(ac) = cfg.power_profile() {
+                fx.notify(CHARGER_SUMMARY, &charger_body(ac));
+            }
+        }
+    }
+    saved.notes.extend(note);
+    if let Some(target) = target {
+        select_power(target, fx, &mut saved);
+    }
+    s.save(&saved)?;
     if cfg.dnd {
         match fx.dnd_is_on() {
             Some(false) => match fx.dnd_apply(true) {
@@ -710,28 +1018,6 @@ pub fn on(
             None => saved
                 .notes
                 .push("DND: no notification daemon answered".into()),
-        }
-        s.save(&saved)?;
-    }
-    let (target, note) = power_target(cfg, &fx.power_source());
-    saved.notes.extend(note);
-    if let Some(target) = target {
-        match fx.power() {
-            Ok((active, _)) if active == target => {
-                saved
-                    .notes
-                    .push(format!("power profile was already {target}"));
-            }
-            Ok((active, profiles)) if profiles.iter().any(|p| p == target) => {
-                match fx.set_power(target) {
-                    Ok(()) => saved.power = Some((active, target.to_string())),
-                    Err(e) => saved.notes.push(format!("power profile: {e}")),
-                }
-            }
-            Ok(_) => saved
-                .notes
-                .push(format!("power profile {target} is not offered here")),
-            Err(e) => saved.notes.push(format!("power profile: {e}")),
         }
         s.save(&saved)?;
     }
@@ -958,6 +1244,7 @@ mod tests {
                 "/home/n/my picom=1.conf".into(),
             ]),
             power: Some(("balanced".into(), "performance".into())),
+            power_wait: true,
             quantum: Some(("0".into(), "256".into())),
             rate: Some(("44100".into(), "48000".into())),
             notes: vec!["a note".into()],
@@ -1248,5 +1535,250 @@ mod tests {
         assert_eq!(saved.power, Some(("balanced".into(), "performance".into())));
         let half = Saved::parse("version=1\nquantum_prev=0\n").unwrap();
         assert!(half.quantum.is_none(), "a pair needs both halves");
+    }
+
+    const HEADER: &str =
+        "S   ID  QUANT   RATE    WAIT    BUSY   W/Q   B/Q  ERR FORMAT           NAME";
+
+    fn refresh(errors: u64, follower_errors: u64) -> Vec<String> {
+        vec![
+            HEADER.to_string(),
+            "S   28      0      0    ---     ---   ---   ---     0                  Dummy-Driver".into(),
+            format!("R   49    256  48000  20.3us   8.4us  0.00  0.00 {errors:>4}    S32LE 2 48000 alsa_output.usb-Focusrite_Scarlett_4i4"),
+            format!("R   57      0      0   9.8us   4.3us  0.00  0.00 {follower_errors:>4}    F32LE 2 48000  + REAPER"),
+        ]
+    }
+
+    #[test]
+    fn pw_top_rows_are_read_and_followers_left_out() {
+        let rows = refresh(7, 9);
+        assert!(is_pw_top_header(&rows[0]));
+        assert!(!is_pw_top_header(&rows[2]));
+        assert_eq!(parse_pw_top_row(&rows[0]), None, "the header");
+        let idle = parse_pw_top_row(&rows[1]).unwrap();
+        assert_eq!((idle.id, idle.quantum, idle.errors), (28, 0, 0));
+        assert_eq!(idle.name, "Dummy-Driver");
+        let driver = parse_pw_top_row(&rows[2]).unwrap();
+        assert_eq!(
+            driver,
+            DriverRow {
+                id: 49,
+                quantum: 256,
+                rate: 48000,
+                errors: 7,
+                name: "alsa_output.usb-Focusrite_Scarlett_4i4".into(),
+            }
+        );
+        assert_eq!(parse_pw_top_row(&rows[3]), None, "a follower");
+        assert_eq!(parse_pw_top_row(""), None);
+        assert_eq!(parse_pw_top_row("Can't connect: Host is down"), None);
+    }
+
+    /// One refresh of `pw-top -b` at `at` seconds; the notice it made.
+    fn feed(
+        counter: &mut XrunCounter,
+        start: Instant,
+        at: u64,
+        errors: u64,
+        profile: Option<&str>,
+    ) -> Option<XrunNotice> {
+        let cfg = StudioConfig::default();
+        let now = start + Duration::from_secs(at);
+        let mut said = None;
+        for line in refresh(errors, errors) {
+            if let Some((count, row)) = counter.line(&line, now, &cfg) {
+                said = Some(xrun_notice(count, &cfg, &row, profile));
+            }
+        }
+        said
+    }
+
+    #[test]
+    fn repeated_xruns_make_one_notice_per_ten_minutes() {
+        let mut counter = XrunCounter::default();
+        let start = Instant::now();
+        let mut notices = Vec::new();
+        let run = |counter: &mut XrunCounter, at: u64, errors: u64| {
+            feed(counter, start, at, errors, Some("balanced"))
+        };
+        // A baseline of 40 (counted before studio mode) is never reported.
+        notices.extend(run(&mut counter, 0, 40));
+        notices.extend(run(&mut counter, 1, 40));
+        assert_eq!(counter.total, 0);
+        // Three in 30 s is not more than the limit.
+        notices.extend(run(&mut counter, 2, 41));
+        notices.extend(run(&mut counter, 10, 43));
+        notices.extend(run(&mut counter, 11, 43));
+        assert_eq!(counter.total, 3);
+        assert!(notices.is_empty());
+        // The fourth one, within 30 s of the first: a notice (seen at the
+        // next refresh's header).
+        notices.extend(run(&mut counter, 20, 44));
+        notices.extend(run(&mut counter, 21, 44));
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        let notice = &notices[0];
+        assert_eq!(notice.summary, "Audio dropouts: 4 xruns in 30 s");
+        assert!(
+            notice.body.contains("256 frames at 48000 Hz (5.3 ms)"),
+            "{}",
+            notice.body
+        );
+        assert!(
+            notice.body.contains("pipewire_quantum = 512"),
+            "{}",
+            notice.body
+        );
+        assert!(
+            notice.body.contains("power profile is balanced"),
+            "{}",
+            notice.body
+        );
+        // Many more within ten minutes: quiet.
+        for (i, at) in (30..600).step_by(5).enumerate() {
+            notices.extend(run(&mut counter, at, 45 + i as u64 * 2));
+        }
+        assert_eq!(notices.len(), 1, "rate limited");
+        // After ten minutes the next burst is said again.
+        let base = 45 + 200;
+        notices.extend(run(&mut counter, 700, base));
+        notices.extend(run(&mut counter, 701, base + 5));
+        notices.extend(run(&mut counter, 702, base + 5));
+        assert_eq!(notices.len(), 2);
+    }
+
+    #[test]
+    fn xruns_spread_out_or_on_a_restarted_driver_say_nothing() {
+        let mut counter = XrunCounter::default();
+        let start = Instant::now();
+        let mut said = 0;
+        // One xrun every 20 s: never more than 3 in 30 s.
+        for i in 0..20 {
+            said += feed(&mut counter, start, i * 20, i, None).iter().count();
+        }
+        said += feed(&mut counter, start, 400, 19, None).iter().count();
+        // The driver restarted: its count goes back to 0, then 2.
+        said += feed(&mut counter, start, 440, 0, None).iter().count();
+        said += feed(&mut counter, start, 441, 2, None).iter().count();
+        said += feed(&mut counter, start, 442, 2, None).iter().count();
+        assert_eq!(said, 0);
+        assert_eq!(counter.total, 19 + 2);
+    }
+
+    #[test]
+    fn the_advice_fits_the_buffer() {
+        let row = |quantum, rate| DriverRow {
+            id: 1,
+            quantum,
+            rate,
+            errors: 0,
+            name: String::new(),
+        };
+        let small = xrun_advice(&row(64, 48000), Some("performance"));
+        assert!(
+            small.contains("128 frames") && !small.contains("power profile"),
+            "{small}"
+        );
+        let large = xrun_advice(&row(2048, 48000), None);
+        assert!(large.contains("already large"), "{large}");
+        let unknown = xrun_advice(&row(0, 0), None);
+        assert!(
+            unknown.contains("512 frames") && unknown.starts_with("Try"),
+            "{unknown}"
+        );
+    }
+
+    /// Studio mode's state on a pretend root window, with the power
+    /// profile and source in memory.
+    #[derive(Default)]
+    struct FakePower {
+        source: String,
+        active: String,
+        sets: Vec<String>,
+        notices: Vec<(String, String)>,
+    }
+
+    impl Effects for FakePower {
+        fn dnd_is_on(&mut self) -> Option<bool> {
+            None
+        }
+        fn dnd_apply(&mut self, _on: bool) -> Result<()> {
+            Ok(())
+        }
+        fn power(&mut self) -> std::result::Result<(String, Vec<String>), String> {
+            Ok((
+                self.active.clone(),
+                vec![
+                    "power-saver".into(),
+                    "balanced".into(),
+                    "performance".into(),
+                ],
+            ))
+        }
+        fn set_power(&mut self, profile: &str) -> Result<()> {
+            self.sets.push(profile.into());
+            self.active = profile.into();
+            Ok(())
+        }
+        fn power_source(&mut self) -> String {
+            self.source.clone()
+        }
+        fn notify(&mut self, summary: &str, body: &str) {
+            self.notices.push((summary.into(), body.into()));
+        }
+    }
+
+    #[test]
+    fn on_battery_the_profile_waits_for_the_charger_and_asks_once() {
+        let cfg = StudioConfig::default();
+        let mut fx = FakePower {
+            source: "battery".into(),
+            active: "balanced".into(),
+            ..FakePower::default()
+        };
+        let (target, note) = power_target(&cfg, &fx.power_source());
+        assert_eq!(target, None);
+        assert!(note.unwrap().contains("once the charger is plugged in"));
+        // What `on` does on battery, without an X server.
+        let mut saved = Saved {
+            power_wait: true,
+            ..Saved::default()
+        };
+        fx.notify(CHARGER_SUMMARY, &charger_body("performance"));
+        assert!(fx.sets.is_empty(), "nothing switched on battery");
+        assert_eq!(fx.notices.len(), 1);
+        assert!(fx.notices[0].1.contains("switches to performance"));
+        // Plugged in: the AC profile, recorded for `off`.
+        fx.source = "ac".into();
+        select_power("performance", &mut fx, &mut saved);
+        assert_eq!(saved.power, Some(("balanced".into(), "performance".into())));
+        assert_eq!(fx.sets, vec!["performance".to_string()]);
+        let back = Saved::parse(&saved.format()).unwrap();
+        assert!(back.power_wait);
+        // Already there: nothing to put back later.
+        let mut again = Saved::default();
+        select_power("performance", &mut fx, &mut again);
+        assert!(again.power.is_none());
+        assert_eq!(again.notes, vec!["power profile was already performance"]);
+    }
+
+    #[test]
+    fn xrun_settings_are_checked() {
+        let d = StudioConfig::default();
+        assert!(d.battery_notice && d.xrun_watch);
+        assert_eq!(
+            (d.xrun_limit, d.xrun_window_seconds, d.xrun_notice_minutes),
+            (3, 30, 10)
+        );
+        for (text, ok) in [
+            ("xrun_limit = 0\n", true),
+            ("xrun_limit = 1001\n", false),
+            ("xrun_window_seconds = 4\n", false),
+            ("xrun_window_seconds = 600\n", true),
+            ("xrun_notice_minutes = 0\n", false),
+            ("xrun_watch = false\nbattery_notice = false\n", true),
+        ] {
+            let cfg = crate::config::Config::from_text(&format!("[studio]\n{text}"));
+            assert_eq!(cfg.is_ok(), ok, "{text}");
+        }
     }
 }
