@@ -544,11 +544,18 @@ impl Memory {
             let rate = output
                 .rate
                 .filter(|rate| mode.rates.iter().any(|known| (known - rate).abs() < 0.01));
+            // A screen known only by its connector may be another monitor
+            // than the one remembered: never rotate it from the memory.
+            let rotation = if known_key(&output.key) {
+                output.rotation.clone()
+            } else {
+                "normal".into()
+            };
             placements.push(Placement {
                 connector: screen.connector.clone(),
                 mode: mode.name.clone(),
                 rate,
-                rotation: output.rotation.clone(),
+                rotation,
                 x: output.x,
                 y: output.y,
                 primary: output.primary,
@@ -637,7 +644,9 @@ fn place_new(screen: &Screen, memory: &Memory, x: i32, y: i32) -> Option<Placeme
         .filter(|known| known.mode == mode.name)
         .and_then(|known| known.rate)
         .filter(|rate| mode.rates.iter().any(|known| (known - rate).abs() < 0.01));
+    // An unknown screen (no EDID, remembered only by connector) is upright.
     let rotation = remembered
+        .filter(|known| known_key(&known.key))
         .map(|known| known.rotation.clone())
         .filter(|rotation| matches!(rotation.as_str(), "normal" | "left" | "right" | "inverted"))
         .unwrap_or_else(|| "normal".into());
@@ -788,6 +797,53 @@ impl Retry {
     pub fn seconds_left(&self, now: u64) -> Option<u64> {
         self.next.map(|next| next.saturating_sub(now))
     }
+}
+
+/// True when the session shows nothing it could show: no screen that counts
+/// (usable, not hidden by the closed lid) is lit. With the lid closed and no
+/// other screen, it is true when no usable screen is lit at all, so the
+/// panel comes back. False when there is nothing usable to light.
+///
+/// This is the one rule the watcher applies even with automatic switching
+/// off: a connected screen is never left without a picture while nothing
+/// else shows the desktop.
+pub fn all_dark(screens: &[Screen], lid_closed: bool) -> bool {
+    let shown = effective(screens, lid_closed);
+    if shown.is_empty() {
+        let usable: Vec<&Screen> = screens.iter().filter(|s| s.usable()).collect();
+        return !usable.is_empty() && usable.iter().all(|s| s.current.is_none());
+    }
+    shown.iter().all(|screen| screen.current.is_none())
+}
+
+/// Screens that came (back) since the last look and have no picture:
+/// usable, not hidden by the closed lid, not lit, and on a connector that
+/// was not connected with modes before (`before`). A screen returning on
+/// another connector (DP-1 before a deep sleep, DP-3 after) counts too.
+pub fn arrived_dark(screens: &[Screen], lid_closed: bool, before: &[String]) -> Vec<String> {
+    effective(screens, lid_closed)
+        .into_iter()
+        .filter(|screen| screen.current.is_none() && !before.contains(&screen.connector))
+        .map(|screen| screen.connector.clone())
+        .collect()
+}
+
+/// Connectors of the usable screens: what [`arrived_dark`] compares with.
+pub fn usable_connectors(screens: &[Screen]) -> Vec<String> {
+    let mut names: Vec<String> = screens
+        .iter()
+        .filter(|screen| screen.usable())
+        .map(|screen| screen.connector.clone())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A memory key from the connector name (a screen without an EDID) says
+/// nothing about which monitor it was: another one on that connector must
+/// not inherit its rotation.
+fn known_key(key: &str) -> bool {
+    !key.starts_with("connector:")
 }
 
 /// Describe the screens in a set for a message, e.g. "eDP-1 + DELL U2723QE".
@@ -1294,5 +1350,161 @@ mod tests {
         let s2 = set_signature(&[laptop(false), b, a], true);
         assert_eq!(s1, s2);
         assert_eq!(s1.len(), 2);
+    }
+
+    #[test]
+    fn a_closed_lid_with_only_the_panel_lit_and_the_monitor_back_is_dark() {
+        // void3: the Dell slept, the panel came on; the Dell is back on
+        // another connector, connected with modes but without a picture.
+        let dell = ident("DELL P3425WE", Some("D1"));
+        let screens = vec![laptop(true), screen("DP-3", Some(dell.clone()), None)];
+        assert!(all_dark(&screens, true));
+        assert_eq!(
+            arrived_dark(&screens, true, &["eDP-1".to_string()]),
+            vec!["DP-3".to_string()]
+        );
+        // With the lid open the panel shows the desktop: not dark, but the
+        // monitor still arrived without a picture.
+        assert!(!all_dark(&screens, false));
+        assert_eq!(
+            arrived_dark(&screens, false, &["eDP-1".to_string()]),
+            vec!["DP-3".to_string()]
+        );
+        // The same monitor, lit: nothing to do.
+        let lit = vec![laptop(false), screen("DP-3", Some(dell), Some((0, 0)))];
+        assert!(!all_dark(&lit, true));
+        assert!(arrived_dark(&lit, true, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_screen_turned_off_by_hand_is_not_an_arrival() {
+        let screens = vec![laptop(true), screen("HDMI-1", Some(ident("U", None)), None)];
+        let before = usable_connectors(&screens);
+        assert!(arrived_dark(&screens, false, &before).is_empty());
+        assert!(!all_dark(&screens, false));
+    }
+
+    #[test]
+    fn nothing_lit_at_all_is_dark_and_nothing_usable_is_not() {
+        // A server that started headless: the monitor came later.
+        let alone = vec![screen("DisplayPort-5", Some(ident("P3425WE", None)), None)];
+        assert!(all_dark(&alone, false));
+        // Lid closed, the external screen gone, the panel off: dark, so the
+        // panel comes back.
+        assert!(all_dark(&[laptop(false)], true));
+        assert!(!all_dark(&[laptop(true)], true));
+        let mut no_modes = screen("DP-1", None, None);
+        no_modes.modes.clear();
+        assert!(!all_dark(&[no_modes], false), "nothing usable to light");
+        assert!(!all_dark(&[], false));
+    }
+
+    #[test]
+    fn the_layout_for_lighting_a_returning_screen_follows_the_rules() {
+        // Lid closed, the panel on, the monitor back: extend drops the
+        // panel and lights the monitor at its preferred mode, upright.
+        let dell = ident("DELL P3425WE", Some("D1"));
+        let screens = vec![laptop(true), screen("DP-3", Some(dell), None)];
+        let layout = extend(&screens, true, &Memory::default());
+        assert_eq!(layout.len(), 1);
+        assert_eq!(layout[0].connector, "DP-3");
+        assert_eq!(layout[0].rotation, "normal");
+        assert!(layout[0].primary);
+    }
+
+    #[test]
+    fn a_profile_for_other_screens_never_fits_by_connector_name_alone() {
+        // othala: a login profile for two HP screens (the upper one
+        // inverted) and a single Dell on DisplayPort-5.
+        let hp_upper = Identity {
+            manufacturer: "HPN".into(),
+            product_code: Some(0x3a4b),
+            model: Some("HP E27q G5".into()),
+            serial: Some("CN42U".into()),
+        };
+        let hp_lower = Identity {
+            serial: Some("CN42L".into()),
+            ..hp_upper.clone()
+        };
+        let on = vec![
+            Wanted {
+                connector: "DisplayPort-5",
+                identity: Some(&hp_upper),
+            },
+            Wanted {
+                connector: "DisplayPort-4",
+                identity: Some(&hp_lower),
+            },
+        ];
+        let dell = Identity {
+            manufacturer: "DEL".into(),
+            product_code: Some(0x42c3),
+            model: Some("DELL P3425WE".into()),
+            serial: Some("D1".into()),
+        };
+        let screens = vec![screen("DisplayPort-5", Some(dell.clone()), Some((0, 0)))];
+        let matched = match_profile(&on, &[], &screens, false);
+        assert!(matches!(matched.fit, Fit::Missing { .. }));
+        // Even a one-screen profile for the upper HP does not take the Dell
+        // on its connector.
+        let matched = match_profile(&on[..1], &[], &screens, false);
+        assert!(matches!(matched.fit, Fit::Missing { .. }));
+        let candidates = [Candidate {
+            name: "HP pair",
+            auto: true,
+            matched: &matched,
+        }];
+        assert_eq!(choose(&candidates, Some("HP pair"), None), Choice::None);
+        // The fallback lights the Dell at its preferred mode, upright.
+        let dark = vec![screen("DisplayPort-5", Some(dell), None)];
+        let layout = extend(&dark, false, &Memory::default());
+        assert_eq!(layout.len(), 1);
+        assert_eq!(layout[0].rotation, "normal");
+    }
+
+    #[test]
+    fn a_screen_without_an_edid_never_inherits_a_rotation_from_its_connector() {
+        let mut memory = Memory::default();
+        memory.screen.push(ScreenMemory {
+            key: "connector:DisplayPort-5".into(),
+            mode: "1920x1080".into(),
+            rate: None,
+            rotation: "inverted".into(),
+            used: 1,
+        });
+        memory.layout.push(LayoutMemory {
+            set: vec!["connector:DisplayPort-5".into()],
+            profile: None,
+            outputs: vec![OutputMemory {
+                key: "connector:DisplayPort-5".into(),
+                mode: "1920x1080".into(),
+                rate: None,
+                rotation: "inverted".into(),
+                x: 0,
+                y: 0,
+                primary: true,
+            }],
+            used: 1,
+        });
+        let unknown = vec![screen("DisplayPort-5", None, None)];
+        let layout = extend(&unknown, false, &memory);
+        assert_eq!(layout[0].rotation, "normal");
+        let restored = memory.restore(&unknown, false).unwrap();
+        assert_eq!(restored[0].rotation, "normal");
+        // A screen known by its EDID keeps the rotation remembered for it.
+        let known = ident("S27", Some("U"));
+        memory.screen.push(ScreenMemory {
+            key: known.key(),
+            mode: "1920x1080".into(),
+            rate: None,
+            rotation: "inverted".into(),
+            used: 2,
+        });
+        let layout = extend(
+            &[screen("DisplayPort-5", Some(known), None)],
+            false,
+            &memory,
+        );
+        assert_eq!(layout[0].rotation, "inverted");
     }
 }

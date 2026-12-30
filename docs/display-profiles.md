@@ -105,6 +105,50 @@ The watcher never acts while a preview is pending; it decides as soon as the
 preview is kept, reverted or runs out. A profile you pick by hand stays until
 the next hotplug or lid change.
 
+### Screens without a picture (always on)
+
+An X server lights the screens it finds when it starts and leaves the rest
+alone. A monitor that is plugged in later, or that comes back from a deep
+sleep (often on another connector, `DP-1` before and `DP-3` after), is then
+`connected` but has no mode, and with the lid closed the user sees "no
+signal". So the watcher has one rule that holds **with automatic switching
+on or off**:
+
+- **A screen that came (back) without a picture** (connected with modes,
+  not hidden by the closed lid, not lit, on a connector that had no usable
+  screen at the last look), or
+- **a session that shows nothing**: no screen that counts is lit (with the
+  lid closed and the panel on, an external screen that is connected but
+  dark counts as nothing shown; with the lid closed and no other screen, a
+  dark panel counts),
+
+gets the layout automatic switching would choose, in the same order: a
+profile that fits exactly by identity, else the layout these screens had
+last time, else side by side at preferred modes, upright (the panel goes off
+while the lid is closed and another screen is lit). A screen that still has
+no picture afterwards (a monitor that answers hotplug before it takes a
+mode) is tried again after 2, 4, 8, 16 and 32 seconds.
+
+What it does not do: a screen you turned off by hand while another one
+shows the desktop stays off, and a change that leaves a screen lit is kept.
+With automatic switching off, unplugging a screen, or closing the lid
+while every screen is lit, changes nothing, as before.
+
+The greeter (NIRULOGIN) has the same rule before anyone logs in: it lights
+every connected screen without a mode, on start and on every change.
+
+### Screens without an EDID never inherit a rotation
+
+A screen without an EDID is remembered by its connector name only, so the
+memory cannot tell it from another monitor on the same connector. Such a
+screen gets the remembered mode and position, but always upright. Profiles
+are not affected: an entry saved with an identity only ever takes a screen
+with that identity, never just the screen on its connector, so a profile
+saved for two other monitors (one of them inverted) is not applied to a new
+monitor on the same connector; the new monitor gets the automatic layout,
+upright. Profiles saved before 0.17 have no identities and still match by
+connector name (the doctor lists them; saving them again adds identities).
+
 ### Waking from sleep
 
 Some graphics cards reset themselves during a suspend (amdgpu does) and bring
@@ -116,8 +160,8 @@ too. A change you make later is kept as before.
 
 ### The lid
 
-On a laptop, closing the lid while another screen is connected turns the
-built-in panel off. Opening it brings the panel back, through the same
+On a laptop, with automatic switching on, closing the lid while another
+screen is connected turns the built-in panel off. Opening it brings the panel back, through the same
 choice as above, so a *Desk* profile with the panel on returns.
 
 The watcher never leaves every screen dark. If the last external screen goes
@@ -159,6 +203,10 @@ The watcher sleeps until something changes. It wakes on:
 - kernel `drm` uevents. Some drivers, such as amdgpu, report a lost screen
   to X only on the next query, so the watcher queries once after a uevent;
 - the lid, while it matters.
+
+A screen that comes back on another connector with the same identity is a
+change too: the watcher compares the connectors of the usable screens as
+well as their identities.
 
 An idle session costs no wakeups. The 0.16 watcher ran `xrandr` every two
 seconds.
@@ -224,6 +272,13 @@ The state files can be deleted at any time; they only hold memory.
 `NIRUX_DISPLAY_LID_FILE=/path/to/file` makes the watcher and `niructl
 display` read `open` or `closed` from that file instead of the ACPI lid. It
 is a test seam; nothing in a session sets it.
+
+`tests/display-dark.sh` runs the watcher against a private Xorg with the
+dummy driver (Xvfb ignores a screen being turned off): a screen turned off
+while nothing else is lit is lit again, with automatic switching off and
+on, and a manual change that leaves a screen lit is kept. The decisions
+(dark, arrived, rotation of unknown screens, profiles for other monitors)
+are unit tests in `src/display_auto.rs`.
 
 Hotplugs can be simulated as root:
 
