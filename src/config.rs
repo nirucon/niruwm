@@ -531,6 +531,11 @@ pub struct StudioConfig {
     /// bar's xrun warning (`_NIRUWM_XRUNS`).
     pub xrun_limit: u32,
     pub xrun_window_seconds: u32,
+    /// Xruns in the first this many seconds after the watch starts (studio
+    /// mode just switched PipeWire's quantum), and after a driver appears or
+    /// changes its quantum or rate (a DAW opened its device with another
+    /// buffer), are not counted: the switch itself drops a few blocks.
+    pub xrun_grace_seconds: u32,
 }
 
 /// The built-in desktop modes, in menu order (`desktop_mode.rs` has their
@@ -929,6 +934,7 @@ impl Default for StudioConfig {
             xrun_watch: true,
             xrun_limit: 3,
             xrun_window_seconds: 30,
+            xrun_grace_seconds: 10,
         }
     }
 }
@@ -970,6 +976,12 @@ impl StudioConfig {
             return Err(format!(
                 "studio.xrun_window_seconds must be 5 to 600, not {}",
                 self.xrun_window_seconds
+            ));
+        }
+        if self.xrun_grace_seconds > 120 {
+            return Err(format!(
+                "studio.xrun_grace_seconds must be 0 to 120, not {}",
+                self.xrun_grace_seconds
             ));
         }
         if self.pipewire_rate != 0 && !STUDIO_RATES.contains(&self.pipewire_rate) {

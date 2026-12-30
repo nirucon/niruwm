@@ -1329,8 +1329,8 @@ impl StudioWatch {
         }
         if self.reader.is_some() {
             format!(
-                "studio mode on; watching xruns ({} since it turned on)",
-                self.counter.total
+                "studio mode on; watching xruns ({} since it turned on, {} left out while the quantum settled)",
+                self.counter.total, self.counter.settled
             )
         } else if !self.cfg.xrun_watch {
             "studio mode on; xrun watch off ([studio] xrun_watch)".into()

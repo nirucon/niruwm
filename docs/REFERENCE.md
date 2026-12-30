@@ -159,7 +159,12 @@ While studio mode is on, the session daemon's `studio` part runs one
 it prints, once a second. Only driver rows count (a follower's row, with `+`
 before its name, repeats its driver's trouble); each driver's ERR is
 compared with its previous row, so what it counted before studio mode does
-not count. More than `xrun_limit` (3) new xruns within
+not count. Xruns within `xrun_grace_seconds` (10) of the watch's first
+refresh (studio mode has just switched PipeWire's quantum), or of a driver
+appearing or changing its quantum or rate (a DAW opened its device with
+another buffer), are left out: the switch itself drops a few blocks
+(`niructl session status` shows how many were left out). More than
+`xrun_limit` (3) new xruns within
 `xrun_window_seconds` (30) put one warning on the root window,
 `_NIRUWM_XRUNS` (text, written only when it changes): the first line
 `Audio dropouts: N xruns in 30 s`, then the driver's buffer

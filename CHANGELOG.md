@@ -2,6 +2,18 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## Unreleased
+
+### Fixed
+
+- **Studio mode's xrun warning no longer counts the quantum switch.** Turning
+  studio mode on forces PipeWire's quantum, and a DAW opening its device with
+  another buffer changes it again; both drop a few blocks by themselves (12
+  xruns when NIRUDAW started, then none). Xruns within the new `[studio]
+  xrun_grace_seconds` (default 10, 0 to 120) of the watch starting, or of a
+  driver appearing or changing its quantum or rate, are left out; `niructl
+  session status` says how many.
+
 ## 0.57.0
 
 ### Changed

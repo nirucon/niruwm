@@ -782,7 +782,11 @@ impl XrunNotice {
 /// Counts xruns from `pw-top -b` lines and decides when to say so: more
 /// than `[studio] xrun_limit` within `xrun_window_seconds`. While that
 /// holds, every refresh with new xruns says it again with the new count
-/// (the bar's indicator is updated, never stacked).
+/// (the bar's indicator is updated, never stacked). Xruns in the grace
+/// time (`xrun_grace_seconds`) after the first refresh, and after a driver
+/// appears or changes its quantum or rate, are left out: switching the
+/// quantum (studio mode turning on, a DAW opening its device) drops a few
+/// blocks by itself.
 #[derive(Debug, Default)]
 pub struct XrunCounter {
     /// The rows of the refresh being read.
@@ -793,6 +797,14 @@ pub struct XrunCounter {
     events: std::collections::VecDeque<(Instant, u64, DriverRow)>,
     /// All xruns seen since studio mode turned on, for `session status`.
     pub total: u64,
+    /// The first refresh (the grace time after it).
+    started: Option<Instant>,
+    /// Each driver's (quantum, rate) at the last refresh.
+    clock: std::collections::HashMap<u32, (u32, u32)>,
+    /// Drivers in their own grace time, until when.
+    settling: std::collections::HashMap<u32, Instant>,
+    /// Xruns left out in grace times, for `session status`.
+    pub settled: u64,
 }
 
 impl XrunCounter {
@@ -818,6 +830,11 @@ impl XrunCounter {
         let rows = std::mem::take(&mut self.rows);
         let mut seen = std::collections::HashMap::new();
         let mut fresh = false;
+        let grace = Duration::from_secs(u64::from(cfg.xrun_grace_seconds));
+        let started = *self.started.get_or_insert(now);
+        // No driver known yet: this refresh is the baseline.
+        let baseline = self.clock.is_empty();
+        let mut clock = std::collections::HashMap::new();
         for row in rows {
             // The first sight of a driver is its baseline.
             let new = self
@@ -826,6 +843,25 @@ impl XrunCounter {
                 .map(|before| row.errors.saturating_sub(*before))
                 .unwrap_or(0);
             seen.insert(row.id, row.errors);
+            // A driver that appears after the first refresh, or whose
+            // quantum or rate changed, settles first.
+            let now_clock = (row.quantum, row.rate);
+            match self.clock.get(&row.id) {
+                Some(c) if *c != now_clock => {
+                    self.settling.insert(row.id, now + grace);
+                }
+                None if !baseline => {
+                    self.settling.insert(row.id, now + grace);
+                }
+                _ => {}
+            }
+            clock.insert(row.id, now_clock);
+            let settling = now < started + grace
+                || self.settling.get(&row.id).is_some_and(|until| now < *until);
+            if new > 0 && settling {
+                self.settled += new;
+                continue;
+            }
             if new > 0 {
                 fresh = true;
                 self.total += new;
@@ -834,6 +870,8 @@ impl XrunCounter {
         }
         // A driver that went away starts again from its next count.
         self.last = seen;
+        self.clock = clock;
+        self.settling.retain(|_, until| now < *until);
         let window = Duration::from_secs(u64::from(cfg.xrun_window_seconds));
         while self
             .events
@@ -1593,7 +1631,11 @@ mod tests {
         errors: u64,
         profile: Option<&str>,
     ) -> Option<XrunNotice> {
-        let cfg = StudioConfig::default();
+        // No grace time here: these tests count from the first refresh.
+        let cfg = StudioConfig {
+            xrun_grace_seconds: 0,
+            ..StudioConfig::default()
+        };
         let now = start + Duration::from_secs(at);
         let mut said = None;
         for line in refresh(errors, errors) {
@@ -1670,6 +1712,73 @@ mod tests {
         notices.extend(run(&mut counter, 100, 52));
         notices.extend(run(&mut counter, 101, 52));
         assert_eq!(notices.len(), 3);
+    }
+
+    /// One refresh with one driver row of this quantum and count.
+    fn refresh_at(quantum: u32, errors: u64) -> Vec<String> {
+        vec![
+            HEADER.to_string(),
+            format!("R   58   {quantum:>4}  48000  12.3us   6.1us  0.05  0.02 {errors:>4}    S32LE 2 48000 alsa_output.usb-Focusrite_Scarlett_4i4"),
+        ]
+    }
+
+    fn feed_q(
+        counter: &mut XrunCounter,
+        start: Instant,
+        at: u64,
+        quantum: u32,
+        errors: u64,
+        cfg: &StudioConfig,
+    ) -> usize {
+        // The rows count at the next refresh's header (the next call).
+        let now = start + Duration::from_secs(at);
+        let mut said = 0;
+        for line in refresh_at(quantum, errors) {
+            said += counter.line(&line, now, cfg).iter().count();
+        }
+        said
+    }
+
+    #[test]
+    fn xruns_while_the_quantum_switches_do_not_count() {
+        let cfg = StudioConfig::default();
+        assert_eq!(cfg.xrun_grace_seconds, 10);
+        let start = Instant::now();
+        let mut c = XrunCounter::default();
+        // Studio mode just forced 128 frames: 12 xruns in the first
+        // seconds are the switch, not trouble.
+        let mut said = feed_q(&mut c, start, 0, 256, 0, &cfg);
+        said += feed_q(&mut c, start, 1, 128, 6, &cfg);
+        said += feed_q(&mut c, start, 3, 128, 12, &cfg);
+        said += feed_q(&mut c, start, 9, 128, 12, &cfg);
+        assert_eq!(said, 0);
+        assert_eq!((c.total, c.settled), (0, 12));
+        // After the grace time they count again.
+        said += feed_q(&mut c, start, 12, 128, 17, &cfg);
+        said += feed_q(&mut c, start, 13, 128, 17, &cfg);
+        assert_eq!(said, 1, "five real xruns are more than the limit");
+        assert_eq!(c.total, 5);
+        // A DAW opens its device with another buffer later: that driver
+        // settles again, then counts.
+        let mut c2 = XrunCounter::default();
+        let mut said2 = feed_q(&mut c2, start, 0, 256, 0, &cfg);
+        said2 += feed_q(&mut c2, start, 60, 256, 0, &cfg);
+        said2 += feed_q(&mut c2, start, 61, 64, 9, &cfg);
+        said2 += feed_q(&mut c2, start, 65, 64, 9, &cfg);
+        assert_eq!((said2, c2.total, c2.settled), (0, 0, 9));
+        said2 += feed_q(&mut c2, start, 75, 64, 14, &cfg);
+        said2 += feed_q(&mut c2, start, 76, 64, 14, &cfg);
+        assert_eq!((said2, c2.total), (1, 5));
+        // Grace 0: everything counts from the start.
+        let cfg0 = StudioConfig {
+            xrun_grace_seconds: 0,
+            ..StudioConfig::default()
+        };
+        let mut c3 = XrunCounter::default();
+        let mut said3 = feed_q(&mut c3, start, 0, 256, 0, &cfg0);
+        said3 += feed_q(&mut c3, start, 1, 128, 6, &cfg0);
+        said3 += feed_q(&mut c3, start, 2, 128, 6, &cfg0);
+        assert_eq!((said3, c3.total, c3.settled), (1, 6, 0));
     }
 
     #[test]
@@ -1797,6 +1906,9 @@ mod tests {
             ("xrun_limit = 1001\n", false),
             ("xrun_window_seconds = 4\n", false),
             ("xrun_window_seconds = 600\n", true),
+            ("xrun_grace_seconds = 0\n", true),
+            ("xrun_grace_seconds = 120\n", true),
+            ("xrun_grace_seconds = 121\n", false),
             ("xrun_watch = false\nbattery_notice = false\n", true),
         ] {
             let cfg = crate::config::Config::from_text(&format!("[studio]\n{text}"));

@@ -759,6 +759,10 @@ hide_on_focus_loss = false
 #                                # module xruns) with buffer advice
 # xrun_limit = 3                 # more than this many xruns (0 to 1000) ...
 # xrun_window_seconds = 30       # ... within this many seconds (5 to 600)
+# xrun_grace_seconds = 10        # xruns in the first seconds after the watch
+#                                # starts, or after a driver appears or
+#                                # changes quantum or rate, are not counted
+#                                # (the switch drops a few blocks); 0 to 120
 #
 # DAW windows, studio mode on or off: a window of a `daw_classes` class and
 # every window that belongs to it (REAPER's FX and plugin windows, mixer,

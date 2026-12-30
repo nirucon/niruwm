@@ -327,7 +327,7 @@ previous settings in effect.
 | `[bar]` | NIRUBAR modules and appearance (see the [NIRUBAR docs](https://github.com/nirucon/nirubar)) |
 | `[scratchpad]`, `[[scratchpad.slot]]` | Default scratchpad command and size, `hide_on_focus_loss`, numbered slots |
 | `[swallow]` | Window swallowing: `enabled` (default `true`), `terminals`, `exclude` |
-| `[studio]` | Studio mode: `idle`, `dnd`, `compositor` (default `true`), `power_profile` (`performance`, on AC power), `power_profile_battery` (`keep`), `pipewire_quantum` (`256`, 0 keeps), `pipewire_rate` (`0`, keeps), `auto_enable` (`true`), `daw_classes` (REAPER, Bitwig Studio, Ardour, Carla, Qtractor, Renoise, LMMS, Zrythm), `daw_opaque` (`true`: DAW and plugin windows opaque and without shadow), `battery_notice` (`true`), `xrun_watch` (`true`), `xrun_limit` (`3`), `xrun_window_seconds` (`30`) |
+| `[studio]` | Studio mode: `idle`, `dnd`, `compositor` (default `true`), `power_profile` (`performance`, on AC power), `power_profile_battery` (`keep`), `pipewire_quantum` (`256`, 0 keeps), `pipewire_rate` (`0`, keeps), `auto_enable` (`true`), `daw_classes` (REAPER, Bitwig Studio, Ardour, Carla, Qtractor, Renoise, LMMS, Zrythm), `daw_opaque` (`true`: DAW and plugin windows opaque and without shadow), `battery_notice` (`true`), `xrun_watch` (`true`), `xrun_limit` (`3`), `xrun_window_seconds` (`30`), `xrun_grace_seconds` (`10`) |
 | `[[rules]]` | Window rules: `class`, `workspace` (counted from 0), `floating`, `center`, `sticky`, opacity |
 | `[[keys]]` | Key bindings; an entry with the same keys replaces a default, `action = "unbind"` removes one; an optional `description` is shown in the cheat sheet |
 
@@ -464,6 +464,7 @@ battery_notice = true           # on battery: one notice asking for the charger
 xrun_watch = true               # warn in the bar when xruns repeat (pw-top -b)
 xrun_limit = 3                  # more than this many xruns ...
 xrun_window_seconds = 30        # ... within this many seconds (5 to 600)
+xrun_grace_seconds = 10         # not counted right after a quantum switch (0 to 120)
 ```
 
 #### REAPER and other DAWs
