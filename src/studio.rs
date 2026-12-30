@@ -625,6 +625,98 @@ pub fn pw_restore(fx: &mut dyn Effects, key: &str, before: &str, set: &str) -> S
     }
 }
 
+/// 0.58.1: PipeWire started again while studio mode is on (a restart of
+/// the user service, a crash): its settings metadata starts empty, so the
+/// forced buffer and rate are gone while studio mode still says "on".
+/// Force them again. A value that is neither PipeWire's own ("0") nor
+/// ours was set by someone else meanwhile and is left alone. Returns a
+/// line per value it forced again or left. Err when PipeWire does not
+/// answer yet (the caller tries again).
+pub fn pw_reforce(saved: &Saved, fx: &mut dyn Effects) -> std::result::Result<Vec<String>, String> {
+    let wanted: Vec<(&str, &str)> = [
+        (FORCE_QUANTUM, saved.quantum.as_ref()),
+        (FORCE_RATE, saved.rate.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(k, v)| v.map(|(_, set)| (k, set.as_str())))
+    .collect();
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pairs = fx.pw_settings()?;
+    let mut lines = Vec::new();
+    for (key, set) in wanted {
+        let label = pw_label(key);
+        let now = pw_value(&pairs, key);
+        if now == set {
+            continue;
+        }
+        if now != "0" {
+            lines.push(format!(
+                "{label}: changed to {} meanwhile; left as it is",
+                pw_describe(key, &now)
+            ));
+            continue;
+        }
+        match fx.pw_set(key, set) {
+            Ok(()) => lines.push(format!(
+                "{label}: {} again (PipeWire started again)",
+                pw_describe(key, set)
+            )),
+            Err(e) => return Err(format!("{label}: {e}")),
+        }
+    }
+    Ok(lines)
+}
+
+/// `pw_reforce` for this session, when studio mode is on (the session
+/// daemon calls it when PipeWire's process changed).
+pub fn pipewire_restarted(
+    s: &Session,
+    fx: &mut dyn Effects,
+) -> std::result::Result<Vec<String>, String> {
+    let _guard = lock(&s.display);
+    if s.switch().map_err(|e| e.to_string())? != Some(true) {
+        return Ok(Vec::new());
+    }
+    let Some(saved) = s.saved().map_err(|e| e.to_string())? else {
+        return Ok(Vec::new());
+    };
+    pw_reforce(&saved, fx)
+}
+
+/// The process id of this user's PipeWire daemon (`pipewire`, not
+/// `pipewire-pulse` or a filter-chain one: the one with no arguments or
+/// only its own config), under `proc` (/proc; a folder in tests).
+pub fn pipewire_pid(proc: &Path, uid: u32) -> Option<u32> {
+    let mut best: Option<u32> = None;
+    for e in std::fs::read_dir(proc).ok()?.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        let dir = e.path();
+        if std::fs::read_to_string(dir.join("comm"))
+            .ok()
+            .as_deref()
+            .map(str::trim)
+            != Some("pipewire")
+        {
+            continue;
+        }
+        if proc_uid(&dir) != Some(uid) {
+            continue;
+        }
+        // The main daemon: `pipewire` alone (filter chains run
+        // `pipewire -c filter-chain.conf`).
+        let argv = std::fs::read(dir.join("cmdline")).unwrap_or_default();
+        if argv.split(|b| *b == 0).filter(|a| !a.is_empty()).count() > 1 {
+            continue;
+        }
+        best = Some(best.map_or(pid, |b| b.min(pid)));
+    }
+    best
+}
+
 /// The profile studio mode selects for a power source, and a note when it
 /// leaves the profile alone on battery although one is set for AC.
 pub fn power_target<'a>(cfg: &'a StudioConfig, source: &str) -> (Option<&'a str>, Option<String>) {
@@ -1394,6 +1486,78 @@ mod tests {
 
     fn get(fx: &FakePw, key: &str) -> String {
         pw_value(&fx.values, key)
+    }
+
+    #[test]
+    fn a_restarted_pipewire_gets_the_forced_buffer_again() {
+        let saved = Saved {
+            quantum: Some(("0".into(), "128".into())),
+            rate: Some(("0".into(), "48000".into())),
+            ..Saved::default()
+        };
+        // PipeWire started again: its settings say 0 again.
+        let mut fx = FakePw {
+            values: vec![
+                (FORCE_QUANTUM.into(), "0".into()),
+                (FORCE_RATE.into(), "0".into()),
+            ],
+            ..FakePw::default()
+        };
+        let lines = pw_reforce(&saved, &mut fx).unwrap();
+        assert_eq!(get(&fx, FORCE_QUANTUM), "128");
+        assert_eq!(get(&fx, FORCE_RATE), "48000");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("128 frames again"), "{lines:?}");
+        // Forced already: nothing to do, nothing said.
+        fx.sets.clear();
+        assert!(pw_reforce(&saved, &mut fx).unwrap().is_empty());
+        assert!(fx.sets.is_empty());
+        // Someone chose 512 meanwhile: left alone.
+        fx.values = vec![
+            (FORCE_QUANTUM.into(), "512".into()),
+            (FORCE_RATE.into(), "48000".into()),
+        ];
+        let lines = pw_reforce(&saved, &mut fx).unwrap();
+        assert!(fx.sets.is_empty());
+        assert!(lines[0].contains("left as it is"), "{lines:?}");
+        // Studio mode forced nothing: nothing to ask PipeWire.
+        let mut none = FakePw {
+            missing: true,
+            ..FakePw::default()
+        };
+        assert!(pw_reforce(&Saved::default(), &mut none).unwrap().is_empty());
+        // PipeWire not there yet: the caller tries again.
+        assert!(pw_reforce(&saved, &mut none).is_err());
+    }
+
+    #[test]
+    fn the_pipewire_daemon_is_found_by_its_process() {
+        let dir = std::env::temp_dir().join(format!("niruwm-pwpid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let uid = unsafe { libc::getuid() };
+        for (pid, comm, argv) in [
+            (
+                "700",
+                "pipewire",
+                "/usr/bin/pipewire\0-c\0filter-chain.conf\0",
+            ),
+            ("701", "pipewire-pulse", "/usr/bin/pipewire-pulse\0"),
+            ("702", "pipewire", "/usr/bin/pipewire\0"),
+            ("bus", "pipewire", ""),
+        ] {
+            let d = dir.join(pid);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("comm"), format!("{comm}\n")).unwrap();
+            std::fs::write(d.join("cmdline"), argv).unwrap();
+            std::fs::write(
+                d.join("status"),
+                format!("Name:\t{comm}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n"),
+            )
+            .unwrap();
+        }
+        assert_eq!(pipewire_pid(&dir, uid), Some(702));
+        assert_eq!(pipewire_pid(&dir, uid + 1), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1054,6 +1054,9 @@ const STUDIO_SETTING: &str = "niruwm:studio.auto_enable";
 const STUDIO_HOW: &str = "Change it in Settings: Window manager, Studio.";
 /// pw-top ended while studio mode is on: start it again after this long.
 const XRUN_RESTART: Duration = Duration::from_secs(30);
+/// 0.58.1: while studio mode is on, look this often whether PipeWire was
+/// started again (its process changed): it forgets the forced buffer.
+const PW_LOOK: Duration = Duration::from_secs(3);
 
 /// A folder `niructl studio` touches after every change, so the daemon
 /// hears of studio mode without root property events (a wake-up on every
@@ -1086,6 +1089,11 @@ struct StudioWatch {
     restart_at: Option<Instant>,
     said_missing: bool,
     nudge_wd: Option<i32>,
+    /// 0.58.1: PipeWire's process when last looked (None: not running),
+    /// the next look, and a forced value still to put back.
+    pw_pid: Option<u32>,
+    pw_look_at: Option<Instant>,
+    pw_again: bool,
     _lock: fs::File,
 }
 
@@ -1109,6 +1117,9 @@ impl StudioWatch {
             restart_at: None,
             said_missing: false,
             nudge_wd: ino.and_then(|i| i.watch(&dir, CONFIG_MASK)),
+            pw_pid: None,
+            pw_look_at: None,
+            pw_again: false,
             _lock: lock,
         };
         // Studio mode may be on already (the daemon started again); a
@@ -1136,9 +1147,15 @@ impl StudioWatch {
             self.cfg = Config::load().map(|c| c.studio).unwrap_or_default();
             self.counter = studio::XrunCounter::default();
             self.start_xruns();
+            self.pw_pid =
+                studio::pipewire_pid(std::path::Path::new("/proc"), unsafe { libc::getuid() });
+            self.pw_again = false;
+            self.pw_look_at = Some(Instant::now() + PW_LOOK);
         } else {
             self.stop_xruns();
             self.restart_at = None;
+            self.pw_look_at = None;
+            self.pw_again = false;
             // The warning is about this studio session only.
             set_root_text(&x.c, x.root, studio::XRUNS_PROP, None);
         }
@@ -1311,15 +1328,65 @@ impl StudioWatch {
     }
 
     fn deadline(&self) -> Option<Instant> {
-        self.restart_at
+        match (self.restart_at, self.pw_look_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
-    fn tick(&mut self, now: Instant) {
+    fn tick(&mut self, now: Instant, x: Option<&X>) {
         if self.restart_at.is_some_and(|at| now >= at) {
             self.restart_at = None;
             if self.on {
                 self.start_xruns();
             }
+        }
+        if self.pw_look_at.is_some_and(|at| now >= at) {
+            self.pw_look_at = self.on.then(|| now + PW_LOOK);
+            if self.on {
+                self.look_pipewire(x);
+            }
+        }
+    }
+
+    /// 0.58.1: PipeWire started again while studio mode is on (it forgets
+    /// `clock.force-quantum`): force studio mode's buffer and rate again,
+    /// and start the xrun watch again at once (its pw-top ended with the
+    /// old PipeWire).
+    fn look_pipewire(&mut self, x: Option<&X>) {
+        let pid = studio::pipewire_pid(std::path::Path::new("/proc"), unsafe { libc::getuid() });
+        if pid != self.pw_pid {
+            if let (Some(_), Some(new)) = (self.pw_pid, pid) {
+                log(format!("studio: PipeWire started again (process {new})"));
+            }
+            if pid.is_some() {
+                self.pw_again = true;
+            }
+            self.pw_pid = pid;
+        }
+        let Some(x) = x.filter(|_| self.pw_again && pid.is_some()) else {
+            return;
+        };
+        let s = studio::Session {
+            c: &x.c,
+            root: x.root,
+            display: std::env::var("DISPLAY").unwrap_or_default(),
+        };
+        match studio::pipewire_restarted(&s, &mut StudioEffects) {
+            Ok(lines) => {
+                self.pw_again = false;
+                for l in lines {
+                    log(format!("studio: {l}"));
+                }
+                if self.reader.is_none() && self.cfg.xrun_watch {
+                    self.restart_at = None;
+                    // The new PipeWire's quantum settles first.
+                    self.counter = studio::XrunCounter::default();
+                    self.start_xruns();
+                }
+            }
+            // Not answering yet: the next look tries again.
+            Err(e) => log(format!("studio: PipeWire started again, not ready: {e}")),
         }
     }
 
@@ -2432,7 +2499,7 @@ impl Daemon {
             if w.studio_nudge || w.studio {
                 st.look(x);
             }
-            st.tick(now);
+            st.tick(now, Some(x));
         }
         if w.config {
             if let Some(st) = self.studio.as_mut() {

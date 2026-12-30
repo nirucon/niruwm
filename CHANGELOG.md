@@ -2,6 +2,20 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.58.1
+
+### Fixed
+
+- **Studio mode forces the buffer again after PipeWire restarts.** PipeWire
+  forgets `clock.force-quantum` and `clock.force-rate` when it starts again
+  (its user service restarted, a crash, an update), so a DAW at 128 frames
+  fell back to 1024 or to what the device asked for, and the xrun watch
+  followed the old process. While studio mode is on, the session daemon
+  looks every 3 seconds for PipeWire's process; when it changes, it sets
+  the saved quantum and rate again (only where the value is unset: one
+  someone else set is left alone) and starts the xrun watch again. The
+  session log says "PipeWire started again".
+
 ## 0.58.0
 
 ### Changed
