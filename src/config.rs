@@ -2243,7 +2243,10 @@ impl Config {
         // The defaults stay the front of the table; user entries are pushed
         // after them.
         let mut defaults = table.len();
-        for user in &self.keys {
+        // The monitor KVM keys (kvm.toml) come before the user's own keys,
+        // so a [[keys]] entry on the same keys still wins.
+        let kvm_keys = crate::kvm::configured_bindings();
+        for user in kvm_keys.iter().chain(self.keys.iter()) {
             let theirs = parse_sequence(&user.keys).ok();
             let mut index = 0;
             // A key belongs to one mode: `h` in the resize mode is not `h`.

@@ -196,6 +196,13 @@ Run `niructl keys --update-doc docs/KEYBINDINGS.md` after changing a default.
 
 <!-- END GENERATED -->
 
+## Monitor KVM keys
+
+With `~/.config/niruwm/kvm.toml` (`niructl kvm setup`, see the README),
+`Super+Ctrl+Alt+1` ... `9` switch a shared monitor to that input over DDC/CI.
+They are not defaults: they exist only when the file names a monitor, and the
+cheat sheet lists them only while that monitor is connected.
+
 ## The cheat sheet (Super+/)
 
 `Super+/` opens the launcher's keybinding view (`nirulauncher --keys`):

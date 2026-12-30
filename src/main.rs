@@ -10,6 +10,7 @@ mod desktop_mode;
 mod doctor;
 mod events_log;
 mod keyboard;
+mod kvm;
 mod layout;
 mod logcap;
 mod monitor;

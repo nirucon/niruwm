@@ -2,6 +2,21 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## Unreleased
+
+### Added
+
+- **Monitor KVM keys.** A monitor with a built-in KVM switch (the Dell
+  P3425WE: USB-C to one computer, DisplayPort and USB-B to another) changes
+  input with `Super+Ctrl+Alt+1`, `Super+Ctrl+Alt+2`, ... over DDC/CI (VCP
+  0x60, ddcutil from `nirux extras install ddc`). `niructl kvm setup` learns
+  each computer's input from the monitor itself and writes
+  `~/.config/niruwm/kvm.toml` (monitor by EDID identity, input key, value,
+  host; `modifiers`, `ddcutil_args`; kvm.example.toml). The keys are bound
+  only when the file names a monitor, do nothing while it is not connected
+  and are hidden from the cheat sheet then. `niructl kvm list [--json]`,
+  `niructl kvm switch N|HOST [--quiet]`.
+
 ## 0.56.0
 
 ### Changed

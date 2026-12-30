@@ -1,0 +1,36 @@
+# ~/.config/niruwm/kvm.toml: the monitor's own KVM switch over DDC/CI
+# (NIRUWM 0.57). `niructl kvm setup` (or `nirux kvm setup`) writes this file:
+# run it on each computer on the monitor while the monitor shows that
+# computer, and it records the input value the monitor itself reports there.
+#
+# MODIFIERS+KEY switches the monitor to that input (VCP feature 0x60) with
+# ddcutil; the USB hub follows the input on monitors with a built-in KVM.
+# The keys work, and show in the cheat sheet, only while this monitor is
+# connected; otherwise they do nothing. Needs `nirux extras install ddc`.
+# This is its own file, not a table of config.toml, so NIRUBAR and NIRUX
+# never see it.
+
+# The keys are MODIFIERS+1 ... MODIFIERS+9. The default is free everywhere
+# in NIRUX. "super+alt" gives Super+Alt+1/2 instead, which then replace the
+# numbered scratchpads 1 and 2 (always, also while the monitor is away).
+modifiers = "super+ctrl+alt"
+
+[[monitor]]
+name = "Dell P3425WE"            # words for messages
+manufacturer = "DEL"             # from the EDID; the rest must agree when set
+model = "DELL P3425WE"
+serial = "ABC1234"               # optional; without it any unit of the model matches
+# product_code = 0x42ab
+# ddcutil_args = ["--sleep-multiplier", "2"]   # for a monitor that needs them
+
+[[monitor.input]]
+key = 1                          # Super+Ctrl+Alt+1
+value = 0x1b                     # USB-C on Dell monitors
+host = "void3"
+label = "USB-C"
+
+[[monitor.input]]
+key = 2                          # Super+Ctrl+Alt+2
+value = 0x0f                     # DisplayPort 1
+host = "othala"
+label = "DisplayPort"

@@ -22,6 +22,8 @@ mod config_tools;
 mod ctl_auto_reload;
 #[path = "../ctl/brightness.rs"]
 mod ctl_brightness;
+#[path = "../ctl/kvm.rs"]
+mod ctl_kvm;
 #[path = "../ctl/modes.rs"]
 mod ctl_modes;
 #[path = "../ctl/tips.rs"]
@@ -35,6 +37,8 @@ mod desktop_mode;
 mod display_auto;
 #[path = "../keysheet.rs"]
 mod keysheet;
+#[path = "../kvm.rs"]
+mod kvm;
 #[path = "../launch_wait.rs"]
 mod launch_wait;
 #[path = "../layout.rs"]
@@ -91,7 +95,7 @@ use x11rb::{
 const USAGE: &str = "Usage: niructl status | tag N | movetotag N | \
 theme NAME | themes | theme-catalog | theme-import | theme-remove | theme-hide | theme-show | keys | monitors | reload | restart-bar | restart-wm [--check] | debug windows | session-dump | handoff-place [FILE|-] | autostart [list|snapshot|revive [--keep]] | bar top|bottom|hide|show|toggle|cycle|status | bar workspaces [show [all|occupied|active|none|next|prev]|style [numbers|retro|icons|words|roman|next|prev]] | quit | save | save-session | \
 layout NAME|columns 1|2|toggle | layout set NAME|next|prev | layout ratio set R | layout master set N | layout cfact F | layout scroll width 1/3|1/2|2/3|full|next|prev | layouts [--json] | window focus|close ID | \
-clear-session | brightness list [--json]|up|down [--display NAME]|set N [--display NAME|all]|status|info | nightlight on|off|toggle|status|temperature K|apply|watch | \
+clear-session | kvm [list [--json]]|switch N|HOST [--quiet]|setup [--monitor CONNECTOR] [--input N=VALUE[:HOST]] [--dry-run] | brightness list [--json]|up|down [--display NAME]|set N [--display NAME|all]|status|info | nightlight on|off|toggle|status|temperature K|apply|watch | \
 compositor on|off|toggle|status | notifications | session [run] [--quiet] [--no-sleep-lock] [--only PARTS]|status | frugal [status] | \
 timing show|set KEY MINUTES | \
 wallpaper list|status|apply [--json]|set PATH|mode VALUE|rotation MINUTES|scale VALUE|follow-theme on|off|style art|signature|toggle | \
@@ -7111,11 +7115,19 @@ fn fill_wallpaper_header(original: &str, rendered: &str) -> String {
 fn keys_command(args: &[String]) -> Result<()> {
     let defaults_only = args.iter().any(|a| a == "--defaults");
     let defaults = bindings::Action::defaults();
-    let effective = if defaults_only {
+    let mut effective = if defaults_only {
         defaults.clone()
     } else {
         Config::load()?.effective_keys()
     };
+    // The monitor KVM keys (kvm.toml) only while that monitor is connected.
+    if effective
+        .iter()
+        .any(|b| kvm::action_key(&b.action).is_some())
+        && !ctl_kvm::active()
+    {
+        effective.retain(|b| kvm::action_key(&b.action).is_none());
+    }
     let dir = (!defaults_only).then(keysheet::keys_dir);
     match args.first().map(String::as_str) {
         None | Some("--defaults") => {
@@ -9824,6 +9836,9 @@ fn offline(cmd: &str) -> Result<()> {
     ) {
         return desktop(cmd, &std::env::args().skip(2).collect::<Vec<_>>());
     }
+    if cmd == "kvm" {
+        return ctl_kvm::command(&std::env::args().skip(2).collect::<Vec<_>>());
+    }
     if cmd == "keys" {
         return keys_command(&std::env::args().skip(2).collect::<Vec<_>>());
     }
@@ -10101,6 +10116,7 @@ fn run() -> Result<()> {
             | "task"
             | "action"
             | "input"
+            | "kvm"
     ) {
         return offline(cmd);
     }

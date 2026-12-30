@@ -64,6 +64,8 @@ mod bindings;
 mod config;
 #[path = "../idle_bus.rs"]
 mod idle_bus;
+#[path = "../kvm.rs"]
+mod kvm;
 #[allow(dead_code)]
 #[path = "../layout.rs"]
 mod layout;

@@ -255,6 +255,8 @@ niructl layout set monocle           # this workspace only (niructl layouts list
 niructl layout scroll width 2/3      # the focused Scroll column
 niructl mode set focus --minutes 25  # a desktop mode; mode list, mode default
 niructl brightness list --json       # every screen with a brightness (panel, DDC)
+niructl kvm setup                    # the monitor's KVM: learn this computer's input
+niructl kvm switch 2                 # the monitor to input 2 (Super+Ctrl+Alt+2)
 niructl mark jump a                  # go to the window marked a
 niructl subscribe --events workspace,layout   # hello, then one JSON line per change
 niructl scratchpad 2 toggle
@@ -556,6 +558,27 @@ holds the meeting; the mode before it is kept in
 DDC/CI screens appear only when ddcutil is installed (`nirux extras`, item
 `ddc`) and the I2C devices are open to you; the screens are found once and
 cached, never probed on a timer.
+
+### A monitor with a built-in KVM switch
+
+A monitor that several computers share (one on USB-C, one on DisplayPort,
+the USB hub following the input) switches with a key: `Super+Ctrl+Alt+1`,
+`Super+Ctrl+Alt+2`, ... set its input over DDC/CI (VCP 0x60). Run
+`niructl kvm setup` once on each computer while the monitor shows it: it
+finds the external screen by its EDID, lists the input values the monitor
+announces, reads the input it is on now and records that value for this
+computer in `~/.config/niruwm/kvm.toml` (see
+[kvm.example.toml](kvm.example.toml)). The reported value wins over the
+announced list, since some monitors announce other values than they take.
+`--input N=VALUE:HOST` sets an input by hand, `--monitor CONNECTOR` chooses
+among several screens, `--dry-run` only prints the file.
+
+The keys are bound only when the file names a monitor, do nothing while that
+monitor is not connected (one directory read, no ddcutil), and the cheat
+sheet shows them only while it is. `niructl kvm list` shows the monitors,
+whether they are connected and their inputs; `niructl kvm switch N|HOST`
+switches from a script. `modifiers = "super+alt"` in the file gives
+Super+Alt+N instead, in place of the numbered scratchpads.
 
 ### Power profile on battery and AC
 
