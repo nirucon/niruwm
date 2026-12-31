@@ -70,6 +70,14 @@ pub struct Saved {
     pub quantum: Option<(String, String)>,
     /// `(previous, forced)` PipeWire `clock.force-rate`.
     pub rate: Option<(String, String)>,
+    /// 0.59 buffer: who chose the forced buffer now ("studio" when studio
+    /// mode's own record size, "you" by hand, else the program, such as
+    /// "nirudaw"), and which size it is ("record", "play" or "").
+    pub buffer_by: String,
+    pub buffer_kind: String,
+    /// The buffer is held for a recording: another program's request
+    /// is refused until the holder lets go (by hand always wins).
+    pub buffer_rec: bool,
     /// Short notes about items that were skipped, for `status`.
     pub notes: Vec<String>,
 }
@@ -130,6 +138,15 @@ impl Saved {
                 clean(now)
             ));
         }
+        if !self.buffer_by.is_empty() {
+            out.push_str(&format!("buffer_by={}\n", clean(&self.buffer_by)));
+        }
+        if !self.buffer_kind.is_empty() {
+            out.push_str(&format!("buffer_kind={}\n", clean(&self.buffer_kind)));
+        }
+        if self.buffer_rec {
+            out.push_str("buffer_rec=1\n");
+        }
         for note in &self.notes {
             out.push_str(&format!("note={}\n", clean(note)));
         }
@@ -167,6 +184,9 @@ impl Saved {
                 "rate_prev" => pairs[1].0 = Some(value.to_string()),
                 "rate_set" => pairs[1].1 = Some(value.to_string()),
                 "note" => saved.notes.push(value.to_string()),
+                "buffer_by" => saved.buffer_by = value.to_string(),
+                "buffer_kind" => saved.buffer_kind = value.to_string(),
+                "buffer_rec" => saved.buffer_rec = value == "1",
                 _ => {}
             }
         }
@@ -189,6 +209,12 @@ impl Saved {
 /// PipeWire's `settings` metadata keys that studio mode forces.
 pub const FORCE_QUANTUM: &str = "clock.force-quantum";
 pub const FORCE_RATE: &str = "clock.force-rate";
+/// 0.59 buffer: the quantum studio mode forced, kept in PipeWire's
+/// settings next to it. A force-quantum equal to it when studio mode turns
+/// on is a leftover of an earlier studio session (a crash, a logout that
+/// never ran `studio off`), not someone's choice: it is put back to
+/// PipeWire's own at the end instead of staying forever.
+pub const MARK_QUANTUM: &str = "nirux.studio.quantum";
 
 /// `key, value` pairs from `pw-metadata -n settings` output, whose lines look
 /// like `update: id:0 key:'clock.force-quantum' value:'0' type:''`.
@@ -581,7 +607,15 @@ pub fn pw_force(cfg: &StudioConfig, fx: &mut dyn Effects, saved: &mut Saved) {
     for (key, value) in wanted {
         let label = pw_label(key);
         let value = value.to_string();
-        let before = pw_value(&pairs, key);
+        let mut before = pw_value(&pairs, key);
+        if key == FORCE_QUANTUM && before != "0" && pw_value(&pairs, MARK_QUANTUM) == before {
+            // 0.59 buffer: forced by an earlier studio session.
+            saved.notes.push(format!(
+                "{label} {} was left from an earlier studio session; PipeWire's own comes back at the end",
+                pw_describe(key, &before)
+            ));
+            before = "0".into();
+        }
         if before == value {
             saved.notes.push(format!(
                 "{label} was already forced to {}",
@@ -591,6 +625,11 @@ pub fn pw_force(cfg: &StudioConfig, fx: &mut dyn Effects, saved: &mut Saved) {
         }
         match fx.pw_set(key, &value) {
             Ok(()) => {
+                if key == FORCE_QUANTUM {
+                    let _ = fx.pw_set(MARK_QUANTUM, &value);
+                    saved.buffer_by = "studio".into();
+                    saved.buffer_kind = "record".into();
+                }
                 let pair = Some((before, value));
                 if key == FORCE_RATE {
                     saved.rate = pair;
@@ -616,7 +655,12 @@ pub fn pw_restore(fx: &mut dyn Effects, key: &str, before: &str, set: &str) -> S
                 )
             } else {
                 match fx.pw_set(key, before) {
-                    Ok(()) => format!("{label}: {} again", pw_describe(key, before)),
+                    Ok(()) => {
+                        if key == FORCE_QUANTUM {
+                            let _ = fx.pw_set(MARK_QUANTUM, "0");
+                        }
+                        format!("{label}: {} again", pw_describe(key, before))
+                    }
                     Err(e) => format!("{label}: {e}"),
                 }
             }
@@ -659,10 +703,15 @@ pub fn pw_reforce(saved: &Saved, fx: &mut dyn Effects) -> std::result::Result<Ve
             continue;
         }
         match fx.pw_set(key, set) {
-            Ok(()) => lines.push(format!(
-                "{label}: {} again (PipeWire started again)",
-                pw_describe(key, set)
-            )),
+            Ok(()) => {
+                if key == FORCE_QUANTUM {
+                    let _ = fx.pw_set(MARK_QUANTUM, set);
+                }
+                lines.push(format!(
+                    "{label}: {} again (PipeWire started again)",
+                    pw_describe(key, set)
+                ))
+            }
             Err(e) => return Err(format!("{label}: {e}")),
         }
     }
@@ -1040,7 +1089,7 @@ pub fn xrun_advice(row: &DriverRow, profile: Option<&str>) -> String {
             (row.quantum * 2).min(8192)
         };
         lines.push(format!(
-            "Try a larger buffer, {next} frames: [studio] pipewire_quantum = {next} (Settings, Studio mode), or the DAW's own buffer setting. A larger buffer adds latency."
+            "Try a larger buffer, {next} frames, for playing and mixing: the DAW's own buffer (NIRUDAW: PLAY BUFFER in Settings > Audio, or RAISE BUFFER in the CPU popover), niructl studio buffer {next}, or [studio] pipewire_quantum_play = {next} (Settings, Studio mode). A larger buffer adds latency; record at the smaller one."
         ));
     }
     if let Some(profile) = profile.filter(|p| *p != "performance") {
@@ -1285,6 +1334,9 @@ pub fn describe(saved: &Saved) -> Vec<String> {
             pw_describe(FORCE_QUANTUM, before)
         ));
     }
+    if saved.quantum.is_some() && !saved.buffer_by.is_empty() {
+        lines.push(buffer_holder_line(saved));
+    }
     if let Some((before, now)) = &saved.rate {
         lines.push(format!(
             "PipeWire rate: {} (was {})",
@@ -1329,7 +1381,7 @@ pub fn command(
     args: &[String],
     fx: &mut dyn Effects,
 ) -> Result<()> {
-    const HELP: &str = "Usage: niructl studio on|off|toggle|status [--auto] [--quiet]";
+    const HELP: &str = "Usage: niructl studio on|off|toggle|status [--auto] [--quiet]\n       niructl studio buffer [record|play|toggle|FRAMES|release] [--by NAME] [--recording] [--force]";
     let display = std::env::var("DISPLAY").unwrap_or_default();
     let s = Session { c, root, display };
     let flag = |f: &str| args.iter().any(|a| a == f);
@@ -1345,6 +1397,16 @@ pub fn command(
         .unwrap_or("status");
     let cfg = || Config::load().map(|c| c.studio).unwrap_or_default();
     let lines = match action {
+        "buffer" => {
+            let words: Vec<&str> = args
+                .iter()
+                .skip_while(|a| a.as_str() != "buffer")
+                .skip(1)
+                .map(String::as_str)
+                .collect();
+            let ask = BufferAsk::parse(&words).map_err(|e| format!("{e}\n{HELP}"))?;
+            buffer(&s, &cfg(), fx, &ask)?
+        }
         "status" => status(&s)?,
         "on" => on(&s, &cfg(), fx, &opt)?,
         "off" => off(&s, fx, &opt)?,
@@ -1369,6 +1431,245 @@ pub fn command(
     Ok(())
 }
 
+// ------------------------------------------------------------ 0.59 buffer
+
+/// What `niructl studio buffer` is asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BufferWhat {
+    Show,
+    Record,
+    Play,
+    Toggle,
+    Frames(u32),
+    Release,
+}
+
+/// `niructl studio buffer WHAT [--by NAME] [--recording] [--force]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BufferAsk {
+    pub what: BufferWhat,
+    /// The program asking (None: by hand, which always wins).
+    pub by: Option<String>,
+    /// The program holds the buffer for a recording.
+    pub recording: bool,
+    /// Take it even from another program's recording.
+    pub force: bool,
+}
+
+impl BufferAsk {
+    pub fn parse(words: &[&str]) -> std::result::Result<Self, String> {
+        let mut ask = BufferAsk {
+            what: BufferWhat::Show,
+            by: None,
+            recording: false,
+            force: false,
+        };
+        let mut it = words.iter();
+        while let Some(w) = it.next() {
+            match *w {
+                "--by" => {
+                    let name = it.next().ok_or("--by needs a name")?;
+                    let name = clean(name).to_lowercase();
+                    if name.is_empty() || name == "you" || name == "studio" {
+                        return Err(format!("--by {name}: not a program name"));
+                    }
+                    ask.by = Some(name);
+                }
+                "--recording" => ask.recording = true,
+                "--force" => ask.force = true,
+                "--quiet" => {}
+                "show" | "status" => ask.what = BufferWhat::Show,
+                "record" | "rec" => ask.what = BufferWhat::Record,
+                "play" | "mix" => ask.what = BufferWhat::Play,
+                "toggle" => ask.what = BufferWhat::Toggle,
+                "release" | "default" => ask.what = BufferWhat::Release,
+                n => {
+                    let f: u32 = n.parse().map_err(|_| format!("not a buffer size: {n}"))?;
+                    if !f.is_power_of_two() || !(16..=8192).contains(&f) {
+                        return Err(format!(
+                            "a buffer is a power of two from 16 to 8192 frames, not {f}"
+                        ));
+                    }
+                    ask.what = BufferWhat::Frames(f);
+                }
+            }
+        }
+        Ok(ask)
+    }
+}
+
+/// "128 frames (2.7 ms at 48 kHz)".
+pub fn frames_words(frames: &str, rate: u32) -> String {
+    match frames.parse::<u32>() {
+        Ok(0) | Err(_) => "PipeWire's own".into(),
+        Ok(f) => {
+            let rate = if rate == 0 { 48_000 } else { rate };
+            format!(
+                "{f} frames ({:.1} ms at {} kHz)",
+                f64::from(f) * 1000.0 / f64::from(rate),
+                f64::from(rate) / 1000.0
+            )
+        }
+    }
+}
+
+fn holder_words(saved: &Saved) -> String {
+    match saved.buffer_by.as_str() {
+        "" | "studio" => "studio mode".into(),
+        "you" => "you (by hand)".into(),
+        "nirudaw" => "NIRUDAW".into(),
+        "reaper" => "REAPER".into(),
+        other => other.to_string(),
+    }
+}
+
+/// "buffer: record size, chosen by NIRUDAW (held for recording)".
+pub fn buffer_holder_line(saved: &Saved) -> String {
+    let kind = match saved.buffer_kind.as_str() {
+        "record" => "record size, ",
+        "play" => "play size, ",
+        _ => "",
+    };
+    format!(
+        "buffer: {kind}chosen by {}{}",
+        holder_words(saved),
+        if saved.buffer_rec {
+            " (held for recording)"
+        } else {
+            ""
+        }
+    )
+}
+
+/// `niructl studio buffer`: show or choose the forced buffer while
+/// studio mode is on. The first line is always `buffer N` (frames;
+/// 0: PipeWire's own) so a program can read it.
+pub fn buffer(
+    s: &Session,
+    cfg: &StudioConfig,
+    fx: &mut dyn Effects,
+    ask: &BufferAsk,
+) -> Result<Vec<String>> {
+    let _guard = lock(&s.display);
+    if s.switch()? != Some(true) {
+        return Err("studio mode is off: the DAW's own buffer applies".into());
+    }
+    let Some(mut saved) = s.saved()? else {
+        return Err("studio mode is off: the DAW's own buffer applies".into());
+    };
+    let (Some(rec), Some(play)) = (cfg.record_quantum(), cfg.play_quantum()) else {
+        return Err(
+            "studio mode leaves PipeWire's buffer alone ([studio] pipewire_quantum = 0)".into(),
+        );
+    };
+    let pairs = fx.pw_settings().map_err(|e| e.to_string())?;
+    let now = pw_value(&pairs, FORCE_QUANTUM);
+    let rate = {
+        let forced: u32 = pw_value(&pairs, FORCE_RATE).parse().unwrap_or(0);
+        if forced != 0 {
+            forced
+        } else {
+            pw_value(&pairs, "clock.rate").parse().unwrap_or(48_000)
+        }
+    };
+    let sizes = format!(
+        "record {rec} / play {play} frames ([studio] pipewire_quantum, pipewire_quantum_play)"
+    );
+    let by = ask.by.clone().unwrap_or_else(|| "you".into());
+    if ask.what == BufferWhat::Show {
+        let mut lines = vec![
+            format!("buffer {now}"),
+            format!("forced: {}", frames_words(&now, rate)),
+        ];
+        if saved.quantum.is_some() {
+            lines.push(buffer_holder_line(&saved));
+        }
+        lines.push(sizes);
+        return Ok(lines);
+    }
+    if ask.by.is_some() && !cfg.daw_buffer {
+        return Err(
+            format!("held: the buffer stays at {now} ([studio] daw_buffer = false)").into(),
+        );
+    }
+    // Whoever records wins: a program's request does not take the buffer
+    // from another one's recording (by hand, or --force, always does).
+    let holder = saved.buffer_by.clone();
+    if saved.buffer_rec
+        && ask.by.is_some()
+        && holder != by
+        && !ask.force
+        && !(ask.what == BufferWhat::Release)
+    {
+        let why = if holder == "you" {
+            "you chose it for recording (niructl studio buffer play or release lets go)".to_string()
+        } else {
+            format!("{} records", holder_words(&saved))
+        };
+        return Err(format!("held: the buffer stays at {now} frames: {why}").into());
+    }
+    let (frames, kind) = match ask.what {
+        BufferWhat::Show => unreachable!(),
+        BufferWhat::Record => (rec, "record"),
+        BufferWhat::Play => (play, "play"),
+        BufferWhat::Frames(f) => (
+            f,
+            if f == rec {
+                "record"
+            } else if f == play {
+                "play"
+            } else {
+                ""
+            },
+        ),
+        BufferWhat::Toggle => {
+            if now == rec.to_string() && rec != play {
+                (play, "play")
+            } else {
+                (rec, "record")
+            }
+        }
+        BufferWhat::Release => {
+            if holder != by && ask.by.is_some() {
+                // Not ours: nothing to let go.
+                return Ok(vec![
+                    format!("buffer {now}"),
+                    format!("left as it is: {}", buffer_holder_line(&saved)),
+                ]);
+            }
+            (rec, "record")
+        }
+    };
+    let value = frames.to_string();
+    if now != value {
+        fx.pw_set(FORCE_QUANTUM, &value)?;
+        let _ = fx.pw_set(MARK_QUANTUM, &value);
+    }
+    let before = saved
+        .quantum
+        .as_ref()
+        .map(|(b, _)| b.clone())
+        .unwrap_or_else(|| now.clone());
+    saved.quantum = Some((before, value.clone()));
+    if ask.what == BufferWhat::Release {
+        saved.buffer_by = "studio".into();
+        saved.buffer_rec = false;
+    } else {
+        saved.buffer_by = by;
+        // By hand, the record size holds for a recording (REAPER and
+        // other DAWs that cannot ask); the play size lets go.
+        saved.buffer_rec = ask.recording || (ask.by.is_none() && kind == "record");
+    }
+    saved.buffer_kind = kind.into();
+    s.save(&saved)?;
+    Ok(vec![
+        format!("buffer {value}"),
+        format!("forced: {}", frames_words(&value, rate)),
+        buffer_holder_line(&saved),
+        sizes,
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1388,6 +1689,9 @@ mod tests {
             power_wait: true,
             quantum: Some(("0".into(), "256".into())),
             rate: Some(("44100".into(), "48000".into())),
+            buffer_by: "nirudaw".into(),
+            buffer_kind: "record".into(),
+            buffer_rec: true,
             notes: vec!["a note".into()],
         };
         assert_eq!(Saved::parse(&saved.format()), Some(saved));
@@ -1395,6 +1699,50 @@ mod tests {
         assert_eq!(Saved::parse(&empty.format()), Some(empty));
         assert_eq!(Saved::parse("auto=1\n"), None, "no version");
         assert_eq!(Saved::parse("version=1\npicom=zz\n"), None, "bad hex");
+    }
+
+    #[test]
+    fn buffer_requests_parse() {
+        let ask = BufferAsk::parse(&["record", "--by", "NIRUDAW", "--recording"]).unwrap();
+        assert_eq!(ask.what, BufferWhat::Record);
+        assert_eq!(ask.by.as_deref(), Some("nirudaw"));
+        assert!(ask.recording && !ask.force);
+        assert_eq!(BufferAsk::parse(&[]).unwrap().what, BufferWhat::Show);
+        assert_eq!(
+            BufferAsk::parse(&["256"]).unwrap().what,
+            BufferWhat::Frames(256)
+        );
+        assert_eq!(BufferAsk::parse(&["mix"]).unwrap().what, BufferWhat::Play);
+        assert!(BufferAsk::parse(&["300"]).is_err(), "not a power of two");
+        assert!(BufferAsk::parse(&["8"]).is_err(), "too small");
+        assert!(BufferAsk::parse(&["--by"]).is_err());
+        assert!(BufferAsk::parse(&["--by", "you"]).is_err(), "not a program");
+        assert_eq!(frames_words("128", 48_000), "128 frames (2.7 ms at 48 kHz)");
+        assert_eq!(frames_words("0", 48_000), "PipeWire's own");
+        let c = StudioConfig {
+            pipewire_quantum: 128,
+            ..StudioConfig::default()
+        };
+        assert_eq!(
+            (c.record_quantum(), c.play_quantum()),
+            (Some(128), Some(128))
+        );
+        let c = StudioConfig {
+            pipewire_quantum_play: 256,
+            ..c
+        };
+        assert_eq!(c.play_quantum(), Some(256));
+        let off = StudioConfig {
+            pipewire_quantum: 0,
+            ..c
+        };
+        assert_eq!((off.record_quantum(), off.play_quantum()), (None, None));
+        assert!(StudioConfig {
+            pipewire_quantum_play: 300,
+            ..StudioConfig::default()
+        }
+        .validate()
+        .is_err());
     }
 
     #[test]
@@ -1843,7 +2191,7 @@ mod tests {
             notice.body
         );
         assert!(
-            notice.body.contains("pipewire_quantum = 512"),
+            notice.body.contains("pipewire_quantum_play = 512"),
             "{}",
             notice.body
         );

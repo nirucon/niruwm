@@ -7253,3 +7253,146 @@ fn a_screen_that_did_not_wake_is_re_set_once_with_the_same_mode() {
     wait(|| mapped(&c, w));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// 0.59 buffer: `niructl studio buffer` chooses the forced buffer while
+/// studio mode is on: record and play sizes, a program's request, the
+/// recording hold (whoever records wins, by hand always wins), and the
+/// end of studio mode puts PipeWire's own back, a leftover too.
+#[test]
+#[ignore = "requires isolated X server"]
+fn studio_buffer_record_play_hold_and_restore() {
+    let dir = std::env::temp_dir().join(format!("niruwm-studiobuf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let bin = studio_stubs(&dir);
+    let read = |name: &str| {
+        std::fs::read_to_string(dir.join(name))
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let set =
+        |name: &str, value: &str| std::fs::write(dir.join(name), format!("{value}\n")).unwrap();
+    let pw = |key: &str| {
+        read("pw")
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("{key} ")))
+            .unwrap_or_default()
+            .to_string()
+    };
+    std::fs::create_dir_all(dir.join("niruwm")).unwrap();
+    std::fs::write(
+        dir.join("niruwm/config.toml"),
+        "[bar]\nenabled = false\n[wallpaper]\nenabled = false\n\
+         [studio]\ndaw_classes = [\"REAPER\"]\ncompositor = false\n\
+         pipewire_quantum = 128\npipewire_quantum_play = 256\n",
+    )
+    .unwrap();
+    let mut wm = studio_wm(&dir, &bin, false);
+    let (c, s) = x11rb::connect(None).unwrap();
+    let root = c.setup().roots[s].root;
+    wait(|| text(&c, root, "_NIRUWM_STUDIO") == "off");
+    set("dnd", "off");
+    set("power", "balanced");
+    set("pw", "clock.rate 48000\nclock.force-quantum 0");
+    let run = |args: &[&str]| {
+        let out = Command::new(bin.join("niructl"))
+            .args(args)
+            .env("PATH", &bin)
+            .env("HOME", &dir)
+            .env("XDG_CONFIG_HOME", &dir)
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("XDG_RUNTIME_DIR", &dir)
+            .env("NIRUCTL_POWER_SUPPLY", dir.join("power_supply"))
+            .env("NIRUWM_SYSFS_ROOT", dir.join("sys"))
+            .env("NIRUWM_SYSTEM_ROOT", dir.join("root"))
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    };
+    // Off: a program is told to use its own buffer.
+    let (ok, out) = run(&["studio", "buffer", "play", "--by", "nirudaw"]);
+    assert!(!ok && out.contains("studio mode is off"), "{out}");
+
+    studio_ctl(&dir, &bin, &["studio", "on"]);
+    assert_eq!(pw("clock.force-quantum"), "128", "the record size first");
+    let out = studio_ctl(&dir, &bin, &["studio", "buffer"]);
+    assert!(out.starts_with("buffer 128\n"), "{out}");
+    assert!(out.contains("2.7 ms at 48 kHz"), "{out}");
+    assert!(out.contains("record 128 / play 256"), "{out}");
+
+    // NIRUDAW plays: the play size.
+    let out = studio_ctl(&dir, &bin, &["studio", "buffer", "play", "--by", "nirudaw"]);
+    assert!(out.starts_with("buffer 256\n"), "{out}");
+    assert_eq!(pw("clock.force-quantum"), "256");
+    // It arms a track: the record size, held for the recording.
+    let out = studio_ctl(
+        &dir,
+        &bin,
+        &[
+            "studio",
+            "buffer",
+            "record",
+            "--by",
+            "nirudaw",
+            "--recording",
+        ],
+    );
+    assert!(out.starts_with("buffer 128\n"), "{out}");
+    assert!(out.contains("held for recording"), "{out}");
+    // Another program cannot take it meanwhile.
+    let (ok, out) = run(&["studio", "buffer", "512", "--by", "other"]);
+    assert!(
+        !ok && out.contains("held: the buffer stays at 128 frames: NIRUDAW records"),
+        "{out}"
+    );
+    assert_eq!(pw("clock.force-quantum"), "128");
+    // By hand always wins (REAPER users switch this way).
+    let out = studio_ctl(&dir, &bin, &["studio", "buffer", "toggle"]);
+    assert!(out.starts_with("buffer 256\n"), "{out}");
+    let out = studio_ctl(&dir, &bin, &["studio", "buffer", "toggle"]);
+    assert!(out.starts_with("buffer 128\n"), "{out}");
+    assert!(
+        out.contains("chosen by you (by hand) (held for recording)"),
+        "{out}"
+    );
+    // NIRUDAW lets go of what it no longer holds: left as it is.
+    let out = studio_ctl(
+        &dir,
+        &bin,
+        &["studio", "buffer", "release", "--by", "nirudaw"],
+    );
+    assert!(out.contains("left as it is"), "{out}");
+    let status = studio_ctl(&dir, &bin, &["studio", "status"]);
+    assert!(status.contains("PipeWire buffer: 128 frames"), "{status}");
+    // Off: PipeWire's own again.
+    studio_ctl(&dir, &bin, &["studio", "off"]);
+    assert_eq!(pw("clock.force-quantum"), "0");
+    assert_eq!(pw("nirux.studio.quantum"), "0");
+
+    // A buffer left forced by an earlier studio session (it never turned
+    // off) is not taken for somebody's choice: it ends with studio mode.
+    set(
+        "pw",
+        "clock.rate 48000\nclock.force-quantum 128\nnirux.studio.quantum 128",
+    );
+    let out = studio_ctl(&dir, &bin, &["studio", "on"]);
+    assert!(out.contains("left from an earlier studio session"), "{out}");
+    studio_ctl(&dir, &bin, &["studio", "off"]);
+    assert_eq!(pw("clock.force-quantum"), "0");
+    // Someone else's force (no mark) stays theirs.
+    set("pw", "clock.rate 48000\nclock.force-quantum 512");
+    studio_ctl(&dir, &bin, &["studio", "on"]);
+    studio_ctl(&dir, &bin, &["studio", "off"]);
+    assert_eq!(pw("clock.force-quantum"), "512");
+
+    let _ = wm.0.kill();
+    let _ = wm.0.wait();
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -744,8 +744,15 @@ hide_on_focus_loss = false
 # compositor = true              # stop picom while on, start it again after
 # power_profile = "performance"  # on AC power; "" or "keep" leaves it alone
 # power_profile_battery = "keep" # on battery; "keep" leaves it alone
-# pipewire_quantum = 256         # PipeWire buffer in frames (16 to 8192,
-#                                # a power of two); 0 leaves PipeWire alone
+# pipewire_quantum = 256         # the RECORD buffer in frames (16 to 8192,
+#                                # a power of two), forced while on; 0
+#                                # leaves PipeWire alone
+# pipewire_quantum_play = 0      # the PLAY (listen, mix) buffer for
+#                                # `niructl studio buffer play`; 0 = the
+#                                # record buffer
+# daw_buffer = true              # NIRUDAW's own PLAY and RECORD buffers
+#                                # apply (it asks through `niructl studio
+#                                # buffer N --by nirudaw`)
 # pipewire_rate = 0              # force a rate (44100, 48000, 88200, 96000,
 #                                # 176400, 192000); 0 leaves it alone
 # auto_enable = true             # turn on when a DAW window appears
@@ -764,6 +771,18 @@ hide_on_focus_loss = false
 #                                # starts, or after a driver appears or
 #                                # changes quantum or rate, are not counted
 #                                # (the switch drops a few blocks); 0 to 120
+#
+# The buffer while studio mode is on (NIRUWM 0.59): `niructl studio buffer`
+# shows it and who chose it; `niructl studio buffer record|play|toggle|N`
+# changes it (by hand always wins; a [[keys]] entry with action =
+# "studio_buffer" switches record and play size). NIRUDAW asks for its own
+# PLAY buffer, and for its RECORD buffer while a track is armed, and gets
+# its turn back at quit. A program recording holds the buffer: another
+# program's request is refused until it lets go ("whoever records wins").
+# REAPER cannot ask: record at `pipewire_quantum`, and switch to the play
+# size with the key or the command to listen and mix. Studio mode turning
+# off puts PipeWire's own buffer back, also one left over by a session that
+# never ended cleanly.
 #
 # DAW windows, studio mode on or off: a window of a `daw_classes` class and
 # every window that belongs to it (REAPER's FX and plugin windows, mixer,

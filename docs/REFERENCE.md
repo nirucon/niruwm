@@ -132,7 +132,11 @@ charger before DND turns on, and the session daemon selects
 `power_profile` when the charger is plugged in while studio mode is on,
 which `off` puts back like any other change; `_NIRUWM_STUDIO_SAVED` holds
 `power_wait=1` until then), and PipeWire's `clock.force-quantum` (`pipewire_quantum`, 256
-by default) and `clock.force-rate` (`pipewire_rate`, 0 keeps) through
+by default: the record buffer; `niructl studio buffer record|play|toggle|N
+[--by NAME] [--recording] [--force]|release` changes it while studio mode
+is on, `pipewire_quantum_play` is the play size, a program's recording
+holds it against other programs, and `nirux.studio.quantum` in the same
+settings marks studio mode's own value so a leftover ends with studio mode) and `clock.force-rate` (`pipewire_rate`, 0 keeps) through
 `pw-metadata -n settings 0`. It never touches the CPU governor or USB power
 (reaper-suite's system tuning); `on` and `status` add a note when
 reaper-suite's governor service (`cpu-performance.service`,

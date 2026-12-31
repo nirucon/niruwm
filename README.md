@@ -327,7 +327,7 @@ previous settings in effect.
 | `[bar]` | NIRUBAR modules and appearance (see the [NIRUBAR docs](https://github.com/nirucon/nirubar)) |
 | `[scratchpad]`, `[[scratchpad.slot]]` | Default scratchpad command and size, `hide_on_focus_loss`, numbered slots |
 | `[swallow]` | Window swallowing: `enabled` (default `true`), `terminals`, `exclude` |
-| `[studio]` | Studio mode: `idle`, `dnd`, `compositor` (default `true`), `power_profile` (`performance`, on AC power), `power_profile_battery` (`keep`), `pipewire_quantum` (`256`, 0 keeps), `pipewire_rate` (`0`, keeps), `auto_enable` (`true`), `daw_classes` (REAPER, Bitwig Studio, Ardour, Carla, Qtractor, Renoise, LMMS, Zrythm, nirudaw), `daw_opaque` (`true`: DAW and plugin windows opaque and without shadow), `battery_notice` (`true`), `xrun_watch` (`true`), `xrun_limit` (`3`), `xrun_window_seconds` (`30`), `xrun_grace_seconds` (`10`) |
+| `[studio]` | Studio mode: `idle`, `dnd`, `compositor` (default `true`), `power_profile` (`performance`, on AC power), `power_profile_battery` (`keep`), `pipewire_quantum` (`256`, the record buffer; 0 keeps), `pipewire_quantum_play` (`0`: the same), `daw_buffer` (`true`), `pipewire_rate` (`0`, keeps), `auto_enable` (`true`), `daw_classes` (REAPER, Bitwig Studio, Ardour, Carla, Qtractor, Renoise, LMMS, Zrythm, nirudaw), `daw_opaque` (`true`: DAW and plugin windows opaque and without shadow), `battery_notice` (`true`), `xrun_watch` (`true`), `xrun_limit` (`3`), `xrun_window_seconds` (`30`), `xrun_grace_seconds` (`10`) |
 | `[[rules]]` | Window rules: `class`, `workspace` (counted from 0), `floating`, `center`, `sticky`, opacity |
 | `[[keys]]` | Key bindings; an entry with the same keys replaces a default, `action = "unbind"` removes one; an optional `description` is shown in the cheat sheet |
 
@@ -457,7 +457,9 @@ governor, and when a USB audio interface may still autosuspend.
 [studio]
 power_profile = "performance"   # on AC power; "keep" leaves it alone
 power_profile_battery = "keep"  # on battery; e.g. "balanced"
-pipewire_quantum = 256          # frames: a power of two, 16 to 8192; 0 keeps
+pipewire_quantum = 256          # record buffer, frames: a power of two, 16 to 8192; 0 keeps
+pipewire_quantum_play = 0       # play (listen, mix) buffer; 0 = the record buffer
+daw_buffer = true               # NIRUDAW's own PLAY and RECORD buffers apply
 pipewire_rate = 0               # 44100, 48000, 88200, 96000, 176400, 192000; 0 keeps
 auto_enable = true              # false: only niructl studio on turns it on
 battery_notice = true           # on battery: one notice asking for the charger
@@ -466,6 +468,43 @@ xrun_limit = 3                  # more than this many xruns ...
 xrun_window_seconds = 30        # ... within this many seconds (5 to 600)
 xrun_grace_seconds = 10         # not counted right after a quantum switch (0 to 120)
 ```
+
+#### The buffer: record and play size (0.59)
+
+While studio mode is on, PipeWire's quantum is forced, so a DAW's own
+buffer setting cannot win on its own. `niructl studio buffer` shows the
+forced buffer (`buffer 128`, its milliseconds, who chose it, the record
+and play sizes) and changes it:
+
+```sh
+niructl studio buffer            # what runs and who chose it
+niructl studio buffer play       # [studio] pipewire_quantum_play, to listen and mix
+niructl studio buffer record     # [studio] pipewire_quantum, to record
+niructl studio buffer toggle     # one, then the other (key action studio_buffer)
+niructl studio buffer 512        # any power of two, 16 to 8192
+```
+
+NIRUDAW (1.16.1) asks for its PLAY buffer, and for its RECORD buffer while
+a track is armed (`--by nirudaw`, with `--recording` while it records), and
+lets go at quit. A program that records holds the buffer: another
+program's request gets "held: the buffer stays at 128 frames: NIRUDAW
+records" (exit status 1) until the holder lets go; by hand always wins,
+and `record` by hand holds it for you (REAPER) until `play` or `release`.
+`daw_buffer = false` keeps `pipewire_quantum` whatever NIRUDAW asks. When
+studio mode is off the command says so and the DAW's own request applies.
+
+REAPER in JACK mode (PipeWire) records at `pipewire_quantum`; to mix at a
+larger buffer run `niructl studio buffer play`, or bind the action:
+
+```toml
+[[keys]]
+keys = "super+ctrl+alt+b"
+action = "studio_buffer"
+```
+
+REAPER with ALSA opens the device itself and
+keeps its own buffer (Options > Preferences > Audio > Device); studio mode's
+buffer does not reach it.
 
 #### REAPER and other DAWs
 

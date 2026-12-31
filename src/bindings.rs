@@ -127,6 +127,9 @@ pub enum Action {
     SwallowToggle,
     /// Studio (DAW) mode on or off for this session (`niructl studio`).
     StudioToggle,
+    /// 0.59: the studio buffer between its record and play size
+    /// (`niructl studio buffer toggle`).
+    StudioBuffer,
     /// Every workspace with a thumbnail (`nirulauncher --overview`).
     Overview,
     /// Focus the nearest window in a direction; at the edge of the screen
@@ -998,6 +1001,7 @@ pub fn parse_action(spec: &str) -> Result<Action, String> {
         "reopen_closed" | "reopen" => Action::ReopenClosed,
         "swallow_toggle" => Action::SwallowToggle,
         "studio_toggle" => Action::StudioToggle,
+        "studio_buffer" => Action::StudioBuffer,
         "overview" => Action::Overview,
         "swap_next" | "move_next" => Action::SwapNext,
         "swap_prev" | "move_prev" => Action::SwapPrev,
@@ -1277,6 +1281,7 @@ pub const DO_ACTIONS: &[(&str, &str, &str)] = &[
     ("idle_toggle", "", "Keep the screen awake on or off"),
     ("swallow_toggle", "", "Window swallowing on or off"),
     ("studio_toggle", "", "Studio mode on or off"),
+    ("studio_buffer", "", "Studio buffer: record or play size"),
 ];
 
 /// A window id as `niructl do goto` takes it: decimal or 0x hex.
@@ -1572,6 +1577,10 @@ pub fn describe_action(spec: &str) -> (&'static str, String) {
         Action::StudioToggle => s(
             session,
             "Studio mode on or off (no screen saver, lock or popups; compositor off; performance; PipeWire buffer)",
+        ),
+        Action::StudioBuffer => s(
+            session,
+            "Studio buffer between its record and play size ([studio] pipewire_quantum, pipewire_quantum_play)",
         ),
         Action::SetLayout(id) => (layouts, format!("Layout: {}", layout_words(id))),
         Action::SetScrollColumns(c) => (

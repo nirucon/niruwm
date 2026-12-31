@@ -385,6 +385,17 @@ impl Wm {
                     &["niructl".into(), "studio".into(), "toggle".into()],
                 );
             }
+            Action::StudioBuffer => {
+                self.spawn_helper(
+                    "studio",
+                    &[
+                        "niructl".into(),
+                        "studio".into(),
+                        "buffer".into(),
+                        "toggle".into(),
+                    ],
+                );
+            }
             Action::MediaKey(name) => {
                 // `media_key` knows which command each key needs. The previous
                 // version guessed a program from the key name first and dropped

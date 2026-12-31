@@ -139,7 +139,7 @@ printf '44\n' > "$T/err"
 until_true '[ "$(warning)" = "Audio dropouts: 4 xruns in 30 s" ]' 'the xrun warning'
 "$BIN" studio xruns > "$T/xruns"
 grep -q '^alsa_output.usb-Focusrite_Scarlett_4i4 runs a buffer of 256 frames at 48000 Hz (5.3 ms)' "$T/xruns" || fail "no buffer in the advice: $(cat "$T/xruns")"
-grep -q 'Try a larger buffer, 512 frames: \[studio\] pipewire_quantum = 512' "$T/xruns" || fail 'no advice'
+grep -q 'Try a larger buffer, 512 frames, for playing and mixing' "$T/xruns" || fail 'no advice'
 xprop -root _NIRUWM_XRUNS | grep -q 'Audio dropouts: 4 xruns' || fail 'not on the root window'
 [ "$(notices 'Audio dropouts')" = 0 ] || fail 'the xruns made a notification'
 # A later burst updates the one warning.

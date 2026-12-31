@@ -2,6 +2,43 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.59.0
+
+### Added
+
+- **`niructl studio buffer`: a record size and a play size.** While studio
+  mode is on, `niructl studio buffer` shows the buffer PipeWire is forced
+  to, in frames and milliseconds, who chose it and the two sizes.
+  `niructl studio buffer record|play|toggle|FRAMES|release` changes it;
+  `[studio] pipewire_quantum` is now the RECORD buffer (the size studio
+  mode starts with, as before) and the new `pipewire_quantum_play` (0: the
+  same) the PLAY buffer for listening and mixing. The new key action
+  `studio_buffer` (unbound; add a `[[keys]]` entry) switches between them,
+  for REAPER and other DAWs that cannot ask.
+- **A DAW asks for its own buffer.** NIRUDAW 1.16.1 asks studio mode for
+  its PLAY buffer, and for its RECORD buffer while a track is armed
+  (`niructl studio buffer N --by nirudaw [--recording]`), and lets go at
+  quit (studio mode's record size again). Before, studio mode's forced
+  quantum beat any buffer chosen in the DAW: NIRUDAW at 256 ran at 128.
+  `[studio] daw_buffer = false` keeps `pipewire_quantum` whatever a DAW
+  asks. Whoever records wins: while one program holds the buffer for a
+  recording, another program's request is refused with a line that says
+  who holds it ("held: the buffer stays at 128 frames: NIRUDAW records");
+  by hand, and `--force`, always win. `studio status` names who chose the
+  buffer.
+
+### Fixed
+
+- **A buffer left forced forever.** Studio mode now notes the quantum it
+  forced in PipeWire's settings (`nirux.studio.quantum`). A forced quantum
+  equal to that note when studio mode turns on is a leftover of an earlier
+  session that never turned off (it was taken for someone's choice and
+  kept after every studio session, as on othala at 128); it now ends with
+  studio mode. A quantum someone else forced is still left alone.
+- The xrun advice names the DAW's PLAY buffer, `niructl studio buffer` and
+  `pipewire_quantum_play` for playing and mixing, and says to record at
+  the smaller size.
+
 ## 0.58.1
 
 ### Fixed

@@ -503,8 +503,16 @@ pub struct StudioConfig {
     pub power_profile_battery: String,
     /// The PipeWire graph quantum (buffer size in frames) forced while it is
     /// on (`clock.force-quantum`); 0 leaves PipeWire alone. A power of two
-    /// from 16 to 8192.
+    /// from 16 to 8192. Since 0.59 this is the RECORD buffer: the size
+    /// studio mode starts with and `niructl studio buffer record` selects.
     pub pipewire_quantum: u32,
+    /// 0.59: the PLAY (listen and mix) buffer, `niructl studio buffer
+    /// play`; 0 (the default) is the same as `pipewire_quantum`.
+    pub pipewire_quantum_play: u32,
+    /// 0.59: a DAW that asks for its own buffer while studio mode is on
+    /// (NIRUDAW, through `niructl studio buffer N --by NAME`) gets it;
+    /// false keeps `pipewire_quantum` whatever the DAW asks.
+    pub daw_buffer: bool,
     /// The PipeWire sample rate forced while it is on (`clock.force-rate`);
     /// 0 (the default) leaves it alone.
     pub pipewire_rate: u32,
@@ -927,6 +935,8 @@ impl Default for StudioConfig {
             power_profile: "performance".into(),
             power_profile_battery: "keep".into(),
             pipewire_quantum: 256,
+            pipewire_quantum_play: 0,
+            daw_buffer: true,
             pipewire_rate: 0,
             auto_enable: true,
             daw_classes: DAW_CLASSES.iter().map(|c| (*c).into()).collect(),
@@ -941,6 +951,23 @@ impl Default for StudioConfig {
 }
 
 impl StudioConfig {
+    /// 0.59: the RECORD buffer (`pipewire_quantum`; None: studio mode
+    /// leaves PipeWire's buffer alone).
+    pub fn record_quantum(&self) -> Option<u32> {
+        (self.pipewire_quantum != 0).then_some(self.pipewire_quantum)
+    }
+
+    /// 0.59: the PLAY buffer (`pipewire_quantum_play`, else the record
+    /// buffer).
+    pub fn play_quantum(&self) -> Option<u32> {
+        let r = self.record_quantum()?;
+        Some(if self.pipewire_quantum_play != 0 {
+            self.pipewire_quantum_play
+        } else {
+            r
+        })
+    }
+
     /// The profile to select on AC power, or `None` to leave it alone.
     pub fn power_profile(&self) -> Option<&str> {
         let p = self.power_profile.trim();
@@ -965,6 +992,12 @@ impl StudioConfig {
         if q != 0 && (!q.is_power_of_two() || !(16..=8192).contains(&q)) {
             return Err(format!(
                 "studio.pipewire_quantum must be 0 (keep) or a power of two from 16 to 8192, not {q}"
+            ));
+        }
+        let q = self.pipewire_quantum_play;
+        if q != 0 && (!q.is_power_of_two() || !(16..=8192).contains(&q)) {
+            return Err(format!(
+                "studio.pipewire_quantum_play must be 0 (same as pipewire_quantum) or a power of two from 16 to 8192, not {q}"
             ));
         }
         if self.xrun_limit > 1000 {
