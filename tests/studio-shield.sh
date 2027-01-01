@@ -48,8 +48,13 @@ EOF
 export NIRUWM_SHIELD_ONLY_UNDER=$$ NIRUWM_SHIELD_CGROUP=$T/cg NIRUWM_SHIELD_STATE=$T/shield.state
 
 SLEEP=$(command -v sleep)
-cp "$SLEEP" "$T/bin/wireplumber"
-cp "$SLEEP" "$T/bin/myjackapp"
+# Programs with the names of audio programs. Not a copy of sleep: where
+# sleep is a multi-call binary (uutils, busybox) a copy named otherwise
+# exits at once. A copy of the shell blocks on a FIFO, without children.
+SH=$(readlink -f "$(command -v sh)")
+mkfifo "$T/hold"
+cp "$SH" "$T/bin/wireplumber"
+cp "$SH" "$T/bin/myjackapp"
 nice_of() { ps -o ni= -p "$1" | tr -d ' '; }
 cpus_of() { sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' "/proc/$1/status"; }
 weight() { tr -d ' \n' < "$T/cg/$1.slice/cpu.weight"; }
@@ -59,8 +64,8 @@ NCPU=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
 start() { "$@" & PIDS="$PIDS $!"; LAST=$!; }
 
 start sleep 600; DESK=$LAST
-start "$T/bin/wireplumber" 600; AUDIO=$LAST
-start "$T/bin/myjackapp" 600; EXTRA=$LAST
+start "$T/bin/wireplumber" -c "read x < $T/hold"; AUDIO=$LAST
+start "$T/bin/myjackapp" -c "read x < $T/hold"; EXTRA=$LAST
 BEFORE=$(cpus_of "$DESK")
 
 check_lowered() { # $1 = where
