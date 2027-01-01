@@ -71,6 +71,7 @@ jobs:
           sh tests/display-migrate.sh "$PWD/target/x86_64-unknown-linux-musl/release/niructl"
           sh tests/studio-power.sh "$PWD/target/x86_64-unknown-linux-musl/release/niructl"
           sh tests/studio-buffer-holder.sh "$PWD/target/x86_64-unknown-linux-musl/release/niructl"
+          sh tests/studio-shield.sh "$PWD/target/x86_64-unknown-linux-musl/release/niructl"
       - name: Tips (own keys, daily limit, quiet moments, on and off)
         run: sh tests/tips.sh "$PWD/target/x86_64-unknown-linux-musl/release/niructl"
       - name: Places follow the network (private network namespace)
