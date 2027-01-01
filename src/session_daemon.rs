@@ -1345,7 +1345,24 @@ impl StudioWatch {
             self.pw_look_at = self.on.then(|| now + PW_LOOK);
             if self.on {
                 self.look_pipewire(x);
+                self.look_holder(x);
             }
+        }
+    }
+
+    /// 0.59.1: the program holding studio mode's buffer is gone (NIRUDAW
+    /// killed before it let go): studio mode's own size comes back.
+    fn look_holder(&mut self, x: Option<&X>) {
+        let Some(x) = x else { return };
+        let s = studio::Session {
+            c: &x.c,
+            root: x.root,
+            display: std::env::var("DISPLAY").unwrap_or_default(),
+        };
+        match studio::holder_left(&s, &self.cfg, &mut StudioEffects) {
+            Ok(Some(line)) => log(format!("studio: {line}")),
+            Ok(None) => {}
+            Err(e) => log(format!("studio: the buffer holder is gone: {e}")),
         }
     }
 

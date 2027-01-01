@@ -135,7 +135,7 @@ which `off` puts back like any other change; `_NIRUWM_STUDIO_SAVED` holds
 by default: the record buffer; `niructl studio buffer record|play|toggle|N
 [--by NAME] [--recording] [--force]|release` changes it while studio mode
 is on, `pipewire_quantum_play` is the play size, a program's recording
-holds it against other programs, and `nirux.studio.quantum` in the same
+holds it against other programs until it lets go or its process, named by `NIRUX_BUFFER_PID`, is gone, and `nirux.studio.quantum` in the same
 settings marks studio mode's own value so a leftover ends with studio mode) and `clock.force-rate` (`pipewire_rate`, 0 keeps) through
 `pw-metadata -n settings 0`. It never touches the CPU governor or USB power
 (reaper-suite's system tuning); `on` and `status` add a note when

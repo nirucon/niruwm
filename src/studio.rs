@@ -78,6 +78,11 @@ pub struct Saved {
     /// The buffer is held for a recording: another program's request
     /// is refused until the holder lets go (by hand always wins).
     pub buffer_rec: bool,
+    /// 0.59.1: the holding program's process (0: not known). A holder
+    /// that is gone holds nothing: the session daemon gives studio mode
+    /// its size back within a few seconds, and a request no longer waits
+    /// for it.
+    pub buffer_pid: u32,
     /// Short notes about items that were skipped, for `status`.
     pub notes: Vec<String>,
 }
@@ -147,6 +152,9 @@ impl Saved {
         if self.buffer_rec {
             out.push_str("buffer_rec=1\n");
         }
+        if self.buffer_pid != 0 {
+            out.push_str(&format!("buffer_pid={}\n", self.buffer_pid));
+        }
         for note in &self.notes {
             out.push_str(&format!("note={}\n", clean(note)));
         }
@@ -187,6 +195,7 @@ impl Saved {
                 "buffer_by" => saved.buffer_by = value.to_string(),
                 "buffer_kind" => saved.buffer_kind = value.to_string(),
                 "buffer_rec" => saved.buffer_rec = value == "1",
+                "buffer_pid" => saved.buffer_pid = value.parse().unwrap_or(0),
                 _ => {}
             }
         }
@@ -716,6 +725,39 @@ pub fn pw_reforce(saved: &Saved, fx: &mut dyn Effects) -> std::result::Result<Ve
         }
     }
     Ok(lines)
+}
+
+/// 0.59.1: the program holding the buffer is gone (killed or crashed
+/// before it let go): studio mode gets its own size back, as if it had
+/// let go. The session daemon looks every few seconds. Returns the line
+/// for the log when it did.
+pub fn holder_left(
+    s: &Session,
+    cfg: &StudioConfig,
+    fx: &mut dyn Effects,
+) -> std::result::Result<Option<String>, String> {
+    if s.switch().map_err(|e| e.to_string())? != Some(true) {
+        return Ok(None);
+    }
+    let Some(saved) = s.saved().map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    if !holder_gone(&saved, alive) {
+        return Ok(None);
+    }
+    let who = format!("{} (process {})", saved.buffer_by, saved.buffer_pid);
+    let ask = BufferAsk {
+        what: BufferWhat::Release,
+        by: Some(saved.buffer_by.clone()),
+        recording: false,
+        force: false,
+        pid: None,
+    };
+    let lines = buffer(s, cfg, fx, &ask).map_err(|e| e.to_string())?;
+    Ok(Some(format!(
+        "{who} is gone; {}",
+        lines.first().cloned().unwrap_or_default()
+    )))
 }
 
 /// `pw_reforce` for this session, when studio mode is on (the session
@@ -1404,7 +1446,13 @@ pub fn command(
                 .skip(1)
                 .map(String::as_str)
                 .collect();
-            let ask = BufferAsk::parse(&words).map_err(|e| format!("{e}\n{HELP}"))?;
+            let mut ask = BufferAsk::parse(&words).map_err(|e| format!("{e}\n{HELP}"))?;
+            if ask.by.is_some() {
+                ask.pid = std::env::var(BUFFER_PID_ENV)
+                    .ok()
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+                    .filter(|p| *p > 0);
+            }
             buffer(&s, &cfg(), fx, &ask)?
         }
         "status" => status(&s)?,
@@ -1454,6 +1502,21 @@ pub struct BufferAsk {
     pub recording: bool,
     /// Take it even from another program's recording.
     pub force: bool,
+    /// 0.59.1: the asking program's process (`NIRUX_BUFFER_PID`, set by
+    /// NIRUDAW 1.16.2 and later): its hold ends when it is gone.
+    pub pid: Option<u32>,
+}
+
+/// The environment variable a program sets on `niructl studio buffer`
+/// to name its own process (the holder).
+pub const BUFFER_PID_ENV: &str = "NIRUX_BUFFER_PID";
+
+/// Whether the holder in `saved` is gone (a process id that no longer
+/// runs, by `alive`). A hold without a process id never ends by itself.
+pub fn holder_gone(saved: &Saved, alive: impl Fn(u32) -> bool) -> bool {
+    saved.buffer_pid != 0
+        && !matches!(saved.buffer_by.as_str(), "" | "studio" | "you")
+        && !alive(saved.buffer_pid)
 }
 
 impl BufferAsk {
@@ -1463,6 +1526,7 @@ impl BufferAsk {
             by: None,
             recording: false,
             force: false,
+            pid: None,
         };
         let mut it = words.iter();
         while let Some(w) = it.next() {
@@ -1557,6 +1621,11 @@ pub fn buffer(
     let Some(mut saved) = s.saved()? else {
         return Err("studio mode is off: the DAW's own buffer applies".into());
     };
+    // 0.59.1: a holder that is gone (killed, crashed) holds nothing.
+    if holder_gone(&saved, alive) {
+        saved.buffer_rec = false;
+        saved.buffer_pid = 0;
+    }
     let (Some(rec), Some(play)) = (cfg.record_quantum(), cfg.play_quantum()) else {
         return Err(
             "studio mode leaves PipeWire's buffer alone ([studio] pipewire_quantum = 0)".into(),
@@ -1654,7 +1723,13 @@ pub fn buffer(
     if ask.what == BufferWhat::Release {
         saved.buffer_by = "studio".into();
         saved.buffer_rec = false;
+        saved.buffer_pid = 0;
     } else {
+        saved.buffer_pid = if ask.by.is_some() {
+            ask.pid.unwrap_or(0)
+        } else {
+            0
+        };
         saved.buffer_by = by;
         // By hand, the record size holds for a recording (REAPER and
         // other DAWs that cannot ask); the play size lets go.
@@ -1692,6 +1767,7 @@ mod tests {
             buffer_by: "nirudaw".into(),
             buffer_kind: "record".into(),
             buffer_rec: true,
+            buffer_pid: 31337,
             notes: vec!["a note".into()],
         };
         assert_eq!(Saved::parse(&saved.format()), Some(saved));
@@ -1699,6 +1775,35 @@ mod tests {
         assert_eq!(Saved::parse(&empty.format()), Some(empty));
         assert_eq!(Saved::parse("auto=1\n"), None, "no version");
         assert_eq!(Saved::parse("version=1\npicom=zz\n"), None, "bad hex");
+    }
+
+    #[test]
+    fn a_gone_holder_holds_nothing() {
+        let mut saved = Saved {
+            buffer_by: "nirudaw".into(),
+            buffer_rec: true,
+            buffer_pid: 4242,
+            ..Saved::default()
+        };
+        assert!(holder_gone(&saved, |_| false));
+        assert!(!holder_gone(&saved, |_| true));
+        // Saved and read back.
+        let back = Saved::parse(&saved.format()).unwrap();
+        assert_eq!(back.buffer_pid, 4242);
+        // No process id (an older NIRUDAW, by hand, studio's own): never.
+        saved.buffer_pid = 0;
+        assert!(!holder_gone(&saved, |_| false));
+        for by in ["you", "studio", ""] {
+            let s = Saved {
+                buffer_by: by.into(),
+                buffer_pid: 7,
+                ..Saved::default()
+            };
+            assert!(!holder_gone(&s, |_| false), "{by}");
+        }
+        // This test's own process runs; a huge id does not.
+        assert!(alive(std::process::id()));
+        assert!(!alive(u32::MAX - 1));
     }
 
     #[test]

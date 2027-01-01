@@ -2,6 +2,20 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## 0.59.1
+
+### Fixed
+
+- **A buffer hold outlived the program.** A program that holds studio
+  mode's buffer for a recording and is then killed or crashes (NIRUDAW
+  1.16.1 hung at quit on studio and was killed) kept the hold: other
+  programs' requests were refused until someone released it by hand.
+  A program may now name its process (`NIRUX_BUFFER_PID`, NIRUDAW 1.16.2
+  does); when that process is gone the session daemon gives studio mode
+  its own size back within a few seconds (logged as "nirudaw (process N)
+  is gone"), and a request never waits for it. A hold without a process
+  id keeps the old rule. Tested by `tests/studio-buffer-holder.sh`.
+
 ## 0.59.0
 
 ### Added
