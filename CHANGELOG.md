@@ -2,7 +2,7 @@
 
 Earlier versions are described in their release notes and commit messages.
 
-## Unreleased
+## 0.60.0 (2027-01-01)
 
 ### Added
 
@@ -67,6 +67,12 @@ Earlier versions are described in their release notes and commit messages.
   `PLAY 256`, and its panel says who decides it and switches the size
   (`niructl studio buffer toggle`). It needs NIRUBAR 0.50 or later; an
   older bar skips the name with a warning.
+
+### Fixed
+
+- `[bar] wifi` (NIRUBAR's separate Wi-Fi segment, set by NIRUSETTINGS) is
+  accepted in the shared file; NIRUWM refused the whole file with "unknown
+  field `wifi`".
 
 ## 0.59.1
 

@@ -1928,6 +1928,9 @@ pub struct Bar {
     pub battery: bool,
     /// Network icon in the bar. Read by NIRUBAR.
     pub network: bool,
+    /// A separate `wifi` module after `network` when an adapter exists
+    /// (NIRUSETTINGS' "Separate Wi-Fi segment"). Read by NIRUBAR.
+    pub wifi: bool,
     /// Icons in the bar (Nirufont, else the old Font Awesome / Nerd Font
     /// glyphs, else words). Read by NIRUBAR.
     pub icons: bool,
@@ -2135,6 +2138,7 @@ impl Default for Bar {
             popup_timeout_seconds: 6,
             battery: true,
             network: true,
+            wifi: true,
             icons: true,
             title_delay_seconds: 0,
             graph_width: 24,
