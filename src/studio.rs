@@ -1271,9 +1271,23 @@ pub fn on(
         }
         s.save(&saved)?;
     }
+    if cfg.shield {
+        // 0.60: desktop programs step aside (the session daemon keeps
+        // lowering the ones started later).
+        let env = crate::shield::Env::system(&s.display);
+        let _g = crate::shield::lock(&env);
+        let pol = crate::shield::Policy::new(&env, &cfg.shield_cpus, &cfg.shield_exempt);
+        crate::shield::sweep(
+            &env,
+            &pol,
+            &mut crate::shield::Real,
+            &mut Default::default(),
+        );
+    }
     s.set(SWITCH, "on")?;
     lines.push("studio on".into());
     lines.extend(describe(&saved));
+    lines.extend(shield_lines(&s.display));
     lines.extend(system_notes().into_iter().map(|n| format!("note: {n}")));
     Ok(lines)
 }
@@ -1291,6 +1305,7 @@ pub fn off(s: &Session, fx: &mut dyn Effects, opt: &Options) -> Result<Vec<Strin
         )]);
     }
     let Some(saved) = saved else {
+        let _ = shield_restore(&s.display);
         if switch == Some(true) {
             s.set(SWITCH, "off")?;
         }
@@ -1300,7 +1315,8 @@ pub fn off(s: &Session, fx: &mut dyn Effects, opt: &Options) -> Result<Vec<Strin
         return Ok(vec!["studio off".into()]);
     };
     let mut lines = vec!["studio off".to_string()];
-    // In reverse order of `on`.
+    // In reverse order of `on`: the shield first (0.60).
+    lines.extend(shield_restore(&s.display));
     if let Some(argv) = &saved.picom {
         if opt.session_end {
             // The session stops the compositor itself on logout.
@@ -1357,6 +1373,22 @@ pub fn off(s: &Session, fx: &mut dyn Effects, opt: &Options) -> Result<Vec<Strin
     Ok(lines)
 }
 
+/// 0.60: the shield's lines for `on` and `status` (none when it is off).
+fn shield_lines(display: &str) -> Vec<String> {
+    let env = crate::shield::Env::system(display);
+    if !env.state.exists() {
+        return Vec::new();
+    }
+    crate::shield::describe(&env)
+}
+
+/// 0.60: put back what the shield changed (nothing when it is off).
+pub fn shield_restore(display: &str) -> Vec<String> {
+    let env = crate::shield::Env::system(display);
+    let _g = crate::shield::lock(&env);
+    crate::shield::restore(&env, &mut crate::shield::Real)
+}
+
 /// Human lines about what studio mode holds.
 pub fn describe(saved: &Saved) -> Vec<String> {
     let mut lines = Vec::new();
@@ -1410,6 +1442,7 @@ pub fn status(s: &Session) -> Result<Vec<String>> {
             if let Some(saved) = s.saved()? {
                 lines.extend(describe(&saved));
             }
+            lines.extend(shield_lines(&s.display));
             lines.extend(system_notes().into_iter().map(|n| format!("note: {n}")));
             Ok(lines)
         }

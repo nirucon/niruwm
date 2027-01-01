@@ -2,6 +2,27 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## Unreleased
+
+### Added
+
+- **Studio mode shields the audio programs from the desktop** (`[studio]
+  shield = true`, the default). While studio mode is on, every desktop
+  program gets nice 10 and its threads leave the audio core (the core
+  NIRUDAW runs its audio thread on, with its SMT siblings: CPUs 0 and 6
+  on othala, CPU 0 on studio; only on 4 cores or more), and systemd's
+  `app.slice` and `background.slice` get CPU weight 20. PipeWire,
+  WirePlumber, JACK, NIRUDAW, REAPER, Wine plugin hosts, other DAWs and
+  every program with a real-time thread keep their own, so REAPER on
+  JACK is covered as well as NIRUDAW. Programs started later are lowered
+  by the session daemon within 3 s. Everything is recorded per thread
+  and put back exactly when studio mode turns off, at logout, and by a
+  session daemon that finds a shield left by a crash. Without systemd
+  (Void) only nice and the audio core change. `niructl studio status`
+  shows it, `niructl studio shield status|apply|restore` works without a
+  display, `[studio] shield_cpus` ("auto", "off" or a list) and
+  `shield_exempt` adjust it. Tested by `tests/studio-shield.sh`.
+
 ## 0.59.1
 
 ### Fixed

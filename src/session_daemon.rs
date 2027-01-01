@@ -99,6 +99,11 @@ fn display_key() -> String {
     key[..16].to_string()
 }
 
+/// This session's display (the shield's state file is per display).
+fn display_name() -> String {
+    std::env::var("DISPLAY").unwrap_or_default()
+}
+
 fn runtime_dir() -> PathBuf {
     power_auto_path()
         .parent()
@@ -1094,6 +1099,8 @@ struct StudioWatch {
     pw_pid: Option<u32>,
     pw_look_at: Option<Instant>,
     pw_again: bool,
+    /// 0.60: the shield's memory between sweeps (studio mode on).
+    shield: crate::shield::Cache,
     _lock: fs::File,
 }
 
@@ -1120,6 +1127,7 @@ impl StudioWatch {
             pw_pid: None,
             pw_look_at: None,
             pw_again: false,
+            shield: crate::shield::Cache::default(),
             _lock: lock,
         };
         // Studio mode may be on already (the daemon started again); a
@@ -1127,6 +1135,11 @@ impl StudioWatch {
         w.look(x);
         if !w.on {
             set_root_text(&x.c, x.root, studio::XRUNS_PROP, None);
+            // 0.60: a shield left by a session daemon or niructl that
+            // ended while studio mode was on (a crash) is put back.
+            for l in studio::shield_restore(&display_name()) {
+                log(format!("studio: left from before: {l}"));
+            }
         }
         Ok(Some(w))
     }
@@ -1151,20 +1164,56 @@ impl StudioWatch {
                 studio::pipewire_pid(std::path::Path::new("/proc"), unsafe { libc::getuid() });
             self.pw_again = false;
             self.pw_look_at = Some(Instant::now() + PW_LOOK);
+            self.shield = crate::shield::Cache::default();
+            self.shield_sweep();
         } else {
             self.stop_xruns();
             self.restart_at = None;
             self.pw_look_at = None;
             self.pw_again = false;
+            // 0.60: `niructl studio off` put the shield back already;
+            // this covers a switch turned off any other way.
+            for l in studio::shield_restore(&display_name()) {
+                log(format!("studio: {l}"));
+            }
             // The warning is about this studio session only.
             set_root_text(&x.c, x.root, studio::XRUNS_PROP, None);
+        }
+    }
+
+    /// 0.60: lower the desktop programs started since the last sweep.
+    fn shield_sweep(&mut self) {
+        if !self.on || !self.cfg.shield {
+            return;
+        }
+        let env = crate::shield::Env::system(&display_name());
+        let Some(_g) = crate::shield::lock(&env) else {
+            return;
+        };
+        let pol = crate::shield::Policy::new(&env, &self.cfg.shield_cpus, &self.cfg.shield_exempt);
+        let s = crate::shield::sweep(&env, &pol, &mut crate::shield::Real, &mut self.shield);
+        if s.new > 0 || s.given_back > 0 {
+            log(format!(
+                "studio: shield: {} desktop programs lowered ({} new), {} audio programs given their own values back",
+                s.shielded, s.new, s.given_back
+            ));
         }
     }
 
     fn config_changed(&mut self) {
         if let Ok(c) = Config::load() {
             let watch = c.studio.xrun_watch;
+            if self.on && self.cfg.shield && !c.studio.shield {
+                for l in studio::shield_restore(&display_name()) {
+                    log(format!("studio: shield turned off: {l}"));
+                }
+            }
+            let shield_on = self.on && !self.cfg.shield && c.studio.shield;
             self.cfg = c.studio;
+            if shield_on {
+                self.shield = crate::shield::Cache::default();
+                self.shield_sweep();
+            }
             if self.on && !watch {
                 self.stop_xruns();
                 self.restart_at = None;
@@ -1346,6 +1395,7 @@ impl StudioWatch {
             if self.on {
                 self.look_pipewire(x);
                 self.look_holder(x);
+                self.shield_sweep();
             }
         }
     }
@@ -1411,6 +1461,18 @@ impl StudioWatch {
         if !self.on {
             return "studio mode off".into();
         }
+        let shield = if self.cfg.shield {
+            crate::shield::describe(&crate::shield::Env::system(&display_name()))
+                .first()
+                .map(|l| format!("; {l}"))
+                .unwrap_or_default()
+        } else {
+            "; shield off ([studio] shield)".into()
+        };
+        format!("{}{shield}", self.status_xruns())
+    }
+
+    fn status_xruns(&self) -> String {
         if self.reader.is_some() {
             format!(
                 "studio mode on; watching xruns ({} since it turned on, {} left out while the quantum settled)",

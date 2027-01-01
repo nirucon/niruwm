@@ -183,6 +183,62 @@ never a stack). `niructl studio xruns` prints it; `niructl studio xruns
 dismiss` (or the panel's *Dismiss*) removes it, and only xruns from then
 on count towards the next one. Studio mode ending removes it too, and a
 session daemon that starts with studio mode off removes one left over.
+
+### The real-time shield (0.60)
+
+With `[studio] shield = true` (the default) studio mode also shields the
+audio programs from the desktop (`src/shield.rs`). NIRUWM starts programs
+as its own children, so they share the login's `session-N.scope` with
+NIRUDAW and REAPER; that scope belongs to root, so a user can neither move
+them into cgroups of their own nor weight them there. The shield therefore
+works per thread, with plain system calls on the user's own processes:
+
+- every desktop program of this user gets nice 10 (`setpriority` per
+  thread; only a nice from 0 to 9 is raised, and only when the session's
+  `RLIMIT_NICE` allows giving it back, which the audio group's
+  `nice -19` limit does);
+- its CPU affinity leaves out the audio core: the core NIRUDAW gives its
+  audio thread (of the fast cores, the last-level cache group with the
+  most, its lowest core) with every SMT sibling, only on 4 cores or more
+  so the desktop keeps at least 3 CPUs (`[studio] shield_cpus`: "auto",
+  "off" or a list). othala (6 cores, 12 threads): CPUs 0 and 6; studio
+  (6 cores, no SMT): CPU 0. The user manager delegates only cpu, memory
+  and pids, so `AllowedCPUs` (cpuset) and `IOWeight` cannot be used;
+- systemd's `app.slice` (browsers put themselves there) and
+  `background.slice` get CPU weight 20 instead of 100 (`systemctl --user
+  set-property --runtime`), so PipeWire and WirePlumber in `session.slice`
+  win against them. Without systemd (Void) this part is skipped.
+
+Left alone: the names in `shield::EXEMPT` (PipeWire, WirePlumber, JACK,
+NIRUDAW, REAPER, Wine and `*.exe`, yabridge, Carla, Ardour, Bitwig,
+NIRUX's instruments and controller services, Xorg, NIRUWM, niructl, dbus)
+and `[studio] shield_exempt`, any process with a SCHED_FIFO/RR/DEADLINE
+thread (a JACK or PipeWire client that plays), a process with a negative
+nice, and other users' processes. A program a shielded one starts later
+(a browser tab, a compiler) inherits the lowered values and is recorded
+with its parent's values from before. An exempt program started from a
+shielded one (REAPER from a terminal) gets its own values back at the
+next sweep; NIRUDAW 1.17 does it itself at start, from
+`$XDG_RUNTIME_DIR/nirux-shield` (`nice=`, `reserved=`, `desktop=`), which
+the shield writes while it is on. A shielded program that later gets a
+real-time thread is given back.
+
+Everything is recorded before it is changed, per thread with the value
+before and the value set, in `$XDG_RUNTIME_DIR/niruwm-shield-DISPLAY.state`.
+`niructl studio off` (and `--session-end` at logout) puts it back and
+removes the file; a value someone changed meanwhile is left as it is. The
+session daemon sweeps every 3 s while studio mode is on (new processes
+only: one `/proc/PID/stat` read for the others), puts the shield back when
+studio mode goes off any other way, and puts back a state file it finds at
+start while studio mode is off (a crash). `niructl studio status` and
+`niructl session status` show it; `niructl studio shield
+status|apply|restore` works without an X display (tests, `nirux audio
+check`). For tests, `NIRUWM_SHIELD_ONLY_UNDER=PID` limits it to that
+process's descendants (and leaves the slices alone unless
+`NIRUWM_SHIELD_SLICES=1`), `NIRUWM_SHIELD_CGROUP=DIR` uses a fake cgroup
+tree and `NIRUWM_SHIELD_STATE=FILE` another state file. Tested by the
+`shield` unit tests (a fake `/proc`, sysfs and cgroup tree) and
+`tests/studio-shield.sh` (real processes, a private Xvfb).
 pw-top
 ends when studio mode ends, with the daemon (PR_SET_PDEATHSIG) and is
 started again 30 s after it stops by itself. Without pw-top (no PipeWire)
