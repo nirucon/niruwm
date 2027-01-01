@@ -7394,5 +7394,12 @@ fn studio_buffer_record_play_hold_and_restore() {
 
     let _ = wm.0.kill();
     let _ = wm.0.wait();
-    std::fs::remove_dir_all(dir).unwrap();
+    // A helper the session started may still write its last file while the
+    // folder goes: try again a few times, then give up quietly (cleanup only).
+    for _ in 0..20 {
+        if std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
