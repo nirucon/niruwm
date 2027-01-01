@@ -557,6 +557,11 @@ pub struct StudioConfig {
     /// 0.60: more program names (the process name, any case, a `*` at
     /// either end matches anything) that shielding leaves alone.
     pub shield_exempt: Vec<String>,
+    /// 0.60: the CPU at full speed while it is on (not on battery): the
+    /// energy preference `performance`, or the `performance` governor
+    /// where the CPU has no preference (`cpuperf.rs`). Put back exactly
+    /// afterwards. Needs NIRUX's udev rule for the audio group.
+    pub cpu_performance: bool,
 }
 
 /// 0.60: `[studio] shield_cpus`: `Ok(None)` for "auto", `Ok(Some(empty))`
@@ -993,6 +998,7 @@ impl Default for StudioConfig {
             shield: true,
             shield_cpus: "auto".into(),
             shield_exempt: Vec::new(),
+            cpu_performance: true,
         }
     }
 }

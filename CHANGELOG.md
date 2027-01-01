@@ -22,6 +22,22 @@ Earlier versions are described in their release notes and commit messages.
   shows it, `niructl studio shield status|apply|restore` works without a
   display, `[studio] shield_cpus` ("auto", "off" or a list) and
   `shield_exempt` adjust it. Tested by `tests/studio-shield.sh`.
+- **Studio mode runs the CPU at full speed** (`[studio] cpu_performance
+  = true`, the default). A CPU that clocks down between audio blocks
+  makes every block after a pause run long: on othala (intel_pstate,
+  powersave with the energy preference balance_performance) the worst
+  block at 128 frames went from 139 % to 77 % of the block at
+  performance. power-profiles-daemon already does that through
+  `power_profile = "performance"`; where the daemon does not run (Void,
+  Arch without it) studio mode now sets every CPU's energy preference to
+  performance itself, or the performance governor where a CPU has no
+  preference, and puts back exactly what it found at studio off, at
+  logout, and from a session daemon that finds the state of a crash. A
+  value changed by someone else meanwhile is left. Not on battery. The
+  files are root's: NIRUX 0.15.96 installs a udev rule that gives the
+  audio group write access (no sudo at run time); without it the status
+  says so. `niructl studio status` shows it. Tested by the `cpuperf`
+  unit tests and `tests/studio-cpu.sh`.
 - **Studio mode forces the DAW's project rate while it holds the
   buffer.** A player with a 44.1 kHz file switched PipeWire's graph to
   44.1 kHz (`clock.allowed-rates`), and a 48 kHz NIRUDAW project opened

@@ -1140,6 +1140,9 @@ impl StudioWatch {
             for l in studio::shield_restore(&display_name()) {
                 log(format!("studio: left from before: {l}"));
             }
+            for l in studio::cpu_restore(&display_name()) {
+                log(format!("studio: left from before: {l}"));
+            }
         }
         Ok(Some(w))
     }
@@ -1176,6 +1179,9 @@ impl StudioWatch {
             for l in studio::shield_restore(&display_name()) {
                 log(format!("studio: {l}"));
             }
+            for l in studio::cpu_restore(&display_name()) {
+                log(format!("studio: {l}"));
+            }
             // The warning is about this studio session only.
             set_root_text(&x.c, x.root, studio::XRUNS_PROP, None);
         }
@@ -1208,6 +1214,15 @@ impl StudioWatch {
                     log(format!("studio: shield turned off: {l}"));
                 }
             }
+            if self.on && self.cfg.cpu_performance && !c.studio.cpu_performance {
+                for l in studio::cpu_restore(&display_name()) {
+                    log(format!("studio: cpu_performance turned off: {l}"));
+                }
+            } else if self.on && !self.cfg.cpu_performance && c.studio.cpu_performance {
+                for l in studio::cpu_apply(&display_name()) {
+                    log(format!("studio: cpu_performance turned on: {l}"));
+                }
+            }
             let shield_on = self.on && !self.cfg.shield && c.studio.shield;
             self.cfg = c.studio;
             if shield_on {
@@ -1237,6 +1252,11 @@ impl StudioWatch {
         match studio::plugged_in(&s, &self.cfg, &mut StudioEffects) {
             Ok(Some(line)) => {
                 log(format!("studio: charger plugged in: {line}"));
+                if self.cfg.cpu_performance {
+                    for l in studio::cpu_apply(&s.display) {
+                        log(format!("studio: charger plugged in: {l}"));
+                    }
+                }
                 notice(Notice {
                     summary: format!("Studio mode: {line}"),
                     detail: "The charger is plugged in.".into(),

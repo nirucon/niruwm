@@ -18,6 +18,8 @@ mod bindings;
 mod config;
 #[path = "../config_tools.rs"]
 mod config_tools;
+#[path = "../cpuperf.rs"]
+mod cpuperf;
 #[path = "../ctl/auto_reload.rs"]
 mod ctl_auto_reload;
 #[path = "../ctl/brightness.rs"]
