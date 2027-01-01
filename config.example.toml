@@ -782,6 +782,12 @@ hide_on_focus_loss = false
 #                                # cores or more), "off", or a list "0,6"
 # shield_exempt = []             # more program names the shield leaves
 #                                # alone (any case, * at either end)
+# cpu_performance = true         # 0.60: the CPU at full speed while on (not
+#                                # on battery): energy preference
+#                                # "performance", or the performance governor
+#                                # where there is none; put back afterwards
+#                                # (NIRUX's udev rule lets the audio group
+#                                # write it)
 #
 # The buffer while studio mode is on (NIRUWM 0.59): `niructl studio buffer`
 # shows it and who chose it; `niructl studio buffer record|play|toggle|N`

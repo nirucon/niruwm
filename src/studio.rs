@@ -1307,10 +1307,18 @@ pub fn on(
             &mut Default::default(),
         );
     }
+    // 0.60: the CPU at full speed (not on battery: the battery profile
+    // is kept there).
+    let cpu = if cfg.cpu_performance && fx.power_source() != "battery" {
+        crate::cpuperf::apply(&crate::cpuperf::Env::system(&s.display))
+    } else {
+        Vec::new()
+    };
     s.set(SWITCH, "on")?;
     lines.push("studio on".into());
     lines.extend(describe(&saved));
     lines.extend(shield_lines(&s.display));
+    lines.extend(cpu);
     lines.extend(system_notes().into_iter().map(|n| format!("note: {n}")));
     Ok(lines)
 }
@@ -1329,6 +1337,7 @@ pub fn off(s: &Session, fx: &mut dyn Effects, opt: &Options) -> Result<Vec<Strin
     }
     let Some(saved) = saved else {
         let _ = shield_restore(&s.display);
+        let _ = cpu_restore(&s.display);
         if switch == Some(true) {
             s.set(SWITCH, "off")?;
         }
@@ -1338,7 +1347,8 @@ pub fn off(s: &Session, fx: &mut dyn Effects, opt: &Options) -> Result<Vec<Strin
         return Ok(vec!["studio off".into()]);
     };
     let mut lines = vec!["studio off".to_string()];
-    // In reverse order of `on`: the shield first (0.60).
+    // In reverse order of `on`: the CPU and the shield first (0.60).
+    lines.extend(cpu_restore(&s.display));
     lines.extend(shield_restore(&s.display));
     if let Some(argv) = &saved.picom {
         if opt.session_end {
@@ -1416,6 +1426,18 @@ pub fn shield_restore(display: &str) -> Vec<String> {
     crate::shield::restore(&env, &mut crate::shield::Real)
 }
 
+/// 0.60: put back the CPU's energy preference or governor (nothing when
+/// studio mode changed none).
+pub fn cpu_restore(display: &str) -> Vec<String> {
+    crate::cpuperf::restore(&crate::cpuperf::Env::system(display))
+}
+
+/// 0.60: the CPU at full speed now (`[studio] cpu_performance` changed
+/// while studio mode is on, the charger plugged in).
+pub fn cpu_apply(display: &str) -> Vec<String> {
+    crate::cpuperf::apply(&crate::cpuperf::Env::system(display))
+}
+
 /// Human lines about what studio mode holds.
 pub fn describe(saved: &Saved) -> Vec<String> {
     let mut lines = Vec::new();
@@ -1478,6 +1500,9 @@ pub fn status(s: &Session) -> Result<Vec<String>> {
                 lines.extend(describe(&saved));
             }
             lines.extend(shield_lines(&s.display));
+            lines.extend(crate::cpuperf::describe(&crate::cpuperf::Env::system(
+                &s.display,
+            )));
             lines.extend(system_notes().into_iter().map(|n| format!("note: {n}")));
             Ok(lines)
         }
