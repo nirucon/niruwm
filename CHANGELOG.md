@@ -2,6 +2,16 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## Unreleased
+
+### Changed
+
+- NIRUBAR's new `buffer` module joins the default bar modules after
+  `xruns`: while studio mode forces the buffer it shows `REC 128` or
+  `PLAY 256`, and its panel says who decides it and switches the size
+  (`niructl studio buffer toggle`). It needs NIRUBAR 0.50 or later; an
+  older bar skips the name with a warning.
+
 ## 0.59.1
 
 ### Fixed

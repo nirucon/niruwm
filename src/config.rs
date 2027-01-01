@@ -2033,6 +2033,7 @@ impl Default for Bar {
                 "dnd".into(),
                 "awake".into(),
                 "xruns".into(),
+                "buffer".into(),
                 "powerhog".into(),
                 "battery".into(),
                 "updates".into(),
