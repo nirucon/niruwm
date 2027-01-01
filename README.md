@@ -492,6 +492,9 @@ records" (exit status 1) until the holder lets go; by hand always wins,
 and `record` by hand holds it for you (REAPER) until `play` or `release`.
 `daw_buffer = false` keeps `pipewire_quantum` whatever NIRUDAW asks. When
 studio mode is off the command says so and the DAW's own request applies.
+NIRUBAR's `buffer` module (in the default list after `xruns`) shows the
+buffer while studio mode forces it, as `REC 128` or `PLAY 256`; its panel
+says who decides it and switches the size, and a middle click toggles.
 
 REAPER in JACK mode (PipeWire) records at `pipewire_quantum`; to mix at a
 larger buffer run `niructl studio buffer play`, or bind the action:
