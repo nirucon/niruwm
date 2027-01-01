@@ -75,6 +75,14 @@ until_true '[ -d "$XDG_RUNTIME_DIR/niruwm" ] && ls "$XDG_RUNTIME_DIR/niruwm" | g
 "$BIN" studio on > "$T/on.out" 2>&1 || fail "studio on: $(cat "$T/on.out")"
 rate() { sed -n 's/^clock.force-rate //p' "$T/pw"; }
 [ "$(forced)" = 128 ] || fail "studio on forced $(forced), not 128"
+# fixaudio restarted PipeWire: its settings start empty. `studio reapply`
+# forces the buffer again at once.
+sed -i 's/^clock.force-quantum .*/clock.force-quantum 0/' "$T/pw"
+"$BIN" studio reapply > "$T/re.out" 2>&1 || fail "reapply: $(cat "$T/re.out")"
+[ "$(forced)" = 128 ] || fail "reapply forced $(forced), not 128: $(cat "$T/re.out")"
+"$BIN" studio reapply > "$T/re2.out" 2>&1 || fail "second reapply: $(cat "$T/re2.out")"
+[ "$(forced)" = 128 ] || fail "a second reapply changed the buffer to $(forced)"
+echo 'PASS: studio reapply forces the buffer again after a PipeWire restart'
 
 # A player left the graph at 44.1 kHz. NIRUDAW holds the buffer with its
 # project's rate: PipeWire's rate is forced to it.

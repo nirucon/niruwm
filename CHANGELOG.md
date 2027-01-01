@@ -37,6 +37,10 @@ Earlier versions are described in their release notes and commit messages.
 
 ### Changed
 
+- `niructl studio reapply`: forces studio mode's buffer and rate again at
+  once after PipeWire was restarted by hand (NIRUX `fixaudio` runs it),
+  instead of at the session daemon's next look. With studio mode off it
+  does nothing.
 - ML Studio (WM_CLASS `ml-studio`) is a known DAW: it is in the default
   `[studio] daw_classes`, so its window turns studio mode on and stays
   opaque, the studio shield leaves it alone, and it never counts as a

@@ -416,7 +416,9 @@ enabled = false   # remember nothing; Super+Shift+T does nothing
 
 ### Studio mode
 
-One switch for recording sessions: `niructl studio on|off|toggle|status`, the
+One switch for recording sessions: `niructl studio on|off|toggle|status`
+(`reapply` forces its buffer and rate again after PipeWire was restarted by
+hand, as `fixaudio` does), the
 `studio_toggle` key action, or *Studio mode* in the launcher. While it is on
 the screen saver, idle lock and display-off wait (for this session only),
 Do Not Disturb is on, picom is stopped, the power profile is `performance`

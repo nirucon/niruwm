@@ -107,7 +107,7 @@ display list [--json]|save NAME|save-json NAME|preview NAME [SECONDS]|preview-js
 action list [--json]|save NAME -- CMD [ARG...]|run NAME|delete NAME|rename OLD NEW|pin NAME|unpin NAME | \
 layout show|save | \
 scratchpad [N] [toggle|show|hide]|send N|unscratch|list [--json] | \
-urgent [list|--json|focus] | swallow on|off|toggle|status | studio on|off|toggle|status|xruns [dismiss] | \
+urgent [list|--json|focus] | swallow on|off|toggle|status | studio on|off|toggle|status|reapply|xruns [dismiss] | \
 present on [--pid PID]|off|status | \
 powerprofile status|list|set NAME|next|auto|watch | \
 do ACTION [ARG...]|do goto MONITOR TAG [WINDOW]|do --list [--json] | \

@@ -1491,7 +1491,7 @@ pub fn command(
     args: &[String],
     fx: &mut dyn Effects,
 ) -> Result<()> {
-    const HELP: &str = "Usage: niructl studio on|off|toggle|status [--auto] [--quiet]\n       niructl studio buffer [record|play|toggle|FRAMES|release] [--by NAME] [--recording] [--force] [--rate HZ]\n       niructl studio shield [status|apply|restore]";
+    const HELP: &str = "Usage: niructl studio on|off|toggle|status|reapply [--auto] [--quiet]\n       niructl studio buffer [record|play|toggle|FRAMES|release] [--by NAME] [--recording] [--force] [--rate HZ]\n       niructl studio shield [status|apply|restore]";
     let display = std::env::var("DISPLAY").unwrap_or_default();
     let s = Session { c, root, display };
     let flag = |f: &str| args.iter().any(|a| a == f);
@@ -1527,6 +1527,21 @@ pub fn command(
             buffer(&s, &cfg(), fx, &ask)?
         }
         "status" => status(&s)?,
+        // After a restart of PipeWire by hand (`fixaudio`): force studio
+        // mode's buffer and rate again now instead of at the session
+        // daemon's next look.
+        "reapply" => {
+            if s.switch()? != Some(true) {
+                vec!["studio off; nothing to apply".into()]
+            } else {
+                let lines = pipewire_restarted(&s, fx)?;
+                if lines.is_empty() {
+                    vec!["studio on; nothing forced to apply again".into()]
+                } else {
+                    lines
+                }
+            }
+        }
         "on" => on(&s, &cfg(), fx, &opt)?,
         "off" => off(&s, fx, &opt)?,
         "toggle" => {
