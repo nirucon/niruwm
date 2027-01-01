@@ -327,7 +327,7 @@ previous settings in effect.
 | `[bar]` | NIRUBAR modules and appearance (see the [NIRUBAR docs](https://github.com/nirucon/nirubar)) |
 | `[scratchpad]`, `[[scratchpad.slot]]` | Default scratchpad command and size, `hide_on_focus_loss`, numbered slots |
 | `[swallow]` | Window swallowing: `enabled` (default `true`), `terminals`, `exclude` |
-| `[studio]` | Studio mode: `idle`, `dnd`, `compositor` (default `true`), `power_profile` (`performance`, on AC power), `power_profile_battery` (`keep`), `pipewire_quantum` (`256`, the record buffer; 0 keeps), `pipewire_quantum_play` (`0`: the same), `daw_buffer` (`true`), `pipewire_rate` (`0`, keeps), `auto_enable` (`true`), `daw_classes` (REAPER, Bitwig Studio, Ardour, Carla, Qtractor, Renoise, LMMS, Zrythm, nirudaw), `daw_opaque` (`true`: DAW and plugin windows opaque and without shadow), `battery_notice` (`true`), `xrun_watch` (`true`), `xrun_limit` (`3`), `xrun_window_seconds` (`30`), `xrun_grace_seconds` (`10`) |
+| `[studio]` | Studio mode: `idle`, `dnd`, `compositor` (default `true`), `power_profile` (`performance`, on AC power), `power_profile_battery` (`keep`), `pipewire_quantum` (`256`, the record buffer; 0 keeps), `pipewire_quantum_play` (`0`: the same), `daw_buffer` (`true`), `pipewire_rate` (`0`, keeps), `auto_enable` (`true`), `daw_classes` (REAPER, Bitwig Studio, Ardour, Carla, Qtractor, Renoise, LMMS, Zrythm, nirudaw, ml-studio), `daw_opaque` (`true`: DAW and plugin windows opaque and without shadow), `battery_notice` (`true`), `xrun_watch` (`true`), `xrun_limit` (`3`), `xrun_window_seconds` (`30`), `xrun_grace_seconds` (`10`) |
 | `[[rules]]` | Window rules: `class`, `workspace` (counted from 0), `floating`, `center`, `sticky`, opacity |
 | `[[keys]]` | Key bindings; an entry with the same keys replaces a default, `action = "unbind"` removes one; an optional `description` is shown in the cheat sheet |
 
@@ -540,7 +540,7 @@ inside. NIRUWM handles them like this, whether studio mode is on or not:
   windows that redraw 30 to 60 times a second over a busy DAW flickered.
 
 `daw_classes` (REAPER, Bitwig Studio, Ardour, Carla, Qtractor, Renoise, LMMS,
-Zrythm and NIRUDAW unless set) chooses the programs, and every window that belongs
+Zrythm, NIRUDAW and ML Studio unless set) chooses the programs, and every window that belongs
 to one counts. `daw_opaque = false` leaves them to picom's settings. Studio
 mode with `compositor = true` stops picom altogether while you record, and
 with `auto_enable = true` (the default) REAPER opening turns studio mode on.

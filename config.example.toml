@@ -757,7 +757,8 @@ hide_on_focus_loss = false
 #                                # 176400, 192000); 0 leaves it alone
 # auto_enable = true             # turn on when a DAW window appears
 # daw_classes = ["REAPER", "Bitwig Studio", "Ardour", "Carla", "Qtractor",
-#                "Renoise", "LMMS", "Zrythm", "nirudaw"]  # DAW windows
+#                "Renoise", "LMMS", "Zrythm", "nirudaw",
+#                "ml-studio"]    # DAW windows
 #                                # (WM_CLASS)
 # daw_opaque = true              # DAW windows opaque, without shadow
 # battery_notice = true          # on battery: one notice asking for the

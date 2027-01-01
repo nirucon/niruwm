@@ -83,6 +83,7 @@ pub const EXEMPT: &[&str] = &[
     "qtractor",
     "renoise",
     "lmms",
+    "ml-studio*",
     "hydrogen",
     "guitarix*",
     // NIRUX instruments and controllers.
@@ -1614,6 +1615,15 @@ mod tests {
         assert!(matches("a2jack-bridge", &p));
         assert!(!matches("thunderbird", &p));
         assert!(!matches("", &p));
+    }
+
+    #[test]
+    fn the_default_list_keeps_every_daw() {
+        let p: Vec<String> = EXEMPT.iter().map(|s| s.to_string()).collect();
+        for daw in ["nirudaw", "reaper", "ml-studio", "ardour", "bitwig-studio"] {
+            assert!(matches(daw, &p), "{daw} is exempt");
+        }
+        assert!(!matches("helium", &p));
     }
 
     #[test]

@@ -821,6 +821,7 @@ pub const AUTO_MEETING_IGNORE: &[&str] = &[
     "renoise",
     "lmms",
     "zrythm",
+    "ml-studio",
     "musescore",
     "hydrogen",
     "guitarix",
@@ -966,6 +967,7 @@ pub const DAW_CLASSES: &[&str] = &[
     "LMMS",
     "Zrythm",
     "nirudaw",
+    "ml-studio",
 ];
 
 impl Default for StudioConfig {

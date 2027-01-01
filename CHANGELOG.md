@@ -37,6 +37,11 @@ Earlier versions are described in their release notes and commit messages.
 
 ### Changed
 
+- ML Studio (WM_CLASS `ml-studio`) is a known DAW: it is in the default
+  `[studio] daw_classes`, so its window turns studio mode on and stays
+  opaque, the studio shield leaves it alone, and it never counts as a
+  meeting.
+
 - NIRUBAR's new `buffer` module joins the default bar modules after
   `xruns`: while studio mode forces the buffer it shows `REC 128` or
   `PLAY 256`, and its panel says who decides it and switches the size

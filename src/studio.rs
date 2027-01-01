@@ -2060,6 +2060,8 @@ mod tests {
         assert!(d.is_daw("carla\0Carla\0"));
         // NIRUDAW names its window "nirudaw" (instance and class).
         assert!(d.is_daw("nirudaw\0nirudaw\0"));
+        // ML Studio (the owner's third DAW) names its window "ml-studio".
+        assert!(d.is_daw("ml-studio\0ml-studio\0"));
         assert!(!d.is_daw("helium\0Helium\0"));
         assert!(!d.is_daw("carla-notes\0Notes\0"));
         assert!(d.daw_opaque, "DAW windows are opaque by default");
