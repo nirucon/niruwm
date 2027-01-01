@@ -62,6 +62,8 @@ mod session_daemon;
 #[path = "../session_state.rs"]
 #[allow(dead_code)] // niructl reads the list, it never writes one
 mod session_state;
+#[path = "../shield.rs"]
+mod shield;
 #[path = "../studio.rs"]
 mod studio;
 #[path = "../subscribe.rs"]
@@ -10642,6 +10644,11 @@ fn run() -> Result<()> {
             | "kvm"
     ) {
         return offline(cmd);
+    }
+    // 0.60: the real-time shield by hand needs no X display (tests,
+    // `nirux audio check`).
+    if cmd == "studio" && args.get(1).map(String::as_str) == Some("shield") {
+        return shield::command(args.get(2..).unwrap_or_default()).map_err(Into::into);
     }
     // The reload after an update (NIRUWM 0.52); status works without X.
     if cmd == "auto-reload" {

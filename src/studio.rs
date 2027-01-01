@@ -83,6 +83,12 @@ pub struct Saved {
     /// its size back within a few seconds, and a request no longer waits
     /// for it.
     pub buffer_pid: u32,
+    /// 0.60 rate: `(previous, forced)` PipeWire `clock.force-rate` while a
+    /// program holds the buffer with its project's rate
+    /// (`NIRUX_BUFFER_RATE`), and that program. Put back when it lets go,
+    /// is gone, or studio mode turns off.
+    pub held_rate: Option<(String, String)>,
+    pub held_rate_by: String,
     /// Short notes about items that were skipped, for `status`.
     pub notes: Vec<String>,
 }
@@ -155,6 +161,14 @@ impl Saved {
         if self.buffer_pid != 0 {
             out.push_str(&format!("buffer_pid={}\n", self.buffer_pid));
         }
+        if let Some((before, now)) = &self.held_rate {
+            out.push_str(&format!(
+                "held_rate_prev={}\nheld_rate_set={}\nheld_rate_by={}\n",
+                clean(before),
+                clean(now),
+                clean(&self.held_rate_by)
+            ));
+        }
         for note in &self.notes {
             out.push_str(&format!("note={}\n", clean(note)));
         }
@@ -167,6 +181,7 @@ impl Saved {
         let mut prev = None;
         let mut set = None;
         let mut pairs: [(Option<String>, Option<String>); 2] = Default::default();
+        let mut held: (Option<String>, Option<String>) = Default::default();
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -196,6 +211,9 @@ impl Saved {
                 "buffer_kind" => saved.buffer_kind = value.to_string(),
                 "buffer_rec" => saved.buffer_rec = value == "1",
                 "buffer_pid" => saved.buffer_pid = value.parse().unwrap_or(0),
+                "held_rate_prev" => held.0 = Some(value.to_string()),
+                "held_rate_set" => held.1 = Some(value.to_string()),
+                "held_rate_by" => saved.held_rate_by = value.to_string(),
                 _ => {}
             }
         }
@@ -211,6 +229,10 @@ impl Saved {
         };
         saved.quantum = pair(quantum);
         saved.rate = pair(rate);
+        saved.held_rate = pair(held);
+        if saved.held_rate.is_none() {
+            saved.held_rate_by.clear();
+        }
         version.then_some(saved)
     }
 }
@@ -688,7 +710,7 @@ pub fn pw_restore(fx: &mut dyn Effects, key: &str, before: &str, set: &str) -> S
 pub fn pw_reforce(saved: &Saved, fx: &mut dyn Effects) -> std::result::Result<Vec<String>, String> {
     let wanted: Vec<(&str, &str)> = [
         (FORCE_QUANTUM, saved.quantum.as_ref()),
-        (FORCE_RATE, saved.rate.as_ref()),
+        (FORCE_RATE, saved.held_rate.as_ref().or(saved.rate.as_ref())),
     ]
     .into_iter()
     .filter_map(|(k, v)| v.map(|(_, set)| (k, set.as_str())))
@@ -752,6 +774,7 @@ pub fn holder_left(
         recording: false,
         force: false,
         pid: None,
+        rate: None,
     };
     let lines = buffer(s, cfg, fx, &ask).map_err(|e| e.to_string())?;
     Ok(Some(format!(
@@ -1271,9 +1294,23 @@ pub fn on(
         }
         s.save(&saved)?;
     }
+    if cfg.shield {
+        // 0.60: desktop programs step aside (the session daemon keeps
+        // lowering the ones started later).
+        let env = crate::shield::Env::system(&s.display);
+        let _g = crate::shield::lock(&env);
+        let pol = crate::shield::Policy::new(&env, &cfg.shield_cpus, &cfg.shield_exempt);
+        crate::shield::sweep(
+            &env,
+            &pol,
+            &mut crate::shield::Real,
+            &mut Default::default(),
+        );
+    }
     s.set(SWITCH, "on")?;
     lines.push("studio on".into());
     lines.extend(describe(&saved));
+    lines.extend(shield_lines(&s.display));
     lines.extend(system_notes().into_iter().map(|n| format!("note: {n}")));
     Ok(lines)
 }
@@ -1291,6 +1328,7 @@ pub fn off(s: &Session, fx: &mut dyn Effects, opt: &Options) -> Result<Vec<Strin
         )]);
     }
     let Some(saved) = saved else {
+        let _ = shield_restore(&s.display);
         if switch == Some(true) {
             s.set(SWITCH, "off")?;
         }
@@ -1300,7 +1338,8 @@ pub fn off(s: &Session, fx: &mut dyn Effects, opt: &Options) -> Result<Vec<Strin
         return Ok(vec!["studio off".into()]);
     };
     let mut lines = vec!["studio off".to_string()];
-    // In reverse order of `on`.
+    // In reverse order of `on`: the shield first (0.60).
+    lines.extend(shield_restore(&s.display));
     if let Some(argv) = &saved.picom {
         if opt.session_end {
             // The session stops the compositor itself on logout.
@@ -1314,7 +1353,11 @@ pub fn off(s: &Session, fx: &mut dyn Effects, opt: &Options) -> Result<Vec<Strin
         }
     }
     // PipeWire can outlive the X session (a systemd user service), so the
-    // session end puts the forced values back too.
+    // session end puts the forced values back too. A program's project
+    // rate first (0.60), then studio mode's own.
+    if let Some((before, set)) = &saved.held_rate {
+        lines.push(pw_restore(fx, FORCE_RATE, before, set));
+    }
     if let Some((before, set)) = &saved.rate {
         lines.push(pw_restore(fx, FORCE_RATE, before, set));
     }
@@ -1357,6 +1400,22 @@ pub fn off(s: &Session, fx: &mut dyn Effects, opt: &Options) -> Result<Vec<Strin
     Ok(lines)
 }
 
+/// 0.60: the shield's lines for `on` and `status` (none when it is off).
+fn shield_lines(display: &str) -> Vec<String> {
+    let env = crate::shield::Env::system(display);
+    if !env.state.exists() {
+        return Vec::new();
+    }
+    crate::shield::describe(&env)
+}
+
+/// 0.60: put back what the shield changed (nothing when it is off).
+pub fn shield_restore(display: &str) -> Vec<String> {
+    let env = crate::shield::Env::system(display);
+    let _g = crate::shield::lock(&env);
+    crate::shield::restore(&env, &mut crate::shield::Real)
+}
+
 /// Human lines about what studio mode holds.
 pub fn describe(saved: &Saved) -> Vec<String> {
     let mut lines = Vec::new();
@@ -1378,6 +1437,14 @@ pub fn describe(saved: &Saved) -> Vec<String> {
     }
     if saved.quantum.is_some() && !saved.buffer_by.is_empty() {
         lines.push(buffer_holder_line(saved));
+    }
+    if let Some((before, now)) = &saved.held_rate {
+        lines.push(format!(
+            "PipeWire rate: {} {} (was {})",
+            pw_describe(FORCE_RATE, now),
+            rate_whose(&saved.held_rate_by),
+            pw_describe(FORCE_RATE, before)
+        ));
     }
     if let Some((before, now)) = &saved.rate {
         lines.push(format!(
@@ -1410,6 +1477,7 @@ pub fn status(s: &Session) -> Result<Vec<String>> {
             if let Some(saved) = s.saved()? {
                 lines.extend(describe(&saved));
             }
+            lines.extend(shield_lines(&s.display));
             lines.extend(system_notes().into_iter().map(|n| format!("note: {n}")));
             Ok(lines)
         }
@@ -1423,7 +1491,7 @@ pub fn command(
     args: &[String],
     fx: &mut dyn Effects,
 ) -> Result<()> {
-    const HELP: &str = "Usage: niructl studio on|off|toggle|status [--auto] [--quiet]\n       niructl studio buffer [record|play|toggle|FRAMES|release] [--by NAME] [--recording] [--force]";
+    const HELP: &str = "Usage: niructl studio on|off|toggle|status [--auto] [--quiet]\n       niructl studio buffer [record|play|toggle|FRAMES|release] [--by NAME] [--recording] [--force] [--rate HZ]\n       niructl studio shield [status|apply|restore]";
     let display = std::env::var("DISPLAY").unwrap_or_default();
     let s = Session { c, root, display };
     let flag = |f: &str| args.iter().any(|a| a == f);
@@ -1452,6 +1520,9 @@ pub fn command(
                     .ok()
                     .and_then(|v| v.trim().parse::<u32>().ok())
                     .filter(|p| *p > 0);
+                if ask.rate.is_none() {
+                    ask.rate = buffer_rate(std::env::var(BUFFER_RATE_ENV).ok().as_deref());
+                }
             }
             buffer(&s, &cfg(), fx, &ask)?
         }
@@ -1505,6 +1576,23 @@ pub struct BufferAsk {
     /// 0.59.1: the asking program's process (`NIRUX_BUFFER_PID`, set by
     /// NIRUDAW 1.16.2 and later): its hold ends when it is gone.
     pub pid: Option<u32>,
+    /// 0.60 rate: the asking program's project rate (`NIRUX_BUFFER_RATE`,
+    /// set by NIRUDAW 1.17): PipeWire's rate is forced to it while the
+    /// program holds the buffer.
+    pub rate: Option<u32>,
+}
+
+/// The environment variable a program sets on `niructl studio buffer`
+/// to name its project's sample rate.
+pub const BUFFER_RATE_ENV: &str = "NIRUX_BUFFER_RATE";
+
+/// A sample rate from `NIRUX_BUFFER_RATE` (None: not set, 0 or not a rate).
+pub fn buffer_rate(text: Option<&str>) -> Option<u32> {
+    text?
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|r| (8_000..=768_000).contains(r))
 }
 
 /// The environment variable a program sets on `niructl studio buffer`
@@ -1527,6 +1615,7 @@ impl BufferAsk {
             recording: false,
             force: false,
             pid: None,
+            rate: None,
         };
         let mut it = words.iter();
         while let Some(w) = it.next() {
@@ -1541,6 +1630,13 @@ impl BufferAsk {
                 }
                 "--recording" => ask.recording = true,
                 "--force" => ask.force = true,
+                // 0.60 rate: PipeWire's rate while this hold lasts (REAPER
+                // by hand, reaper-suite; NIRUDAW names it in the env).
+                "--rate" => {
+                    let r = it.next().ok_or("--rate needs a sample rate")?;
+                    ask.rate =
+                        Some(buffer_rate(Some(r)).ok_or(format!("--rate {r}: not a sample rate"))?);
+                }
                 "--quiet" => {}
                 "show" | "status" => ask.what = BufferWhat::Show,
                 "record" | "rec" => ask.what = BufferWhat::Record,
@@ -1578,7 +1674,11 @@ pub fn frames_words(frames: &str, rate: u32) -> String {
 }
 
 fn holder_words(saved: &Saved) -> String {
-    match saved.buffer_by.as_str() {
+    holder_name(&saved.buffer_by)
+}
+
+fn holder_name(by: &str) -> String {
+    match by {
         "" | "studio" => "studio mode".into(),
         "you" => "you (by hand)".into(),
         "nirudaw" => "NIRUDAW".into(),
@@ -1700,7 +1800,16 @@ pub fn buffer(
         }
         BufferWhat::Release => {
             if holder != by && ask.by.is_some() {
-                // Not ours: nothing to let go.
+                // Not ours: nothing to let go but our project rate.
+                if saved.held_rate.is_some() && saved.held_rate_by == by {
+                    let line = let_go_rate(fx, &mut saved);
+                    s.save(&saved)?;
+                    return Ok(vec![
+                        format!("buffer {now}"),
+                        format!("left as it is: {}", buffer_holder_line(&saved)),
+                        line,
+                    ]);
+                }
                 return Ok(vec![
                     format!("buffer {now}"),
                     format!("left as it is: {}", buffer_holder_line(&saved)),
@@ -1736,13 +1845,81 @@ pub fn buffer(
         saved.buffer_rec = ask.recording || (ask.by.is_none() && kind == "record");
     }
     saved.buffer_kind = kind.into();
+    // 0.60 rate: the holder's project rate, or the old rate back.
+    let rate_line = if ask.what == BufferWhat::Release {
+        saved
+            .held_rate
+            .is_some()
+            .then(|| let_go_rate(fx, &mut saved))
+    } else {
+        ask.rate.map(|r| {
+            hold_rate(
+                fx,
+                &pairs,
+                &mut saved,
+                ask.by.as_deref().unwrap_or("you"),
+                r,
+            )
+        })
+    };
     s.save(&saved)?;
-    Ok(vec![
+    let mut lines = vec![
         format!("buffer {value}"),
         format!("forced: {}", frames_words(&value, rate)),
         buffer_holder_line(&saved),
         sizes,
-    ])
+    ];
+    lines.extend(rate_line);
+    Ok(lines)
+}
+
+/// 0.60 rate: force PipeWire's rate to the holder's project rate `r`,
+/// remembering the value before the first hold.
+pub fn hold_rate(
+    fx: &mut dyn Effects,
+    pairs: &[(String, String)],
+    saved: &mut Saved,
+    who: &str,
+    r: u32,
+) -> String {
+    let value = r.to_string();
+    let now = pw_value(pairs, FORCE_RATE);
+    let now = if now.is_empty() { "0".to_string() } else { now };
+    if now != value {
+        if let Err(e) = fx.pw_set(FORCE_RATE, &value) {
+            return format!("rate: {e}");
+        }
+    }
+    let before = match saved.held_rate.take() {
+        Some((b, _)) => b,
+        None => now,
+    };
+    saved.held_rate = Some((before.clone(), value.clone()));
+    saved.held_rate_by = who.to_string();
+    format!(
+        "rate: {} {} (was {})",
+        pw_describe(FORCE_RATE, &value),
+        rate_whose(who),
+        pw_describe(FORCE_RATE, &before)
+    )
+}
+
+/// "for NIRUDAW's project", "chosen by you (by hand)".
+fn rate_whose(who: &str) -> String {
+    if who == "you" {
+        "chosen by you (by hand)".into()
+    } else {
+        format!("for {}'s project", holder_name(who))
+    }
+}
+
+/// 0.60 rate: the rate before the holder's project rate, back.
+pub fn let_go_rate(fx: &mut dyn Effects, saved: &mut Saved) -> String {
+    let Some((before, set)) = saved.held_rate.take() else {
+        return String::new();
+    };
+    saved.held_rate_by.clear();
+    pw_restore(fx, FORCE_RATE, &before, &set)
 }
 
 #[cfg(test)]
@@ -1768,6 +1945,8 @@ mod tests {
             buffer_kind: "record".into(),
             buffer_rec: true,
             buffer_pid: 31337,
+            held_rate: Some(("0".into(), "48000".into())),
+            held_rate_by: "nirudaw".into(),
             notes: vec!["a note".into()],
         };
         assert_eq!(Saved::parse(&saved.format()), Some(saved));
@@ -1939,6 +2118,74 @@ mod tests {
 
     fn get(fx: &FakePw, key: &str) -> String {
         pw_value(&fx.values, key)
+    }
+
+    #[test]
+    fn a_holder_gets_its_project_rate_and_gives_it_back() {
+        // A player left PipeWire's rate unforced at 44.1 kHz.
+        let mut fx = FakePw {
+            values: vec![
+                ("clock.rate".into(), "44100".into()),
+                (FORCE_RATE.into(), "0".into()),
+            ],
+            ..FakePw::default()
+        };
+        let mut saved = Saved::default();
+        let pairs = fx.values.clone();
+        let line = hold_rate(&mut fx, &pairs, &mut saved, "nirudaw", 48_000);
+        assert_eq!(get(&fx, FORCE_RATE), "48000");
+        assert_eq!(
+            line,
+            "rate: 48000 Hz for NIRUDAW's project (was PipeWire's own)"
+        );
+        assert_eq!(saved.held_rate, Some(("0".into(), "48000".into())));
+        // It round trips the state file.
+        let back = Saved::parse(&saved.format()).unwrap();
+        assert_eq!(back.held_rate, saved.held_rate);
+        assert_eq!(back.held_rate_by, "nirudaw");
+        // Asking again keeps the rate from before the first hold.
+        let pairs = fx.values.clone();
+        hold_rate(&mut fx, &pairs, &mut saved, "nirudaw", 96_000);
+        assert_eq!(saved.held_rate, Some(("0".into(), "96000".into())));
+        // Letting go: PipeWire's own again, nothing left in the state.
+        let line = let_go_rate(&mut fx, &mut saved);
+        assert_eq!(get(&fx, FORCE_RATE), "0");
+        assert!(line.contains("PipeWire's own again"), "{line}");
+        assert!(saved.held_rate.is_none() && saved.held_rate_by.is_empty());
+        assert!(Saved::parse(&saved.format()).unwrap().held_rate.is_none());
+        // Someone forced another rate meanwhile: left as it is.
+        let pairs = fx.values.clone();
+        hold_rate(&mut fx, &pairs, &mut saved, "nirudaw", 48_000);
+        fx.pw_set(FORCE_RATE, "88200").unwrap();
+        let line = let_go_rate(&mut fx, &mut saved);
+        assert!(line.contains("left as it is"), "{line}");
+        assert_eq!(get(&fx, FORCE_RATE), "88200");
+    }
+
+    #[test]
+    fn a_held_rate_is_forced_again_after_a_pipewire_restart() {
+        let saved = Saved {
+            rate: Some(("0".into(), "44100".into())),
+            held_rate: Some(("44100".into(), "48000".into())),
+            held_rate_by: "nirudaw".into(),
+            ..Saved::default()
+        };
+        let mut fx = FakePw {
+            values: vec![(FORCE_RATE.into(), "0".into())],
+            ..FakePw::default()
+        };
+        pw_reforce(&saved, &mut fx).unwrap();
+        assert_eq!(get(&fx, FORCE_RATE), "48000", "the holder's rate wins");
+    }
+
+    #[test]
+    fn buffer_rates_are_read() {
+        assert_eq!(buffer_rate(Some("48000")), Some(48_000));
+        assert_eq!(buffer_rate(Some(" 44100\n")), Some(44_100));
+        assert_eq!(buffer_rate(Some("0")), None);
+        assert_eq!(buffer_rate(Some("fast")), None);
+        assert_eq!(buffer_rate(Some("5")), None);
+        assert_eq!(buffer_rate(None), None);
     }
 
     #[test]

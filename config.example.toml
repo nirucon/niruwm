@@ -771,6 +771,17 @@ hide_on_focus_loss = false
 #                                # starts, or after a driver appears or
 #                                # changes quantum or rate, are not counted
 #                                # (the switch drops a few blocks); 0 to 120
+# shield = true                  # 0.60: while on, desktop programs get nice
+#                                # 10 and stay off the audio core, systemd's
+#                                # app and background slices CPU weight 20;
+#                                # PipeWire, JACK, NIRUDAW, REAPER and every
+#                                # real-time program keep their own; all put
+#                                # back when studio mode ends
+# shield_cpus = "auto"           # the CPUs kept free: "auto" (the audio
+#                                # thread's core and its SMT siblings, on 4
+#                                # cores or more), "off", or a list "0,6"
+# shield_exempt = []             # more program names the shield leaves
+#                                # alone (any case, * at either end)
 #
 # The buffer while studio mode is on (NIRUWM 0.59): `niructl studio buffer`
 # shows it and who chose it; `niructl studio buffer record|play|toggle|N`

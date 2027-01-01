@@ -544,6 +544,48 @@ pub struct StudioConfig {
     /// changes its quantum or rate (a DAW opened its device with another
     /// buffer), are not counted: the switch itself drops a few blocks.
     pub xrun_grace_seconds: u32,
+    /// 0.60: real-time shielding while it is on (`shield.rs`): desktop
+    /// programs run at nice 10 and off the audio core, systemd's app and
+    /// background slices at a low CPU weight; PipeWire, WirePlumber, JACK,
+    /// NIRUDAW, REAPER (and any program with a real-time thread) keep
+    /// their own. Everything is put back when studio mode turns off.
+    pub shield: bool,
+    /// 0.60: the CPUs kept free of desktop programs: "auto" (the audio
+    /// thread's core with its SMT siblings, as NIRUDAW chooses it, on a
+    /// machine with 4 cores or more), "off", or a list such as "0,6".
+    pub shield_cpus: String,
+    /// 0.60: more program names (the process name, any case, a `*` at
+    /// either end matches anything) that shielding leaves alone.
+    pub shield_exempt: Vec<String>,
+}
+
+/// 0.60: `[studio] shield_cpus`: `Ok(None)` for "auto", `Ok(Some(empty))`
+/// for "off", else the listed CPUs ("0,6", "0-1").
+pub fn shield_cpus(text: &str) -> std::result::Result<Option<Vec<usize>>, String> {
+    let t = text.trim();
+    match t.to_ascii_lowercase().as_str() {
+        "" | "auto" => return Ok(None),
+        "off" | "none" => return Ok(Some(Vec::new())),
+        _ => {}
+    }
+    let mut cpus = Vec::new();
+    for part in t.split(',') {
+        let part = part.trim();
+        let bad = || format!("\"{t}\" is not auto, off or a CPU list such as \"0,6\"");
+        let (a, b) = match part.split_once('-') {
+            Some((a, b)) => (a.trim(), b.trim()),
+            None => (part, part),
+        };
+        let a: usize = a.parse().map_err(|_| bad())?;
+        let b: usize = b.parse().map_err(|_| bad())?;
+        if a > b || b >= 1024 {
+            return Err(bad());
+        }
+        cpus.extend(a..=b);
+    }
+    cpus.sort_unstable();
+    cpus.dedup();
+    Ok(Some(cpus))
 }
 
 /// The built-in desktop modes, in menu order (`desktop_mode.rs` has their
@@ -946,6 +988,9 @@ impl Default for StudioConfig {
             xrun_limit: 3,
             xrun_window_seconds: 30,
             xrun_grace_seconds: 10,
+            shield: true,
+            shield_cpus: "auto".into(),
+            shield_exempt: Vec::new(),
         }
     }
 }
@@ -1016,6 +1061,16 @@ impl StudioConfig {
             return Err(format!(
                 "studio.xrun_grace_seconds must be 0 to 120, not {}",
                 self.xrun_grace_seconds
+            ));
+        }
+        shield_cpus(&self.shield_cpus).map_err(|e| format!("studio.shield_cpus: {e}"))?;
+        if let Some(bad) = self
+            .shield_exempt
+            .iter()
+            .find(|n| n.trim().trim_matches('*').is_empty())
+        {
+            return Err(format!(
+                "studio.shield_exempt: {bad:?} is not a program name"
             ));
         }
         if self.pipewire_rate != 0 && !STUDIO_RATES.contains(&self.pipewire_rate) {
