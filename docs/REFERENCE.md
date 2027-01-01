@@ -133,10 +133,10 @@ charger before DND turns on, and the session daemon selects
 which `off` puts back like any other change; `_NIRUWM_STUDIO_SAVED` holds
 `power_wait=1` until then), and PipeWire's `clock.force-quantum` (`pipewire_quantum`, 256
 by default: the record buffer; `niructl studio buffer record|play|toggle|N
-[--by NAME] [--recording] [--force]|release` changes it while studio mode
+[--by NAME] [--recording] [--force] [--rate HZ]|release` changes it while studio mode
 is on, `pipewire_quantum_play` is the play size, a program's recording
 holds it against other programs until it lets go or its process, named by `NIRUX_BUFFER_PID`, is gone, and `nirux.studio.quantum` in the same
-settings marks studio mode's own value so a leftover ends with studio mode) and `clock.force-rate` (`pipewire_rate`, 0 keeps) through
+settings marks studio mode's own value so a leftover ends with studio mode) and `clock.force-rate` (`pipewire_rate`, 0 keeps; from 0.60 also a holder's project rate: a program that names its rate with `NIRUX_BUFFER_RATE`, as NIRUDAW 1.17 does, or `--rate HZ` by hand for REAPER, gets PipeWire's rate forced to it while it holds the buffer, so a player that switched the graph to its file's 44.1 kHz cannot leave a 48 kHz project out of time; the rate before is put back when the holder lets go, is gone, or studio mode turns off, and `status` names it as `PipeWire rate: 48000 Hz for NIRUDAW's project (was PipeWire's own)`) through
 `pw-metadata -n settings 0`. It never touches the CPU governor or USB power
 (reaper-suite's system tuning); `on` and `status` add a note when
 reaper-suite's governor service (`cpu-performance.service`,

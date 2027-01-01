@@ -22,6 +22,18 @@ Earlier versions are described in their release notes and commit messages.
   shows it, `niructl studio shield status|apply|restore` works without a
   display, `[studio] shield_cpus` ("auto", "off" or a list) and
   `shield_exempt` adjust it. Tested by `tests/studio-shield.sh`.
+- **Studio mode forces the DAW's project rate while it holds the
+  buffer.** A player with a 44.1 kHz file switched PipeWire's graph to
+  44.1 kHz (`clock.allowed-rates`), and a 48 kHz NIRUDAW project opened
+  after it played its audio clips slower than its MIDI. A program that
+  names its rate on `niructl studio buffer` (`NIRUX_BUFFER_RATE`, set by
+  NIRUDAW 1.17, or `--rate HZ` by hand for REAPER) now gets
+  `clock.force-rate` set to it while it holds the buffer; the rate before
+  comes back when it lets go, when its process is gone (the session
+  daemon, with the 0.59.1 holder check), at studio off and at logout,
+  unless someone changed it meanwhile. A restarted PipeWire gets it
+  again. `niructl studio status` names it. Tested by
+  `tests/studio-rate.sh`.
 
 ## 0.59.1
 
