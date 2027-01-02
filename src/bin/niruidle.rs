@@ -188,13 +188,14 @@ impl Wake {
 
 /// Read the events queued on the ladder's X connection (root property
 /// changes) and sleep through [`Wake::sleep`] unless one of them is the
-/// session inhibition, which the loop then looks at at once.
-fn nap(wake: &Wake, conn: &RustConnection, inhibit: Atom, limit: Duration) {
+/// session inhibition or the studio switch, which the loop then looks at
+/// at once.
+fn nap(wake: &Wake, conn: &RustConnection, inhibit: [Atom; 2], limit: Duration) {
     use std::os::fd::AsRawFd;
     let pending = |conn: &RustConnection| {
         let mut relevant = false;
         while let Ok(Some(event)) = conn.poll_for_event() {
-            relevant |= matches!(event, Event::PropertyNotify(e) if e.atom == inhibit);
+            relevant |= matches!(event, Event::PropertyNotify(e) if e.atom != 0 && inhibit.contains(&e.atom));
         }
         relevant
     };
@@ -254,6 +255,10 @@ struct Settings {
     lock_timeout: u64,
     /// `[idle] honor_app_inhibit`: programs may pause the ladder over D-Bus.
     honor_apps: bool,
+    /// `[studio] screensaver` (0.61): the animated screensaver also while
+    /// studio mode or the real-time shield is on. False (the default): a
+    /// plain blank instead (see [`studio_blanks`]).
+    studio_saver: bool,
 }
 
 impl Settings {
@@ -398,6 +403,7 @@ fn load_settings() -> Settings {
         battery: Timing::from_minutes(defaults.battery_minutes()),
         lock_timeout: 0,
         honor_apps: true,
+        studio_saver: shared_studio_saver(),
     };
     // The shared NIRU config owns these values. The old
     // ~/.config/niruui/screensaver.toml is read only for values the shared
@@ -461,6 +467,68 @@ fn shared_idle_settings() -> Option<crate::config::IdleConfig> {
         eprintln!("niruidle: no [idle] section in the shared config; using defaults");
     }
     found
+}
+
+/// `[studio] screensaver` from the shared config (false when it is not set
+/// or the file cannot be read: studio's default).
+fn shared_studio_saver() -> bool {
+    std::fs::read_to_string(crate::config::directory().join("config.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Value>().ok())
+        .and_then(|v| v.get("studio")?.get("screensaver")?.as_bool())
+        .unwrap_or(false)
+}
+
+/// The real-time shield's state file for this display, as NIRUWM's
+/// `shield.rs` names it (`niruwm-shield-_0.state` in `XDG_RUNTIME_DIR`,
+/// or `NIRUWM_SHIELD_STATE`). It exists while the shield is applied, by
+/// studio mode or by hand (`niructl studio shield apply`, which
+/// `nirudaw perf-gate --shield` uses), so a measurement without studio
+/// mode also gets no screensaver.
+fn shield_state_path() -> std::path::PathBuf {
+    if let Some(p) = std::env::var_os("NIRUWM_SHIELD_STATE").filter(|v| !v.is_empty()) {
+        return p.into();
+    }
+    let display = std::env::var("DISPLAY").unwrap_or_default();
+    let name: String = display
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("niruwm-shield-{name}.state"))
+}
+
+/// Whether studio mode (`_NIRUWM_STUDIO` is "on") or the real-time shield
+/// is on in this session.
+fn studio_active(
+    conn: &RustConnection,
+    root: Window,
+    studio: Atom,
+    shield: &std::path::Path,
+) -> bool {
+    let on = studio != 0
+        && conn
+            .get_property(false, root, studio, AtomEnum::ANY, 0, 16)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|r| studio_switch_on(&r.value));
+    on || shield.exists()
+}
+
+fn studio_switch_on(value: &[u8]) -> bool {
+    String::from_utf8_lossy(value).trim() == "on"
+}
+
+/// Whether the screensaver step is a plain blank instead of NIRUSCREENSAVER:
+/// while studio mode or the shield is on, unless `[studio] screensaver =
+/// true`. An animated screensaver raised DAW tails during recording (studio,
+/// 2027-01: 2-5 missed blocks at 128 frames for NIRUDAW, 14-24 xruns for
+/// REAPER, none without it); a dark screen costs nothing.
+fn studio_blanks(studio: bool, studio_saver: bool) -> bool {
+    studio && !studio_saver
 }
 
 /// First program in PATH that exists.
@@ -1049,6 +1117,11 @@ pub fn daemon() -> i32 {
     let mut file_inhibited = false;
     use nirux_ipc::prop;
     let session_inhibit = atoms.get(prop::IDLE_INHIBIT);
+    // 0.61: studio mode (or the shield) swaps the screensaver for a blank.
+    let studio_atom = atoms.get(prop::STUDIO);
+    let shield_state = shield_state_path();
+    let naps = [session_inhibit, studio_atom];
+    let mut studio_was = false;
     // `_NIRU_IDLE_INHIBIT` (niructl studio, presenting) is a root property:
     // its change wakes the loop instead of a five-second look.
     let _ = conn.change_window_attributes(
@@ -1327,7 +1400,7 @@ pub fn daemon() -> i32 {
             if let Some(c) = &clock {
                 c.touch();
             }
-            nap(&wake, &conn, session_inhibit, POLL);
+            nap(&wake, &conn, naps, POLL);
             continue;
         }
         if inhibited {
@@ -1363,7 +1436,7 @@ pub fn daemon() -> i32 {
         let hold = !graced && input_idle.is_some() && just_reset(idle, x_idle);
         graced = hold;
         if hold && idle >= screen_at.max(1) {
-            nap(&wake, &conn, session_inhibit, POLL);
+            nap(&wake, &conn, naps, POLL);
             continue;
         }
         let external_lock = lock_ready_window(&conn, root, &atoms);
@@ -1402,11 +1475,35 @@ pub fn daemon() -> i32 {
             blanked = false;
         }
 
+        // 0.61: studio mode or the shield: no animated screensaver. One
+        // already up goes, and the screen is blanked in its place.
+        let studio = studio_active(&conn, root, studio_atom, &shield_state);
+        let studio_blank = studio_blanks(studio, settings.studio_saver);
+        if studio != studio_was {
+            studio_was = studio;
+            eprintln!(
+                "niruidle: studio mode {}",
+                match (studio, studio_blank) {
+                    (true, true) => "on: a plain blank instead of the screensaver",
+                    (true, false) => "on: the screensaver as usual ([studio] screensaver = true)",
+                    (false, _) => "off: the screensaver as usual",
+                }
+            );
+        }
+        if studio_blank && saver_child.is_some() {
+            stop_saver(&mut saver_child);
+            eprintln!("niruidle: studio mode: screensaver stopped, blank");
+            set_display(&conn, false);
+            blanked = true;
+            display_off = true;
+            dark_at_idle = idle;
+        }
+
         // 1. Screensaver.
         let since = now_secs().saturating_sub(idle);
         if saver_child.is_none() && !blanked && wants_saver(&timing, idle, locked, locker.is_some())
         {
-            match &saver {
+            match saver.as_ref().filter(|_| !studio_blank) {
                 Some(s) => {
                     eprintln!("niruidle: idle {idle}s: screensaver");
                     saver_child = spawn(s, since);
@@ -1467,7 +1564,7 @@ pub fn daemon() -> i32 {
         nap(
             &wake,
             &conn,
-            session_inhibit,
+            naps,
             next_wake(idle, &[saver_due, lock_due, off_due], limit),
         );
     }
@@ -1545,6 +1642,7 @@ mod tests {
             battery: Timing::from_minutes(d.battery_minutes()),
             lock_timeout: 0,
             honor_apps: true,
+            studio_saver: false,
         }
     }
 
@@ -1821,6 +1919,36 @@ mod tests {
             "file\t0\nsession\tstudio\napp\t5\ton\tHelium\tVideo Wake Lock\napp\t6\tignored\tmpv\tvideo"
         );
         assert_eq!(holders_text(None, Some("a\tb"), &[]), "session\ta b");
+    }
+
+    #[test]
+    fn studio_mode_swaps_the_screensaver_for_a_blank() {
+        use super::{studio_blanks, studio_switch_on};
+        // Studio mode or the shield on: a blank, unless asked for the saver.
+        assert!(studio_blanks(true, false));
+        assert!(!studio_blanks(true, true));
+        // Off: the screensaver as usual, whatever the key says.
+        assert!(!studio_blanks(false, false));
+        assert!(!studio_blanks(false, true));
+        // `_NIRUWM_STUDIO`: only "on" is on (NIRUWM publishes "off").
+        assert!(studio_switch_on(b"on"));
+        assert!(studio_switch_on(b"on\n"));
+        assert!(!studio_switch_on(b"off"));
+        assert!(!studio_switch_on(b""));
+    }
+
+    #[test]
+    fn the_shield_state_file_has_niruwms_name() {
+        // Same name as `shield::state_name` (":0" -> "niruwm-shield-_0.state").
+        let p = super::shield_state_path();
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        if std::env::var_os("NIRUWM_SHIELD_STATE").is_none() {
+            assert!(
+                name.starts_with("niruwm-shield-") && name.ends_with(".state"),
+                "{name}"
+            );
+            assert!(!name.contains(':'), "{name}");
+        }
     }
 
     #[test]

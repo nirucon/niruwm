@@ -2,6 +2,23 @@
 
 Earlier versions are described in their release notes and commit messages.
 
+## Unreleased
+
+### Changed
+
+- **Studio mode keeps the animated screensaver off.** While studio mode
+  or the real-time shield is on (also the shield applied by hand with
+  `niructl studio shield apply`, as `nirudaw perf-gate --shield` does),
+  NIRUIDLE never starts NIRUSCREENSAVER: where the screensaver would
+  come, the screen is blanked instead (display off, which costs the audio
+  nothing), and a screensaver already up ends when studio mode turns on.
+  The lock and display-off follow `[idle]` as usual when `[studio] idle =
+  false`; with `idle = true` (the default) the whole ladder still waits.
+  On studio an animated screensaver during recording tests raised the
+  worst blocks (2 to 5 missed blocks at 128 frames for NIRUDAW, 14 to 24
+  xruns for REAPER, none without it). `[studio] screensaver = true`
+  brings the old screensaver back. Test: `tests/idle-studio.sh`.
+
 ## 0.60.0 (2027-01-01)
 
 ### Added

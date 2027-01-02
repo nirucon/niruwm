@@ -2,7 +2,10 @@
 //!
 //! One switch for recording sessions. While it is on:
 //! - the screen saver, idle lock and display-off wait (NIRUIDLE honours the
-//!   session-scoped root property `_NIRU_IDLE_INHIBIT`),
+//!   session-scoped root property `_NIRU_IDLE_INHIBIT`); with `[studio]
+//!   idle = false` the lock and display-off come as usual, but NIRUIDLE
+//!   0.61 still shows a plain blank instead of the animated screensaver
+//!   (`[studio] screensaver`, also while only the shield is on),
 //! - Do Not Disturb is on (no popups, no notification sounds),
 //! - the compositor (picom) of this display is stopped,
 //! - the power profile is the configured one (`performance` on AC power;
@@ -1317,6 +1320,9 @@ pub fn on(
     s.set(SWITCH, "on")?;
     lines.push("studio on".into());
     lines.extend(describe(&saved));
+    if !saved.idle {
+        lines.push(idle_line(cfg).into());
+    }
     lines.extend(shield_lines(&s.display));
     lines.extend(cpu);
     lines.extend(system_notes().into_iter().map(|n| format!("note: {n}")));
@@ -1436,6 +1442,16 @@ pub fn cpu_restore(display: &str) -> Vec<String> {
 /// while studio mode is on, the charger plugged in).
 pub fn cpu_apply(display: &str) -> Vec<String> {
     crate::cpuperf::apply(&crate::cpuperf::Env::system(display))
+}
+
+/// 0.61: what the idle ladder does while studio mode is on with `[studio]
+/// idle = false` (with `idle = true` it is paused whole).
+pub fn idle_line(cfg: &StudioConfig) -> &'static str {
+    if cfg.screensaver {
+        "idle: screen saver, lock and display-off as usual ([studio] idle = false, screensaver = true)"
+    } else {
+        "idle: lock and display-off as usual; a plain blank instead of the screen saver"
+    }
 }
 
 /// Human lines about what studio mode holds.
@@ -2023,6 +2039,26 @@ mod tests {
         // This test's own process runs; a huge id does not.
         assert!(alive(std::process::id()));
         assert!(!alive(u32::MAX - 1));
+    }
+
+    #[test]
+    fn studio_keeps_the_screensaver_off_by_default() {
+        let d = StudioConfig::default();
+        assert!(d.idle && !d.screensaver);
+        let lock_only = StudioConfig {
+            idle: false,
+            ..StudioConfig::default()
+        };
+        assert!(idle_line(&lock_only).contains("plain blank"));
+        let old = StudioConfig {
+            idle: false,
+            screensaver: true,
+            ..StudioConfig::default()
+        };
+        assert!(idle_line(&old).contains("as usual"));
+        let c: crate::config::Config =
+            toml::from_str("[studio]\nidle = false\nscreensaver = true\n").unwrap();
+        assert!(!c.studio.idle && c.studio.screensaver);
     }
 
     #[test]

@@ -789,6 +789,11 @@ hide_on_focus_loss = false
 #                                # where there is none; put back afterwards
 #                                # (NIRUX's udev rule lets the audio group
 #                                # write it)
+# screensaver = false           # 0.61: false: no animated screensaver while
+#                                # studio mode or the shield is on, a plain
+#                                # blank (display off) instead; lock and
+#                                # display-off follow [idle] when idle =
+#                                # false; true: the old screensaver
 #
 # The buffer while studio mode is on (NIRUWM 0.59): `niructl studio buffer`
 # shows it and who chose it; `niructl studio buffer record|play|toggle|N`

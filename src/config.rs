@@ -562,6 +562,15 @@ pub struct StudioConfig {
     /// where the CPU has no preference (`cpuperf.rs`). Put back exactly
     /// afterwards. Needs NIRUX's udev rule for the audio group.
     pub cpu_performance: bool,
+    /// 0.61: the animated screensaver (NIRUSCREENSAVER) while studio mode
+    /// or the real-time shield is on. False (the default): NIRUIDLE blanks
+    /// the screen instead, a plain dark screen that costs the audio
+    /// nothing (an animated screensaver raised DAW tails on studio, 2-5
+    /// missed blocks at 128 frames), and stops one already running when
+    /// studio mode turns on. The lock and display-off follow `[idle]` as
+    /// usual when `idle = false`; with `idle = true` (the default) the
+    /// whole ladder is paused anyway. True brings the old screensaver back.
+    pub screensaver: bool,
 }
 
 /// 0.60: `[studio] shield_cpus`: `Ok(None)` for "auto", `Ok(Some(empty))`
@@ -999,6 +1008,7 @@ impl Default for StudioConfig {
             shield_cpus: "auto".into(),
             shield_exempt: Vec::new(),
             cpu_performance: true,
+            screensaver: false,
         }
     }
 }

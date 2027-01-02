@@ -123,7 +123,9 @@ manager started again after a crash keeps the session's switch.
 `niructl studio on` (studio or DAW mode, `[studio]` in config.toml, action
 `studio_toggle`) applies, item by item and as configured: a session-scoped
 idle inhibition (`_NIRU_IDLE_INHIBIT` on the root window, which NIRUIDLE 0.20
-honours; the screen saver, the idle lock and display-off wait), DND through
+honours; the screen saver, the idle lock and display-off wait; with
+`idle = false`, and while only the shield is on, NIRUIDLE 0.61 shows a plain
+blank instead of NIRUSCREENSAVER unless `screensaver = true`), DND through
 `niructl dnd`'s provider, stopping this display's picom (its command line is
 kept), `powerprofile set performance` (`power_profile` on AC power or
 without a system battery, `power_profile_battery` on battery, `keep` by
