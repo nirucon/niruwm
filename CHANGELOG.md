@@ -7,8 +7,8 @@ Earlier versions are described in their release notes and commit messages.
 ### Changed
 
 - **Studio mode keeps the animated screensaver off.** While studio mode
-  or the real-time shield is on (also the shield applied by hand with
-  `niructl studio shield apply`, as `nirudaw perf-gate --shield` does),
+  or the session's real-time shield is on (also the shield applied by
+  hand with `niructl studio shield apply`),
   NIRUIDLE never starts NIRUSCREENSAVER: where the screensaver would
   come, the screen is blanked instead (display off, which costs the audio
   nothing), and a screensaver already up ends when studio mode turns on.

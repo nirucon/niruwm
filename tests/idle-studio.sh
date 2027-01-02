@@ -13,7 +13,7 @@
 #   - studio on: a plain blank instead, and the lock and display-off still
 #     come on time;
 #   - a screensaver already up stops when studio mode turns on;
-#   - the shield alone (`niructl studio shield apply`, perf-gate --shield)
+#   - the session's shield alone (`niructl studio shield apply`)
 #     does the same;
 #   - `[studio] screensaver = true` brings the screensaver back.
 #

@@ -481,10 +481,11 @@ fn shared_studio_saver() -> bool {
 
 /// The real-time shield's state file for this display, as NIRUWM's
 /// `shield.rs` names it (`niruwm-shield-_0.state` in `XDG_RUNTIME_DIR`,
-/// or `NIRUWM_SHIELD_STATE`). It exists while the shield is applied, by
-/// studio mode or by hand (`niructl studio shield apply`, which
-/// `nirudaw perf-gate --shield` uses), so a measurement without studio
-/// mode also gets no screensaver.
+/// or `NIRUWM_SHIELD_STATE`). It exists while the session's shield is
+/// applied, by studio mode or by hand (`niructl studio shield apply`), so
+/// that also keeps the screensaver off. `nirudaw perf-gate --shield` uses
+/// a private state file (its own processes only) and is not seen here: the
+/// perf tools warn instead when NIRUSCREENSAVER runs beside them.
 fn shield_state_path() -> std::path::PathBuf {
     if let Some(p) = std::env::var_os("NIRUWM_SHIELD_STATE").filter(|v| !v.is_empty()) {
         return p.into();
